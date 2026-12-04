@@ -103,55 +103,32 @@ and provenance needed during review.
 
 ### Draft and review a manifest
 
-Save the following as a local preparation snippet or run it in a Python session.
-Replace the example directory with your selected exports. For multiple processes,
-add each chart directory and assign its `split_group_id` to one split.
+Open [review_charts.ipynb](../notebooks/review_charts.ipynb), run setup, and go to
+**Review saved charts**.
 
-```python
-import json
-from pathlib import Path
+1. Set `draft_path`, list the saved export directories in `chart_dirs`, and map
+   each `split_group_id` to a split. The notebook creates a pending `draft.json`
+   with `draft_dataset(include_proposals=True)`. Keep the source variant
+   accessible at the path recorded by the export so the saved view can be replayed.
+2. Open the next pending chart or choose a sample ID. Inspect the original PNG
+   beside the proposal overlay. A temporal-gap box brackets the empty interval
+   and flags clipping or missing event context. A batching box spans the visible
+   target markers, including their rendered extent. Baselines and controls open
+   with an empty proposal list.
+3. Keep accurate labels and boxes and correct any inaccurate ones. Choose
+   `visible`, `partial`, `ambiguous`, or `not_visible` for each instance. For
+   every visible instance, write what you observed in the blank evidence field.
+   Inspect the full chart and add any missed visible patterns, including ones
+   that occur naturally. Use an empty review for a confirmed negative with no
+   instances to record.
+4. Set `whole_chart_reviewed` and run the save cell. It updates `dataset.json`
+   beside the draft and reports eligibility. The original draft remains available
+   for comparing the proposed and reviewed boxes. Pending charts and verified
+   charts containing `partial` or `ambiguous` instances stay ineligible.
 
-from training.dataset import draft_dataset, load_dataset
-
-root = Path.cwd()
-chart_dirs = [
-    root / "data/generated/charts/process-a/<variant-id>/<chart-id>",
-]
-manifest_path = root / "data/generated/annotations/charts-v2/dataset.json"
-draft = draft_dataset(
-    chart_dirs,
-    {"process-a": "train"},
-    root=root,
-    dataset_version="charts-v2",
-    annotation_policy_version="v1",
-)
-manifest_path.parent.mkdir(parents=True, exist_ok=True)
-with manifest_path.open("x", encoding="utf-8") as file:
-    json.dump(draft, file, indent=2)
-dataset = load_dataset(manifest_path, root=root)
-```
-
-`draft_dataset()` creates schema v2 entries with `review_status: "pending"`.
-Keep the generated paths, IDs, dimensions, and `image_sha256` when reviewing
-the exact PNG. Use `PixelGeometry.from_metadata()` and `data_to_pixel()` from
-`rendering.geometry` to locate candidate times and case rows. Check visibility
-on the clean chart and use `draw_boxes()` to review the resulting rectangles.
-
-- For a temporal gap, bracket the visibly empty time interval across the affected
-  plot area. Inspect the event activity around that interval.
-- For batching, enclose the visible points in the narrow time band. Use the
-  rendered point extent when events share a single timestamp.
-- Review controls for naturally occurring patterns. Mark a sample `verified`
-  after checking its full set of instances. A verified sample with no visible or
-  unresolved instances is a negative. `instances: []` is the simplest such record.
-- Use `partial` or `ambiguous` for unresolved instances and `not_visible` for an
-  inspected candidate with no visible pattern. Pending samples and verified
-  samples containing partial or ambiguous instances are ineligible.
-
-The manifest example shows one verified chart. The draft supplies the paths and
-hash from an actual renderer export. Insert the reviewed instances into that
-entry. Each visible instance needs a positive-area `bbox_xyxy` in original PNG
-pixels and a short description of the visible evidence.
+DINOv3 and Qwen read the reviewed `instances` in `dataset.json`. The example
+below shows a saved positive. Each visible instance has a positive-area
+`bbox_xyxy` in original PNG pixels and evidence written by the reviewer.
 
 ```json
 {
@@ -198,6 +175,10 @@ RGB pixels and `targets` for the verified visible labels. The boxes follow
 own geometry. [Dataset code](../src/training/dataset.py) ·
 [Pixel mapping](dotted_chart_rendering.md#phase-4-geometry-and-event-inclusion) ·
 [Annotation policy](blueprint.md#phase-4--ground-truth-annotation--quality-control)
+
+The research team can use a small pilot to measure review time, correction
+frequency, box quality, and missed natural patterns before deciding how much
+review the larger dataset needs.
 
 ### Assign splits by source process
 

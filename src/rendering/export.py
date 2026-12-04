@@ -108,11 +108,8 @@ def _style_metadata(chart: RenderedChart, style: RenderStyle, software_versions:
     }
 
 
-def _chart_metadata(
-    inputs: ChartInputs, chart: RenderedChart, style: RenderStyle, software_versions: dict
-) -> dict:
-    variant_identity, source_variant = _variant_reference(inputs)
-    injections = [
+def _injection_metadata(inputs: ChartInputs) -> list[dict]:
+    return [
         {
             "injection_id": item["injection_id"],
             "pattern_type": item["pattern_type"],
@@ -121,6 +118,13 @@ def _chart_metadata(
         }
         for item in inputs.manifest["injections"]
     ]
+
+
+def _chart_metadata(
+    inputs: ChartInputs, chart: RenderedChart, style: RenderStyle, software_versions: dict
+) -> dict:
+    variant_identity, source_variant = _variant_reference(inputs)
+    injections = _injection_metadata(inputs)
     view = _view_metadata(chart)
     settings = _style_metadata(chart, style, software_versions)
     geometry = chart.geometry.record

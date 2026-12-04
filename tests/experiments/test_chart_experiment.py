@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -7,8 +8,9 @@ import torch
 from PIL import Image
 
 from scripts.chart_experiment import main
-from training.dataset import load_dataset
-from training.qwen import answer_json
+from training.dataset import load_dataset, prepare_review, save_review
+from training.qwen import QwenConfig, answer_json
+from training.qwen_lora import supervised_inputs
 from training.runs import RunConfig, evaluate_run, predict, train
 from training.tracking import log_run
 
@@ -19,8 +21,41 @@ def test_offline_smoke_through_regular_commands(
     from training.dinov3 import DinoDetector
 
     choices = (visible_instances, visible_instances[:1], visible_instances[1:], [])
-    manifest = dataset_file([chart(i, instances=choices[i % 4]) for i in range(1, 17)])
+    draft_rows = [chart(i, status="pending") | {"proposals": []} for i in range(1, 17)]
+    draft_rows[0]["proposals"] = [
+        {"proposal_id": "gap-proposal", "label": "temporal_gap", "bbox_xyxy": [1, 1, 2, 2]}
+    ]
+    draft = json.loads(dataset_file(draft_rows).read_bytes())
+    manifest = tmp_path / "reviewed" / "dataset.json"
+    _, first_review = prepare_review(draft, "chart_1", root=tmp_path)
+    first_review[0].update(choices[1][0])
+    for i, row in enumerate(draft_rows, 1):
+        save_review(
+            manifest,
+            draft,
+            row["sample_id"],
+            first_review if i == 1 else choices[i % 4],
+            root=tmp_path,
+            whole_chart_reviewed=True,
+        )
     samples = load_dataset(manifest, root=tmp_path).select("train")
+    answer = answer_json(samples[0], explanations=True)
+    assert json.loads(answer) == {
+        "patterns": [
+            {
+                "label": "temporal_gap",
+                "bbox_2d": [172, 125, 250, 844],
+                "explanation": choices[1][0]["evidence"],
+            }
+        ]
+    }
+    with samples[0].load_image() as image:
+        inputs, _ = supervised_inputs(
+            tiny_qwen_processor, image, samples[0], QwenConfig(max_pixels=2048, explanations=True)
+        )
+    tokenizer = tiny_qwen_processor.tokenizer
+    expected_ids = tokenizer(answer, add_special_tokens=False).input_ids
+    assert inputs["labels"][0, 1:].tolist() == [*expected_ids, tokenizer.eos_token_id]
     fixture_answers = iter(["invalid reply", *[answer_json(sample) for sample in samples[1:]]])
 
     class FixtureGenerator:
@@ -70,20 +105,29 @@ def test_offline_smoke_through_regular_commands(
     config.write_text(json.dumps(shared | dino_options))
     assert main(["validate", "--config", str(config)]) == 0
     patch_features = DinoDetector.patch_features
+    loss_from_features = DinoDetector.loss_from_features
     encoder_batches = []
+    train_targets = []
 
     def observe_encoder(model, pixels):
         encoder_batches.append(len(pixels))
         return patch_features(model, pixels)
 
+    def observe_targets(model, features, transforms, targets):
+        train_targets.extend(targets)
+        return loss_from_features(model, features, transforms, targets)
+
     with monkeypatch.context() as observe:
         observe.setattr(DinoDetector, "patch_features", observe_encoder)
+        observe.setattr(DinoDetector, "loss_from_features", observe_targets)
         run(
             "train",
             trained,
             dino_options | {"steps": 4, "microbatch_size": 2, "gradient_accumulation_steps": 2},
         )
     assert encoder_batches == [2] * 8
+    assert Counter(train_targets) == Counter(sample.targets for sample in samples)
+    assert samples[0].targets[0].bbox_xyxy == (22, 8, 32, 54)
     trained_record = json.loads((trained / "run.json").read_text())
     assert len(trained_record["losses"]) == 4 and len(trained_record["transforms"]) == 16
     assert trained_record["microbatch_size"] == 2

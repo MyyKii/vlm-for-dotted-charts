@@ -298,9 +298,9 @@ geometry contract.
 
 Use Phase-3 final charts and mappings to confirm candidate-class visibility,
 determine pixel bounding boxes, and validate positive, negative, and hard-negative
-examples. If interactive annotation is useful, extend the Phase-3 inspection
-notebook rather than duplicating plotting functions. Canonical annotations remain
-model-independent; Phase 5 converts them to the verified model-specific format.
+examples. The inspection notebook displays the original saved chart alongside
+draft proposals and publishes model-independent annotations for Phase 5.
+[Review workflow](dotted_chart_experiments.md#draft-and-review-a-manifest)
 
 #### Annotation Model
 
@@ -351,9 +351,10 @@ Validate:
 5. Multiple or overlapping pattern instances.
 6. Ambiguous cases and potentially mislabeled negative examples.
 
-Injection metadata should generate **candidate annotations**, followed by automatic checks and representative manual inspection.
-
-Unmodified event logs must not automatically be considered pattern-free.
+Injection metadata supplies draft boxes for modified charts. A reviewer
+checks the entire chart, writes visual evidence for visible instances,
+and decides whether a chart is a confirmed negative. This includes baselines
+and controls, which can contain naturally occurring patterns.
 
 **Deliverable:** Versioned annotation manifests with validated pattern instances and quality-control results.
 

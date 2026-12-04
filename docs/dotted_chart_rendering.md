@@ -212,3 +212,14 @@ in time for displayed cases and raises for an unmapped case ID.
 `is_event_rendered()` checks actual selection by stable event ID. Events with
 the same case and time can differ in inclusion when activities are filtered.
 Phase 4 assesses perceptual visibility and determines final bounding boxes.
+
+Open **Review saved charts** in [the review notebook](../notebooks/review_charts.ipynb).
+Create or open a draft and select a chart. The notebook shows its original PNG
+beside a copy with proposal boxes. Check the populated labels and coordinates,
+choose visibility, and enter your own evidence for every visible instance.
+Inspect the full chart for missed patterns before confirming the review.
+
+Saving writes the reviewed instances to `dataset.json` beside `draft.json` and
+displays eligibility. Keep the draft for comparison with the original proposals.
+See the [experiment guide](dotted_chart_experiments.md#draft-and-review-a-manifest)
+for split assignments and the training manifest contract.
