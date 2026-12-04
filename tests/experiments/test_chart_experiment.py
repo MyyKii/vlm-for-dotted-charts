@@ -16,6 +16,8 @@ from training.tracking import log_run
 def test_offline_smoke_through_regular_commands(
     chart, dataset_file, visible_instances, tiny_dino, tiny_qwen_processor, tmp_path, monkeypatch
 ):
+    from training.dinov3 import DinoDetector
+
     choices = (visible_instances, visible_instances[:1], visible_instances[1:], [])
     manifest = dataset_file([chart(i, instances=choices[i % 4]) for i in range(1, 17)])
     samples = load_dataset(manifest, root=tmp_path).select("train")
@@ -62,12 +64,36 @@ def test_offline_smoke_through_regular_commands(
             "model_id": str(tiny_dino),
             "width_px": 64,
             "height_px": 32,
+            "backbone_dtype": "bfloat16",
         },
     }
     config.write_text(json.dumps(shared | dino_options))
     assert main(["validate", "--config", str(config)]) == 0
-    run("train", trained, dino_options | {"steps": 16})
-    assert len(json.loads((trained / "run.json").read_text())["losses"]) == 16
+    patch_features = DinoDetector.patch_features
+    encoder_batches = []
+
+    def observe_encoder(model, pixels):
+        encoder_batches.append(len(pixels))
+        return patch_features(model, pixels)
+
+    with monkeypatch.context() as observe:
+        observe.setattr(DinoDetector, "patch_features", observe_encoder)
+        run(
+            "train",
+            trained,
+            dino_options | {"steps": 4, "microbatch_size": 2, "gradient_accumulation_steps": 2},
+        )
+    assert encoder_batches == [2] * 8
+    trained_record = json.loads((trained / "run.json").read_text())
+    assert len(trained_record["losses"]) == 4 and len(trained_record["transforms"]) == 16
+    assert trained_record["microbatch_size"] == 2
+    assert trained_record["effective_batch_size"] == 4
+    assert trained_record["charts_per_second"] * trained_record[
+        "training_seconds"
+    ] == pytest.approx(16)
+    assert trained_record["effective_model"]["backbone_dtype"] == "bfloat16"
+    assert trained_record["hardware"]["device"] == "cpu"
+    dino_options["model_options"] = dino_options["model_options"] | {"backbone_dtype": "float32"}
     checkpoint = {"checkpoint": str(trained / "head.pt")}
     qwen_options = {"model": "qwen", "model_options": {"max_pixels": 2048}}
     for kind, options in (("dinov3", dino_options | checkpoint), ("qwen", qwen_options)):
@@ -79,6 +105,9 @@ def test_offline_smoke_through_regular_commands(
         assert len(result["samples"]) == 16
         if kind == "qwen":
             assert result["effective_model"]["revision"] == "a" * 40
+        else:
+            assert result["effective_model"]["backbone_dtype"] == "float32"
+            assert result["hardware"]["device"] == "cpu"
         run("evaluate", tmp_path / f"{kind}-metrics", options, "--predictions", str(artifact))
 
     metrics = json.loads((tmp_path / "qwen-metrics" / "metrics.json").read_text())
@@ -255,6 +284,7 @@ def test_selection_comparison_records_each_run_in_local_mlflow(
         assert {"learning_rate", "steps"}.isdisjoint(saved.data.params)
         assert saved.data.metrics.get("peak_vram_bytes") == run["hardware"]["peak_vram_bytes"]
         assert saved.data.metrics["instance_level.temporal_gap.f1"] == 1
+        assert saved.data.metrics["instance_level_iou_75.temporal_gap.f1"] == 1
         assert [artifact.path for artifact in client.list_artifacts(saved.info.run_id)] == [
             "run.json"
         ]
@@ -271,7 +301,9 @@ def test_selection_comparison_records_each_run_in_local_mlflow(
     saved = client.get_run(trained["mlflow_run_id"])
     run_ids.append(saved.info.run_id)
     assert saved.data.params["steps"] == "1" and saved.data.params["learning_rate"] == "0.002"
+    assert saved.data.params["effective_batch_size"] == "1"
     assert saved.data.metrics["train_loss_last"] == trained["losses"][-1]
+    assert saved.data.metrics["charts_per_second"] == trained["charts_per_second"]
     predicted = predict(
         replace(training, checkpoint=str(tmp_path / "trained/head.pt")), tmp_path / "predicted"
     )

@@ -1,5 +1,6 @@
 import json
 import math
+from contextlib import contextmanager
 
 import pytest
 import torch
@@ -100,21 +101,32 @@ def test_invalid_qwen_responses(text):
         parse_qwen(text, transform)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_frozen_dino_grid_gradients_and_decode(
-    tiny_dino, chart, dataset_file, visible_instances, tmp_path
+    tiny_dino, chart, dataset_file, visible_instances, tmp_path, dtype
 ):
     (sample,) = load_dataset(
         dataset_file([chart(1, instances=visible_instances)]), root=tmp_path
     ).select("train")
     detector = load_dino(
-        DinoConfig(model_id=str(tiny_dino), width_px=64, height_px=32), torch.device("cpu")
+        DinoConfig(
+            model_id=str(tiny_dino),
+            width_px=64,
+            height_px=32,
+            backbone_dtype=str(dtype).removeprefix("torch."),
+        ),
+        torch.device("cpu"),
     )
+    assert next(detector.encoder.parameters()).dtype == dtype
+    assert all(p.dtype == torch.float32 for p in detector.head.parameters())
     with sample.load_image() as image:
         pixels, transform = detector.prepare(image)
-        assert pixels.shape == (1, 3, 32, 64)
-        assert detector.patch_features(pixels).shape == (1, 32, 2, 4)
+        assert pixels.shape == (1, 3, 32, 64) and pixels.dtype == torch.float32
+        features = detector.patch_features(pixels)
+        assert features.shape == (1, 32, 2, 4) and features.dtype == dtype
         assert detector.predict(image)[0] == ()
         loss, _ = detector.loss(image, (*sample.targets, sample.targets[0]))
+    assert loss.dtype == torch.float32 and torch.isfinite(loss)
     loss.backward()
     assert any(p.grad is not None and p.grad.abs().max() > 0 for p in detector.head.parameters())
     assert all(p.grad is None and not p.requires_grad for p in detector.encoder.parameters())
@@ -136,6 +148,65 @@ def test_frozen_dino_grid_gradients_and_decode(
     assert len(decoded) == 2
     for prediction, item in zip(decoded, sample.targets, strict=True):
         assert prediction.bbox_xyxy == pytest.approx(item.bbox_xyxy)
+
+
+def test_unsupported_cuda_precision_reports_selected_device_before_loading(monkeypatch):
+    from transformers import AutoModel
+
+    selected = None
+
+    @contextmanager
+    def select_device(device):
+        nonlocal selected
+        selected = device
+        yield
+
+    def supports_bf16(*, including_emulation):
+        assert selected == torch.device("cuda:1") and not including_emulation
+        return False
+
+    monkeypatch.setattr(torch.cuda, "device", select_device)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", supports_bf16)
+    monkeypatch.setattr(AutoModel, "from_pretrained", lambda *a, **k: pytest.fail("Loaded weights"))
+    with pytest.raises(ValueError, match="bfloat16 is unsupported on cuda:1"):
+        load_dino(DinoConfig(backbone_dtype="bfloat16"), torch.device("cuda:1"))
+    with pytest.raises(ValueError, match="backbone_dtype must be"):
+        DinoConfig(backbone_dtype="float64")
+
+
+def test_dinov3_batch_uses_both_charts_and_their_own_transforms(
+    tiny_dino, chart, dataset_file, visible_instances, tmp_path
+):
+    manifest = dataset_file(
+        [
+            chart(1, instances=visible_instances[:1]),
+            chart(2, size=(128, 128), instances=visible_instances[1:]),
+        ]
+    )
+    samples = load_dataset(manifest, root=tmp_path).select("train")
+    detector = load_dino(
+        DinoConfig(model_id=str(tiny_dino), width_px=64, height_px=32), torch.device("cpu")
+    )
+    prepared = []
+    for sample in samples:
+        with sample.load_image() as image:
+            prepared.append(detector.prepare(image))
+    pixels, transforms = zip(*prepared, strict=True)
+    assert transforms[0].content_xyxy != transforms[1].content_xyxy
+    features = detector.patch_features(torch.cat(pixels))
+    targets = tuple(sample.targets for sample in samples)
+    batch_loss = detector.loss_from_features(features, transforms, targets)
+    separate = [
+        detector.loss_from_features(features[i : i + 1], (transform,), (instances,))
+        for i, (transform, instances) in enumerate(zip(transforms, targets, strict=True))
+    ]
+    torch.testing.assert_close(batch_loss, torch.stack(separate).mean())
+    assert not torch.isclose(
+        batch_loss, detector.loss_from_features(features, transforms, (targets[0], ()))
+    )
+    batch_loss.backward()
+    assert any(p.grad is not None and p.grad.ne(0).any() for p in detector.head.parameters())
+    assert all(p.grad is None and not p.requires_grad for p in detector.encoder.parameters())
 
 
 def test_qwen_processor_honors_pixel_budget(tiny_qwen_processor):

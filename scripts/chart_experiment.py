@@ -26,7 +26,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{dataset.dataset_version} — {len(dataset.samples)} charts, {eligible} eligible")
             return 0
         if args.action == "train":
-            train(config, args.output)
+            if train(config, args.output) is None:
+                return 0
         elif args.action == "predict":
             predict(config, args.output)
         else:

@@ -9,6 +9,7 @@ from training.dataset import LABELS, Box, Sample
 from training.predictions import Detection, parse_detections
 
 IOU_THRESHOLD = 0.5
+STRICT_IOU_THRESHOLD = 0.75
 
 
 def iou(first: Box, second: Box) -> float:
@@ -19,22 +20,27 @@ def iou(first: Box, second: Box) -> float:
     return intersection / ((bx - ax) * (by - ay) + (dx - cx) * (dy - cy) - intersection)
 
 
-def match_boxes(truth: Sequence[Box], predictions: Sequence[Box]) -> list[tuple[int, int, float]]:
-    """Maximize valid match count, then total IoU, returning local indices and IoU."""
-    if not truth or not predictions:
+def _overlaps(truth: Sequence[Box], predictions: Sequence[Box]) -> list[list[float]]:
+    return [[iou(target, prediction) for prediction in predictions] for target in truth]
+
+
+def _assign(overlaps: list[list[float]], threshold: float) -> list[tuple[int, int, float]]:
+    if not overlaps or not overlaps[0]:
         return []
-    overlaps = [[iou(target, prediction) for prediction in predictions] for target in truth]
     # One extra valid match outweighs the greatest possible difference in total IoU.
-    bonus = min(len(truth), len(predictions)) + 1
-    weights = [
-        [bonus + value if value >= IOU_THRESHOLD else 0 for value in row] for row in overlaps
-    ]
+    bonus = min(len(overlaps), len(overlaps[0])) + 1
+    weights = [[bonus + value if value >= threshold else 0 for value in row] for row in overlaps]
     rows, columns = linear_sum_assignment(weights, maximize=True)
     return [
         (int(i), int(j), overlaps[i][j])
         for i, j in zip(rows, columns, strict=True)
         if weights[i][j]
     ]
+
+
+def match_boxes(truth: Sequence[Box], predictions: Sequence[Box]) -> list[tuple[int, int, float]]:
+    """Maximize valid match count at the primary threshold, then total IoU."""
+    return _assign(_overlaps(truth, predictions), IOU_THRESHOLD)
 
 
 @dataclass
@@ -91,6 +97,7 @@ def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
 
     chart = {label: _Counts() for label in LABELS}
     instance = {label: _Counts() for label in LABELS}
+    strict_instance = {label: _Counts() for label in LABELS}
     negative_fp = {label: 0 for label in LABELS}
     negative_count = negative_charts_with_fp = 0
     invalid_outputs = []
@@ -107,13 +114,17 @@ def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
         for label in LABELS:
             truth = [item for item in targets if item.label == label]
             found = [(index, item) for index, item in enumerate(detections) if item.label == label]
-            paired = match_boxes(
+            overlaps = _overlaps(
                 [item.bbox_xyxy for item in truth], [item.bbox_xyxy for _, item in found]
             )
+            paired = _assign(overlaps, IOU_THRESHOLD)
             chart[label].update(
                 int(bool(truth) and bool(found)), int(bool(truth)), int(bool(found))
             )
             instance[label].update(len(paired), len(truth), len(found))
+            strict_instance[label].update(
+                len(_assign(overlaps, STRICT_IOU_THRESHOLD)), len(truth), len(found)
+            )
             if not targets:
                 negative_fp[label] += len(found)
             matches.extend(
@@ -136,10 +147,14 @@ def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
         )
     return {
         "iou_threshold": IOU_THRESHOLD,
+        "strict_iou_threshold": STRICT_IOU_THRESHOLD,
         "charts": len(samples),
         "source_groups": len({s.split_group_id for s in samples}),
         "chart_level": {label: counts.metrics() for label, counts in chart.items()},
         "instance_level": {label: counts.metrics() for label, counts in instance.items()},
+        "instance_level_iou_75": {
+            label: counts.metrics() for label, counts in strict_instance.items()
+        },
         "confirmed_negative_charts": negative_count,
         "negative_charts_with_fp": negative_charts_with_fp,
         "negative_false_positives": negative_fp,

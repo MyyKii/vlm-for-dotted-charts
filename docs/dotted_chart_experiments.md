@@ -229,7 +229,9 @@ the saved `predictions.json`.
 | `checkpoint` | DINOv3 head file or Qwen LoRA adapter directory. The command determines how it is used. |
 | `device`, `seed` | PyTorch device and seed, defaulting to `cpu` and `42`. |
 | `steps` | Positive number of optimizer updates. Required for `train`, which uses `split: "train"`. |
-| `learning_rate`, `gradient_accumulation_steps` | AdamW learning rate and number of one-image microbatches per update. Defaults are `0.001` and `1`. |
+| `learning_rate`, `gradient_accumulation_steps` | AdamW learning rate and microbatches per update. Defaults are `0.001` and `1`. |
+| `microbatch_size` | Charts per device in each training forward pass. Defaults to `1`. Qwen training uses `1`. |
+| `distributed` | Enable DINOv3 distributed training under `torchrun`. Defaults to `false`. |
 | `validation_ids` | Optional list of eligible validation samples for one final mean-loss calculation after training. |
 | `overlay_limit` | Maximum number of error images written by evaluation. The default is `16`. Set `0` to skip them. |
 | `tracking_uri`, `experiment_name` | Optional MLflow destination and experiment name. The default experiment name is `dotted-chart-detection`. |
@@ -289,6 +291,92 @@ of the loaded encoder's patch size. Use `model_id` and `revision` to choose
 other compatible weights. A saved `head.pt` can initialize another training
 run or supply the required head for prediction. The loader checks model
 ID, revision, and class mapping. [Pinned DINOv3 weights](https://huggingface.co/facebook/dinov3-vitb16-pretrain-lvd1689m/tree/5931719e67bbdb9737e363e781fb0c67687896bc)
+
+### Select a DINOv3 device and precision
+
+Set `device` in the training or prediction configuration. On a local CUDA
+machine, `CUDA_VISIBLE_DEVICES=2` exposes physical GPU 2 as `cuda:0`. Under
+Slurm, request GPUs from the scheduler and use indices from its visible
+allocation. [Slurm GPU allocation](https://slurm.schedmd.com/gres.html#GPU_Management)
+
+Set `model_options.backbone_dtype` to `float32` (the default), `float16`, or
+`bfloat16`. The loader checks the selected device and precision before loading
+the weights. CUDA bfloat16 requires native support on the selected GPU. Image
+normalization, the detection head, and loss stay in FP32. Training and prediction
+record the backbone dtype and actual device. A head can be loaded on a different
+device or at a different backbone precision for the same model revision.
+[PyTorch bfloat16 support check](https://docs.pytorch.org/docs/2.15/generated/torch.cuda.is_bf16_supported.html)
+
+A DINOv3 microbatch shares one encoder forward pass. For example,
+`"microbatch_size": 2` and `"gradient_accumulation_steps": 2` process four
+charts per optimizer update on one device. The training loop shuffles the
+selected cohort with the run seed and skips any tail that cannot fill a
+microbatch. Select at least one full microbatch. Final validation processes
+every selected chart and computes a mean weighted by chart count.
+
+### Smoke-test ViT-L/16 at the intended resolution
+
+Start with one optimizer update and one chart per GPU in each forward pass.
+Save as `dino-vitl-smoke.json` and use a reviewed training subset with at least
+four charts for this example. The Hub checkpoint requires approved access.
+[Pinned ViT-L/16 checkpoint](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m/tree/ea8dc2863c51be0a264bab82070e3e8836b02d51)
+
+```json
+{
+  "dataset": "data/generated/annotations/charts-v2/dataset.json",
+  "split": "train",
+  "model": "dinov3",
+  "device": "cuda:0",
+  "steps": 1,
+  "microbatch_size": 1,
+  "gradient_accumulation_steps": 4,
+  "model_options": {
+    "model_id": "facebook/dinov3-vitl16-pretrain-lvd1689m",
+    "revision": "ea8dc2863c51be0a264bab82070e3e8836b02d51",
+    "backbone_dtype": "bfloat16",
+    "width_px": 2048,
+    "height_px": 1024
+  }
+}
+```
+
+```bash
+CUDA_VISIBLE_DEVICES=2 python scripts/chart_experiment.py train \
+  --config dino-vitl-smoke.json --output outputs/dino-vitl-smoke
+```
+
+The example processes four charts per optimizer update. If memory is tight,
+keep the microbatch size at one and try a supported lower-precision dtype.
+If `2048 × 1024` exceeds the job budget, retry with `1536 × 768`. Use a new
+output directory for each completed comparison. If a repeat-heavy run spends
+most of its time in the encoder, profile those repeated passes before changing
+the feature cache. The ViT-L CUDA smoke is pending a suitable device and
+reviewed dataset. A tiny local DINOv3 checkpoint verified the CLI at
+`2048 × 1024` in bfloat16 on CPU.
+
+### Train one DINOv3 head across devices
+
+Set `"distributed": true` and `"device": "cuda"` in `dino-ddp.json`. Launch one
+`torchrun` process per GPU in the allocation. Each worker uses the visible
+GPU identified by `LOCAL_RANK` and holds a frozen copy of the backbone. DDP
+synchronizes the trainable head at each optimizer update. On a local two-GPU
+allocation, use the following command. [PyTorch torchrun](https://docs.pytorch.org/docs/2.15/elastic/run.html) · [PyTorch DDP](https://docs.pytorch.org/tutorials/intermediate/ddp_tutorial.html)
+
+```bash
+CUDA_VISIBLE_DEVICES=2,3 torchrun --standalone --nproc-per-node=2 \
+  scripts/chart_experiment.py train --config dino-ddp.json --output outputs/dino-ddp
+```
+
+Under Slurm, request the GPUs for the task and launch `torchrun` inside the
+allocation. For multiple nodes, let the cluster launcher supply the node
+count and rendezvous settings. Use `"device": "cpu"` with the same
+single-node `torchrun` command for a local Gloo check.
+
+The effective batch size is `microbatch_size × gradient_accumulation_steps ×
+world_size`. Each seeded shuffle drops an incomplete global microbatch.
+Select at least `microbatch_size × world_size` eligible charts. Rank zero runs
+final validation, writes `head.pt` and `run.json`, and logs to MLflow. Use
+`outputs/dino-ddp/head.pt` with the regular single-device `predict` command.
 
 ### Run Qwen zero-shot
 
@@ -376,9 +464,9 @@ must resolve to the stored SHA. A local checkpoint uses its directory as
 ### Shared runner and coordinates
 
 `train()` selects the eligible training samples and optional validation
-samples, loads the chosen model, and sends a per-sample loss function to
+samples, loads the chosen model, and sends a microbatch loss function to
 the AdamW loop. The loop shuffles with the run seed, accumulates gradients
-over one-image microbatches, checks finite losses and first-step gradients,
+over microbatches, checks finite losses and first-step gradients,
 and saves the head or adapter. `steps` counts optimizer updates. A nonfinite
 final validation loss aborts before the output directory or checkpoint is
 created, so the same output path can be retried.
@@ -400,8 +488,8 @@ using a class score, center offsets, and log box dimensions per patch slot.
 It assigns nearby free slots for same-class centers, uses focal loss for
 scores, and applies smooth L1 to positive box regressions.
 
-On CPU, when the number of training microbatches exceeds the number of
-unique PNG hashes, `train()` caches frozen feature tensors and their
+For one-chart CPU microbatches, `train()` caches frozen feature tensors when
+the training budget can revisit a PNG hash. It stores the tensors and their
 transforms by image hash as it encounters them. The run-local budget is
 `64 MiB` of tensor storage. Each run starts empty. `DinoDetector.predict()`
 runs the detector and `decode()` applies the score threshold and per-class
@@ -445,16 +533,23 @@ checksum, split, and ordered sample IDs as the prediction run. It takes model
 settings, device, checkpoint, and seed from the saved predictions. Overlays
 for invalid replies show the ground truth. `metrics.evaluate()` reports
 per-class precision, recall and F1 for chart presence and instance
-localization. The latter uses one-to-one matches within each chart and class
-at IoU ≥ 0.5, maximizing valid matches before total IoU. The report also
-records invalid replies and false positives on confirmed negatives.
+localization. The primary localization result is `instance_level` at
+IoU ≥ 0.5. The same saved predictions also produce `instance_level_iou_75`
+at IoU ≥ 0.75. Both use one-to-one matches within each chart and class,
+maximizing valid matches before total IoU. Overlays use the primary threshold.
+The report also records invalid replies and false positives on confirmed
+negatives.
 
 Set `tracking_uri` and optionally `experiment_name` to record runs in MLflow.
 For example, `"tracking_uri": "sqlite:///outputs/experiments.db"` uses a local
 SQLite store once the `outputs/` parent exists. The logger batches parameters
 and scalars and stores the run record with references to local artifacts.
-CUDA runs record the GPU and peak allocated VRAM. A tracking failure leaves
-local results and adds `tracking_error` to the run record.
+For training, check `effective_model.backbone_dtype`, `effective_batch_size`,
+`training_seconds`, and `charts_per_second` in `run.json`. Throughput counts
+all training chart visits and uses the slowest rank's training time in DDP.
+The `hardware.per_rank` entries identify each worker's device and its peak
+PyTorch CUDA allocation in bytes. A tracking failure leaves local results
+and adds `tracking_error` to the run record.
 
 Use `validation` to tune the experiment settings, compare the models on the
 same `selection` charts, and open `test` after choosing the model and locking

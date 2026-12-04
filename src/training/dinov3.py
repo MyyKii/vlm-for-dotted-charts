@@ -17,6 +17,7 @@ from training.predictions import Detection
 
 DINO_MODEL_ID = "facebook/dinov3-vitb16-pretrain-lvd1689m"
 DINO_REVISION = "5931719e67bbdb9737e363e781fb0c67687896bc"
+BACKBONE_DTYPES = {"float32": torch.float32, "float16": torch.float16, "bfloat16": torch.bfloat16}
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class DinoConfig:
     height_px: int = 512
     score_threshold: float = 0.3
     nms_iou: float = 0.5
+    backbone_dtype: str = "float32"
 
     def __post_init__(self) -> None:
         if self.model_id == DINO_MODEL_ID and self.revision is None:
@@ -35,11 +37,31 @@ class DinoConfig:
             raise ValueError("DINOv3 input dimensions must be positive integers")
         if not 0 <= self.score_threshold <= 1 or not 0 < self.nms_iou <= 1:
             raise ValueError("DINOv3 score_threshold and nms_iou must be within [0, 1]")
+        if not isinstance(self.backbone_dtype, str) or self.backbone_dtype not in BACKBONE_DTYPES:
+            raise ValueError("DINOv3 backbone_dtype must be float32, float16, or bfloat16")
+
+
+def _check_backbone_dtype(name: str, device: torch.device) -> torch.dtype:
+    dtype = BACKBONE_DTYPES[name]
+    message = f"DINOv3 backbone_dtype {name} is unsupported on {device}"
+    if device.type == "cuda" and dtype == torch.bfloat16:
+        with torch.cuda.device(device):
+            if not torch.cuda.is_bf16_supported(including_emulation=False):
+                raise ValueError(message)
+    if device.type == "meta":
+        raise ValueError(message)
+    try:
+        probe = torch.zeros((1, 1, 1, 8), device=device, dtype=dtype)
+        F.conv2d(probe, probe)
+        F.scaled_dot_product_attention(probe, probe, probe)
+    except (RuntimeError, TypeError) as error:
+        raise ValueError(message) from error
+    return dtype
 
 
 def _grid(rows: int, columns: int, device: torch.device) -> Tensor:
-    y = (torch.arange(rows, device=device) + 0.5) / rows
-    x = (torch.arange(columns, device=device) + 0.5) / columns
+    y = (torch.arange(rows, device=device, dtype=torch.float32) + 0.5) / rows
+    x = (torch.arange(columns, device=device, dtype=torch.float32) + 0.5) / columns
     yy, xx = torch.meshgrid(y, x, indexing="ij")
     return torch.stack((xx, yy), dim=-1).reshape(-1, 2)
 
@@ -66,23 +88,28 @@ class DinoDetector(nn.Module):
             nn.Conv2d(hidden, channels, 3, padding=1),
             nn.GELU(),
             nn.Conv2d(channels, len(LABELS) * 5, 1),
-        )
+        ).float()
         with torch.no_grad():
             self.head[-1].bias.view(len(LABELS), 5)[:, 0].fill_(-4.6)
 
     def prepare(self, image: Image.Image) -> tuple[Tensor, ImageTransform]:
+        """Normalize one chart into a batched FP32 CPU tensor and its transform."""
         transform = ImageTransform.resize(
             image.size, (self.config.width_px, self.config.height_px), letterbox=True
         )
         with transform.apply(image) as raster:
             pixels = normalize(pil_to_tensor(raster).float().div_(255), self.mean, self.std)
-        return pixels.unsqueeze(0).to(next(self.head.parameters()).device), transform
+        return pixels.unsqueeze(0), transform
 
     def patch_features(self, pixels: Tensor) -> Tensor:
         """Return the patch grid [batch, channels, rows, columns] with the prefix removed."""
         rows, columns = pixels.shape[-2] // self.patch_size, pixels.shape[-1] // self.patch_size
         self.encoder.eval()
         with torch.no_grad():
+            pixels = pixels.to(
+                device=next(self.encoder.parameters()).device,
+                dtype=BACKBONE_DTYPES[self.config.backbone_dtype],
+            )
             tokens = self.encoder(pixel_values=pixels).last_hidden_state[:, self.prefix_tokens :]
         if tokens.shape[1] != rows * columns:
             raise ValueError("DINOv3 patch tokens disagree with the input grid")
@@ -92,7 +119,7 @@ class DinoDetector(nn.Module):
         return self._scores(self.patch_features(pixels))
 
     def _scores(self, features: Tensor) -> Tensor:
-        scores = self.head(features)
+        scores = self.head(features.float())
         batch, _, rows, columns = scores.shape
         return scores.reshape(batch, len(LABELS), 5, rows, columns).permute(0, 1, 3, 4, 2)
 
@@ -105,15 +132,28 @@ class DinoDetector(nn.Module):
         self, image: Image.Image, targets: Sequence[Instance]
     ) -> tuple[Tensor, ImageTransform]:
         features, transform = self.encode_image(image)
-        return self.loss_from_features(features, transform, targets), transform
+        return self.loss_from_features(features, (transform,), (targets,)), transform
 
     def loss_from_features(
-        self, features: Tensor, transform: ImageTransform, targets: Sequence[Instance]
+        self,
+        features: Tensor,
+        transforms: Sequence[ImageTransform],
+        targets: Sequence[Sequence[Instance]],
     ) -> Tensor:
-        """Train the detection head using a frozen patch grid."""
-        scores = self._scores(features)[0]
-        rows, columns = scores.shape[1:3]
-        grid = _grid(rows, columns, scores.device)
+        """Average the per-chart losses for a batch of frozen patch grids."""
+        scores = self._scores(features)
+        grid = _grid(*scores.shape[2:4], scores.device)
+        return torch.stack(
+            [
+                self._chart_loss(chart, grid, transform, instances)
+                for chart, transform, instances in zip(scores, transforms, targets, strict=True)
+            ]
+        ).mean()
+
+    @staticmethod
+    def _chart_loss(
+        scores: Tensor, grid: Tensor, transform: ImageTransform, targets: Sequence[Instance]
+    ) -> Tensor:
         scores = scores.reshape(len(LABELS), -1, 5)
         expected = torch.zeros_like(scores)
         width, height = transform.input_size
@@ -194,9 +234,10 @@ def load_dino(
     config: DinoConfig, device: torch.device, head_path: Path | None = None
 ) -> DinoDetector:
     """Load encoder and normalization settings from the same pretrained revision."""
+    dtype = _check_backbone_dtype(config.backbone_dtype, device)
     from transformers import AutoImageProcessor, AutoModel
 
-    encoder = AutoModel.from_pretrained(config.model_id, revision=config.revision)
+    encoder = AutoModel.from_pretrained(config.model_id, revision=config.revision, dtype=dtype)
     processor = AutoImageProcessor.from_pretrained(config.model_id, revision=config.revision)
     detector = DinoDetector(encoder, config, processor.image_mean, processor.image_std).to(device)
     if head_path is not None:

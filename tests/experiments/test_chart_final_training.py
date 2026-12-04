@@ -1,5 +1,4 @@
 import json
-import math
 import shutil
 from contextlib import nullcontext
 from dataclasses import replace
@@ -167,6 +166,10 @@ def test_held_out_examples_cannot_enter_training_and_qlora_requires_cuda(tmp_pat
     config = RunConfig("missing.json", model="qwen", steps=1)
     with pytest.raises(ValueError, match="requires a CUDA device"):
         train(config, tmp_path / "qwen")
+    with pytest.raises(ValueError, match="Qwen training requires microbatch_size 1"):
+        train(replace(config, device="cuda:0", microbatch_size=2), tmp_path / "qwen")
+    with pytest.raises(ValueError, match="microbatch_size must be a positive integer"):
+        replace(config, microbatch_size=0)
     assert not list(tmp_path.iterdir())
 
 
@@ -216,13 +219,15 @@ def test_nonfinite_validation_leaves_output_available_for_retry(
     from training.dinov3 import DinoDetector
 
     path = dataset_file(
-        [chart(1), chart(2, group="validation")], {"demo": "train", "validation": "validation"}
+        [chart(1), chart(2), *(chart(i, group="validation") for i in range(3, 6))],
+        {"demo": "train", "validation": "validation"},
     )
     config = RunConfig(
         str(path),
         root=str(tmp_path),
         steps=1,
-        validation_ids=["chart_2"],
+        microbatch_size=2,
+        validation_ids=["chart_3", "chart_4", "chart_5"],
         model_options={"model_id": str(tiny_dino), "width_px": 64, "height_px": 32},
     )
     output = tmp_path / "trained"
@@ -240,8 +245,19 @@ def test_nonfinite_validation_leaves_output_available_for_retry(
         with pytest.raises(ValueError, match="Nonfinite final validation loss"):
             train(config, output)
     assert not output.exists()
+    validation = []
+
+    def record_validation(model, features, transforms, targets):
+        loss = loss_for(model, features, transforms, targets)
+        if not model.training:
+            validation.append((len(features), float(loss)))
+        return loss
+
+    monkeypatch.setattr(DinoDetector, "loss_from_features", record_validation)
     result = train(config, output)
-    assert math.isfinite(result["validation_loss"]) and (output / "head.pt").is_file()
+    assert [count for count, _ in validation] == [2, 1]
+    assert result["validation_loss"] == pytest.approx(sum(n * loss for n, loss in validation) / 3)
+    assert (output / "head.pt").is_file()
 
 
 def test_final_scoring_reuses_test_prediction_contract(chart, dataset_file, tmp_path):

@@ -41,7 +41,18 @@ def log_run(uri: str | None, experiment: str, record: dict, metrics: dict[str, f
         config = record["config"]
         params.update({name: config[name] for name in ("seed", "device", "checkpoint")})
         if action == "train":
-            params.update({name: config[name] for name in ("steps", "learning_rate")})
+            params.update(
+                {
+                    name: config[name]
+                    for name in ("steps", "learning_rate", "gradient_accumulation_steps")
+                }
+            )
+            params.update(
+                {
+                    name: record[name]
+                    for name in ("microbatch_size", "world_size", "effective_batch_size")
+                }
+            )
         params.update(
             {
                 key: value

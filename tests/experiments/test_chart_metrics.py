@@ -19,6 +19,27 @@ def test_matching_maximizes_cardinality_first_and_iou_second():
     assert match_boxes(truth, truth[::-1]) == [(0, 1, 1), (1, 0, 1)]
 
 
+def test_same_predictions_are_scored_at_half_and_three_quarters(
+    chart, dataset_file, visible_instances, tmp_path
+):
+    instances = [instance | {"bbox_xyxy": [10, 10, 50, 50]} for instance in visible_instances]
+    samples = load_dataset(dataset_file([chart(1, instances=instances)]), root=tmp_path).select(
+        "train"
+    )
+    predictions = [
+        {"label": "temporal_gap", "bbox_xyxy": [10, 10, 34, 50]},
+        {"label": "batching", "bbox_xyxy": [10, 10, 40, 50]},
+    ]
+    report = evaluate(
+        samples, [{"sample_id": "chart_1", "status": "ok", "predictions": predictions}]
+    )
+    assert report["iou_threshold"] == 0.5 and report["strict_iou_threshold"] == 0.75
+    assert report["instance_level"]["temporal_gap"]["f1"] == 1
+    assert report["instance_level_iou_75"]["temporal_gap"]["f1"] == 0
+    assert report["instance_level_iou_75"]["batching"]["f1"] == 1
+    assert not report["samples"][0]["has_errors"]
+
+
 def test_full_metrics_for_duplicates_negatives_and_errors(
     chart, dataset_file, visible_instances, tmp_path
 ):

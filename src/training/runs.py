@@ -3,16 +3,23 @@
 import hashlib
 import json
 import math
+import os
 import platform
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from importlib.metadata import version
 from pathlib import Path
 from random import Random
 from time import perf_counter
+from typing import TYPE_CHECKING
 
 from training.dataset import LABELS, SPLITS, ChartDataset, Sample, Split, load_dataset
 from training.tracking import log_run
+
+if TYPE_CHECKING:
+    import torch
 
 DINO_FEATURE_CACHE_BYTES = 64 * 1024**2
 
@@ -31,6 +38,8 @@ class RunConfig:
     steps: int | None = None
     learning_rate: float = 0.001
     gradient_accumulation_steps: int = 1
+    microbatch_size: int = 1
+    distributed: bool = False
     validation_ids: list[str] | None = None
     overlay_limit: int = 16
     tracking_uri: str | None = None
@@ -55,6 +64,10 @@ class RunConfig:
             or self.gradient_accumulation_steps <= 0
         ):
             raise ValueError("gradient_accumulation_steps must be a positive integer")
+        if type(self.microbatch_size) is not int or self.microbatch_size <= 0:
+            raise ValueError("microbatch_size must be a positive integer")
+        if type(self.distributed) is not bool:
+            raise ValueError("distributed must be a boolean")
         if (
             type(self.learning_rate) not in (int, float)
             or not math.isfinite(self.learning_rate)
@@ -137,8 +150,42 @@ def _device(name: str):
     if device.type == "mps" and not torch.backends.mps.is_available():
         raise ValueError("MPS was requested but is unavailable")
     if device.type == "cuda":
+        index = torch.cuda.current_device() if device.index is None else device.index
+        if index >= torch.cuda.device_count():
+            raise ValueError(f"CUDA device cuda:{index} is outside the visible GPU allocation")
+        device = torch.device("cuda", index)
         torch.cuda.reset_peak_memory_stats(device)
     return device
+
+
+@contextmanager
+def _training_process(config: RunConfig) -> Iterator[tuple["torch.device", int, int]]:
+    import torch
+
+    if not config.distributed:
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+            raise ValueError("Set distributed to true for training with multiple torchrun workers")
+        yield _device(config.device), 0, 1
+        return
+
+    environment = ("LOCAL_RANK", "RANK", "WORLD_SIZE", "MASTER_ADDR", "MASTER_PORT")
+    if not all(name in os.environ for name in environment):
+        raise ValueError("Launch distributed DINOv3 training with torchrun")
+    device_type = torch.device(config.device).type
+    if device_type not in ("cuda", "cpu"):
+        raise ValueError("Distributed DINOv3 training requires CUDA or CPU")
+    local_rank = int(os.environ["LOCAL_RANK"])
+    device = _device(f"cuda:{local_rank}" if device_type == "cuda" else "cpu")
+    if device.type == "cuda":
+        torch.cuda.set_device(device)
+    backend = "nccl" if device.type == "cuda" else "gloo"
+    torch.distributed.init_process_group(
+        backend, device_id=device if device.type == "cuda" else None
+    )
+    try:
+        yield device, torch.distributed.get_rank(), torch.distributed.get_world_size()
+    finally:
+        torch.distributed.destroy_process_group()
 
 
 def _hardware(device) -> dict:
@@ -160,27 +207,50 @@ def _hardware(device) -> dict:
     return hardware
 
 
-def _fit(model, samples: tuple[Sample, ...], loss_for, config: RunConfig) -> list[float]:
+def _synchronize(device: "torch.device") -> None:
+    import torch
+
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    elif device.type == "mps":
+        torch.mps.synchronize()
+
+
+def _training_batches(samples: tuple[Sample, ...], size: int, seed: int) -> Iterator[list[Sample]]:
+    order = list(samples)
+    rng = Random(seed)
+    while True:
+        rng.shuffle(order)
+        for start in range(0, len(order) - size + 1, size):
+            yield order[start : start + size]
+
+
+def _fit(
+    model, batches: Iterator[list[Sample]], loss_for, config: RunConfig, world_size: int
+) -> list[float]:
     import torch
 
     trainable = [parameter for parameter in model.parameters() if parameter.requires_grad]
     optimizer = torch.optim.AdamW(trainable, lr=config.learning_rate)
-    rng = Random(config.seed)
-    order = list(samples)
     losses = []
     model.train()
     for step in range(config.steps):
         optimizer.zero_grad(set_to_none=True)
-        step_loss = 0.0
-        for batch in range(config.gradient_accumulation_steps):
-            index = step * config.gradient_accumulation_steps + batch
-            if index % len(order) == 0:
-                rng.shuffle(order)
-            loss = loss_for(order[index % len(order)]) / config.gradient_accumulation_steps
-            if not torch.isfinite(loss):
-                raise ValueError(f"Nonfinite training loss at step {step + 1}")
-            loss.backward()
-            step_loss += float(loss.detach())
+        step_loss = torch.zeros((), device=trainable[0].device)
+        for batch_index in range(config.gradient_accumulation_steps):
+            sync = world_size == 1 or batch_index + 1 == config.gradient_accumulation_steps
+            with nullcontext() if sync else model.head.no_sync():
+                loss = loss_for(next(batches)) / config.gradient_accumulation_steps
+                if world_size == 1 and not torch.isfinite(loss):
+                    raise ValueError(f"Nonfinite training loss at step {step + 1}")
+                loss.backward()
+            step_loss += loss.detach()
+        if world_size > 1:
+            torch.distributed.all_reduce(step_loss)
+            step_loss /= world_size
+        loss_value = float(step_loss)
+        if not math.isfinite(loss_value):
+            raise ValueError(f"Nonfinite training loss at step {step + 1}")
         if step == 0:
             gradients = [p.grad for p in trainable if p.grad is not None]
             if not any(g.ne(0).any() for g in gradients) or any(
@@ -190,31 +260,51 @@ def _fit(model, samples: tuple[Sample, ...], loss_for, config: RunConfig) -> lis
                     "The first training step produced missing, zero, or nonfinite gradients"
                 )
         optimizer.step()
-        losses.append(step_loss)
+        losses.append(loss_value)
     return losses
 
 
-def train(config: RunConfig, output: Path) -> dict:
-    """Train a DINOv3 head or Qwen LoRA adapter on the selected training subset."""
-    import torch
-
+def train(config: RunConfig, output: Path) -> dict | None:
+    """Train on the selected subset and return the run record on rank zero."""
     if config.split != "train" or config.steps is None:
         raise ValueError("Training requires the train split and an explicit step budget")
+    if config.distributed and config.model != "dinov3":
+        raise ValueError("Distributed training is supported for DINOv3")
     if config.model == "qwen" and config.device.split(":")[0] != "cuda":
         raise ValueError("Qwen QLoRA requires a CUDA device with bitsandbytes support")
     if config.model == "qwen" and config.checkpoint is not None:
         raise ValueError(
             "Set the Qwen base in model_options for training and the adapter for predict"
         )
+    if config.model == "qwen" and config.microbatch_size != 1:
+        raise ValueError("Qwen training requires microbatch_size 1")
     dataset = config.load()
+    _check_output(output)
+    with _training_process(config) as (device, rank, world_size):
+        return _train(config, output, dataset, device, rank, world_size)
+
+
+def _train(
+    config: RunConfig,
+    output: Path,
+    dataset: ChartDataset,
+    device: "torch.device",
+    rank: int,
+    world_size: int,
+) -> dict | None:
+    import torch
+
     samples = dataset.select("train", config.sample_ids)
+    batch_size = config.microbatch_size * world_size
+    if len(samples) < batch_size:
+        raise ValueError(
+            f"Training requires at least {batch_size} eligible charts per global microbatch"
+        )
     validation = (
         dataset.select("validation", config.validation_ids)
         if config.validation_ids is not None
         else ()
     )
-    device = _device(config.device)
-    _check_output(output)
     torch.manual_seed(config.seed)
     if config.model == "dinov3":
         from training.dinov3 import DinoConfig, load_dino
@@ -222,6 +312,12 @@ def train(config: RunConfig, output: Path) -> dict:
         settings = DinoConfig(**config.model_options)
         model = load_dino(settings, device, Path(config.checkpoint) if config.checkpoint else None)
         effective = asdict(settings) | model.base_identity | {"mean": model.mean, "std": model.std}
+        if world_size > 1:
+            model.head = torch.nn.parallel.DistributedDataParallel(
+                model.head,
+                device_ids=[device.index] if device.type == "cuda" else None,
+                broadcast_buffers=False,
+            )
     else:
         from training.qwen import PROMPT_VERSION, task_prompt
         from training.qwen_lora import QLoRAConfig, load_qlora, supervised_inputs
@@ -240,45 +336,96 @@ def train(config: RunConfig, output: Path) -> dict:
         DINO_FEATURE_CACHE_BYTES
         if config.model == "dinov3"
         and device.type == "cpu"
+        and config.microbatch_size == 1
         and config.steps * config.gradient_accumulation_steps
         > len({sample.image_sha256 for sample in samples})
         else 0
     )
 
-    def loss_for(sample):
+    def loss_for(batch):
         nonlocal remaining_cache_bytes
         if config.model == "dinov3":
-            encoded = cached_features.get(sample.image_sha256)
-            if encoded is None:
-                with sample.load_image() as image:
-                    encoded = model.encode_image(image)
-                if remaining_cache_bytes and model.training:
-                    size = encoded[0].untyped_storage().nbytes()
-                    if size <= remaining_cache_bytes:
-                        cached_features[sample.image_sha256] = encoded
-                        remaining_cache_bytes -= size
-            features, transform = encoded
-            loss = model.loss_from_features(features, transform, sample.targets)
+            if len(batch) == 1:
+                (sample,) = batch
+                encoded = cached_features.get(sample.image_sha256)
+                if encoded is None:
+                    with sample.load_image() as image:
+                        encoded = model.encode_image(image)
+                    if remaining_cache_bytes and model.training:
+                        size = encoded[0].untyped_storage().nbytes()
+                        if size <= remaining_cache_bytes:
+                            cached_features[sample.image_sha256] = encoded
+                            remaining_cache_bytes -= size
+                features, transform = encoded
+                batch_transforms = (transform,)
+            else:
+                pixels, batch_transforms = [], []
+                for sample in batch:
+                    with sample.load_image() as image:
+                        raster, transform = model.prepare(image)
+                    pixels.append(raster)
+                    batch_transforms.append(transform)
+                features = model.patch_features(torch.cat(pixels))
+            loss = model.loss_from_features(features, batch_transforms, [s.targets for s in batch])
         else:
+            (sample,) = batch
             with sample.load_image() as image:
                 inputs, transform = supervised_inputs(processor, image, sample, settings)
+            batch_transforms = (transform,)
             loss = model(
                 **inputs.to(device), logits_to_keep=inputs["labels"].shape[-1], use_cache=False
             ).loss
-        transforms[sample.sample_id] = asdict(transform)
+        for sample, transform in zip(batch, batch_transforms, strict=True):
+            transforms[sample.sample_id] = asdict(transform)
         return loss
 
+    offset = rank * config.microbatch_size
+    batches = (
+        batch[offset : offset + config.microbatch_size]
+        for batch in _training_batches(samples, batch_size, config.seed)
+    )
+    _synchronize(device)
     started = perf_counter()
-    losses = _fit(model, samples, loss_for, config)
+    losses = _fit(model, batches, loss_for, config, world_size)
+    _synchronize(device)
+    worker = {
+        "transforms": transforms,
+        "training_seconds": perf_counter() - started,
+        "hardware": _hardware(device) | {"rank": rank},
+    }
+    workers = [worker]
+    if world_size > 1:
+        workers = [None] * world_size if rank == 0 else None
+        torch.distributed.gather_object(worker, workers)
+        if rank != 0:
+            return None
+        transforms = {
+            sample_id: transform
+            for entry in workers
+            for sample_id, transform in entry["transforms"].items()
+        }
+        model.head = model.head.module
     model.eval()
+    validation_batches = (
+        validation[i : i + config.microbatch_size]
+        for i in range(0, len(validation), config.microbatch_size)
+    )
     with torch.inference_mode():
         validation_loss = (
-            sum(float(loss_for(sample)) for sample in validation) / len(validation)
+            sum(float(loss_for(batch)) * len(batch) for batch in validation_batches)
+            / len(validation)
             if validation
             else None
         )
     if validation_loss is not None and not math.isfinite(validation_loss):
         raise ValueError("Nonfinite final validation loss")
+    if validation and device.type == "cuda":
+        worker["hardware"]["peak_vram_bytes"] = torch.cuda.max_memory_allocated(device)
+    per_rank = [entry["hardware"] for entry in workers]
+    per_rank[0] = worker["hardware"]
+    hardware = per_rank[0] | {"per_rank": per_rank}
+    training_seconds = max(entry["training_seconds"] for entry in workers)
+    effective_batch_size = batch_size * config.gradient_accumulation_steps
     checkpoint = "head.pt" if config.model == "dinov3" else "adapter"
     output.mkdir(parents=True, exist_ok=False)
     if config.model == "dinov3":
@@ -291,12 +438,16 @@ def train(config: RunConfig, output: Path) -> dict:
         | {
             "action": "train",
             "effective_model": effective,
-            "hardware": _hardware(device),
+            "hardware": hardware,
             "losses": losses,
             "validation_loss": validation_loss,
             "validation_ids": [sample.sample_id for sample in validation],
             "transforms": transforms,
-            "microbatch_size": 1,
+            "microbatch_size": config.microbatch_size,
+            "world_size": world_size,
+            "effective_batch_size": effective_batch_size,
+            "training_seconds": training_seconds,
+            "charts_per_second": config.steps * effective_batch_size / training_seconds,
             "seconds": perf_counter() - started,
             "checkpoint": checkpoint,
         }
@@ -305,6 +456,7 @@ def train(config: RunConfig, output: Path) -> dict:
         "train_loss_first": losses[0],
         "train_loss_last": losses[-1],
         "seconds": record["seconds"],
+        "charts_per_second": record["charts_per_second"],
     }
     if validation_loss is not None:
         metrics["validation_loss"] = validation_loss
@@ -386,8 +538,7 @@ def predict(config: RunConfig, output: Path) -> dict:
             row.update(status="ok", predictions=[asdict(item) for item in detections])
         except ValueError as error:
             row.update(status="invalid", error=str(error), predictions=[])
-        if device.type == "cuda":
-            torch.cuda.synchronize(device)
+        _synchronize(device)
         row["seconds"] = perf_counter() - start
         rows.append(row)
 
@@ -467,7 +618,7 @@ def evaluate_run(config: RunConfig, predictions: Path, output: Path) -> dict:
     )
     scalars = {
         f"{level}.{label}.{name}": value
-        for level in ("chart_level", "instance_level")
+        for level in ("chart_level", "instance_level", "instance_level_iou_75")
         for label, scores in metrics[level].items()
         for name, value in scores.items()
     }
