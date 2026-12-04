@@ -15,6 +15,7 @@ dependencies = [
     "torchvision",
 
     # Vision-Language Models and Fine-Tuning
+    "huggingface-hub>=1.27.0",
     "transformers",
     "accelerate",
     "peft",
@@ -32,6 +33,7 @@ dependencies = [
     "datasets",
     "pillow",
     "matplotlib",
+    "scipy",
 
     # Experiment Tracking
     "mlflow",

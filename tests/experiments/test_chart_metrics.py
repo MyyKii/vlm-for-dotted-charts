@@ -1,0 +1,74 @@
+import pytest
+
+from evaluation.metrics import evaluate, match_boxes
+from training.dataset import load_dataset
+
+
+def test_iou_threshold_includes_exact_half():
+    truth = [(0, 0, 10, 10)]
+    assert match_boxes(truth, [(0, 0, 5, 10)]) == [(0, 0, 0.5)]
+    assert match_boxes(truth, [(0, 0, 4.99, 10)]) == []
+    assert match_boxes(truth, []) == []
+
+
+def test_matching_maximizes_cardinality_first_and_iou_second():
+    truth = [(0, 0, 10, 10), (5, 0, 15, 10)]
+    predicted = [(2, 0, 12, 10), (0, 0, 6, 10)]
+    assert [(i, j) for i, j, _ in match_boxes(truth, predicted)] == [(0, 1), (1, 0)]
+    truth = [(0, 0, 10, 10), (3, 0, 13, 10)]
+    assert match_boxes(truth, truth[::-1]) == [(0, 1, 1), (1, 0, 1)]
+
+
+def test_full_metrics_for_duplicates_negatives_and_errors(
+    chart, dataset_file, visible_instances, tmp_path
+):
+    path = dataset_file(
+        [
+            chart(1, instances=visible_instances),
+            chart(2),
+            chart(3, instances=visible_instances[:1]),
+            chart(4),
+        ]
+    )
+    samples = load_dataset(path, root=tmp_path).select("train")
+    gap, batch = [{"label": i["label"], "bbox_xyxy": i["bbox_xyxy"]} for i in visible_instances]
+    result = evaluate(
+        samples,
+        [
+            {"sample_id": "chart_1", "status": "ok", "predictions": [gap, gap, batch]},
+            {"sample_id": "chart_2", "status": "ok", "predictions": [batch]},
+            {
+                "sample_id": "chart_3",
+                "status": "invalid",
+                "predictions": [gap],
+                "error": "malformed JSON",
+            },
+            {"sample_id": "chart_4", "status": "ok", "predictions": []},
+        ],
+    )
+    assert result["chart_level"]["temporal_gap"]["f1"] == pytest.approx(2 / 3)
+    assert result["instance_level"]["temporal_gap"]["f1"] == 0.5
+    assert result["confirmed_negative_charts"] == 2
+    assert result["negative_charts_with_fp"] == 1
+    assert result["negative_false_positives"] == {"temporal_gap": 0, "batching": 1}
+    assert result["invalid_outputs"] == [{"sample_id": "chart_3", "error": "malformed JSON"}]
+
+
+def test_malformed_valid_response_and_run_id_coverage(
+    chart, dataset_file, visible_instances, tmp_path
+):
+    samples = load_dataset(
+        dataset_file([chart(1, instances=visible_instances)]), root=tmp_path
+    ).select("train")
+    invalid = {
+        "sample_id": "chart_1",
+        "status": "ok",
+        "predictions": [{"label": "batching", "bbox_xyxy": [0, 0, 1, 100000]}],
+    }
+    result = evaluate(samples, [invalid])
+    assert len(result["invalid_outputs"]) == 1
+    assert result["instance_level"]["batching"]["fn"] == 1
+    with pytest.raises(ValueError, match="Missing predictions"):
+        evaluate(samples, [])
+    with pytest.raises(ValueError, match="duplicate"):
+        evaluate(samples, [invalid, invalid])

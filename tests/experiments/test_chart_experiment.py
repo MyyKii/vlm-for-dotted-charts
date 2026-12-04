@@ -1,0 +1,306 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import torch
+from PIL import Image
+
+from scripts.chart_experiment import main
+from training.dataset import load_dataset
+from training.qwen import answer_json
+from training.runs import RunConfig, evaluate_run, predict, train
+from training.tracking import log_run
+
+
+def test_offline_smoke_through_regular_commands(
+    chart, dataset_file, visible_instances, tiny_dino, tiny_qwen_processor, tmp_path, monkeypatch
+):
+    choices = (visible_instances, visible_instances[:1], visible_instances[1:], [])
+    manifest = dataset_file([chart(i, instances=choices[i % 4]) for i in range(1, 17)])
+    samples = load_dataset(manifest, root=tmp_path).select("train")
+    fixture_answers = iter(["invalid reply", *[answer_json(sample) for sample in samples[1:]]])
+
+    class FixtureGenerator:
+        def to(self, device):
+            assert device.type == "cpu"
+            return self
+
+        def eval(self):
+            return self
+
+        def generate(self, input_ids, **kwargs):
+            assert "pixel_values" in kwargs and kwargs["do_sample"] is False
+            return torch.cat((input_ids, input_ids.new_zeros((1, 1))), dim=1)
+
+    def decode(continuation, **kwargs):
+        assert continuation.shape == (1, 1)
+        return [next(fixture_answers)]
+
+    monkeypatch.setattr(tiny_qwen_processor, "batch_decode", decode)
+    monkeypatch.setattr(
+        "training.qwen.load_qwen_assets",
+        lambda *args, **kwargs: (FixtureGenerator(), tiny_qwen_processor, "a" * 40),
+    )
+
+    config = tmp_path / "run_config.json"
+    shared = {
+        "dataset": str(manifest),
+        "root": str(tmp_path),
+        "split": "train",
+        "sample_ids": [sample.sample_id for sample in samples],
+    }
+
+    def run(action, output, options, *extra):
+        config.write_text(json.dumps(shared | options))
+        assert main([action, "--config", str(config), "--output", str(output), *extra]) == 0
+
+    trained = tmp_path / "trained"
+    dino_options = {
+        "model": "dinov3",
+        "model_options": {
+            "model_id": str(tiny_dino),
+            "width_px": 64,
+            "height_px": 32,
+        },
+    }
+    config.write_text(json.dumps(shared | dino_options))
+    assert main(["validate", "--config", str(config)]) == 0
+    run("train", trained, dino_options | {"steps": 16})
+    assert len(json.loads((trained / "run.json").read_text())["losses"]) == 16
+    checkpoint = {"checkpoint": str(trained / "head.pt")}
+    qwen_options = {"model": "qwen", "model_options": {"max_pixels": 2048}}
+    for kind, options in (("dinov3", dino_options | checkpoint), ("qwen", qwen_options)):
+        predicted = tmp_path / kind
+        run("predict", predicted, options)
+        artifact = predicted / "predictions.json"
+        result = json.loads(artifact.read_text())
+        assert result["sample_ids"] == shared["sample_ids"]
+        assert len(result["samples"]) == 16
+        if kind == "qwen":
+            assert result["effective_model"]["revision"] == "a" * 40
+        run("evaluate", tmp_path / f"{kind}-metrics", options, "--predictions", str(artifact))
+
+    metrics = json.loads((tmp_path / "qwen-metrics" / "metrics.json").read_text())
+    assert metrics["confirmed_negative_charts"] == 4
+    assert metrics["invalid_outputs"][0]["sample_id"] == "chart_1"
+    assert metrics["instance_level"]["batching"]["f1"] == 1
+    with Image.open(tmp_path / "qwen-metrics" / "errors" / "chart_1.png") as overlay:
+        assert overlay.size == samples[0].size
+
+
+def test_experiment_cli_actions(capsys):
+    with pytest.raises(SystemExit) as result:
+        main(["--help"])
+    assert result.value.code == 0
+    assert "{validate,train,predict,evaluate}" in capsys.readouterr().out
+
+
+def test_error_overlays_use_validated_predictions_and_stop_at_limit(
+    chart, dataset_file, visible_instances, tmp_path, monkeypatch
+):
+    from evaluation import metrics
+
+    truth = visible_instances[0]
+    samples = [chart(i, instances=[truth]) for i in range(1, 5)]
+    manifest = dataset_file(samples)
+    dataset = load_dataset(manifest, root=tmp_path)
+    miss = {"label": truth["label"], "bbox_xyxy": [84, 30, 104, 55]}
+    rows = [
+        {"sample_id": sample["sample_id"], "status": "ok", "predictions": boxes}
+        for sample, boxes in zip(samples, ([truth], [miss], [], [miss, {}]), strict=True)
+    ]
+    ordered_metrics = metrics.evaluate(dataset.select("train"), rows)
+    artifact = tmp_path / "predictions.json"
+    artifact.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "dataset_version": dataset.dataset_version,
+                "annotation_policy_version": dataset.annotation_policy_version,
+                "dataset_sha256": dataset.manifest_sha256,
+                "split": "train",
+                "sample_ids": [sample["sample_id"] for sample in samples],
+                "config": {
+                    "model": "qwen",
+                    "model_options": {},
+                    "checkpoint": None,
+                    "device": "cpu",
+                    "seed": 11,
+                },
+                "effective_model": {},
+                "samples": rows[2:] + rows[:2],
+            }
+        )
+    )
+    validate = metrics.predictions_for_sample
+    validated = []
+
+    def count_validations(row, sample):
+        validated.append(sample.sample_id)
+        return validate(row, sample)
+
+    monkeypatch.setattr(metrics, "predictions_for_sample", count_validations)
+    for limit in (0, 1, 3):
+        output = tmp_path / f"overlays-{limit}"
+        config = RunConfig(str(manifest), root=str(tmp_path), overlay_limit=limit)
+        validated.clear()
+        scored = evaluate_run(config, artifact, output)
+        assert scored == ordered_metrics
+        assert validated == [sample["sample_id"] for sample in samples]
+        assert scored["invalid_outputs"][0]["sample_id"] == "chart_4"
+        assert scored["instance_level"]["temporal_gap"]["tp"] == 1
+        assert json.loads((output / "run.json").read_text())["overlays"] == [
+            f"errors/chart_{index}.png" for index in range(2, 2 + limit)
+        ]
+        if limit:
+            with Image.open(output / "errors/chart_2.png") as overlay:
+                assert overlay.getpixel((84, 30)) == (204, 34, 68)
+        else:
+            assert not (output / "errors").exists()
+    for index in (3, 4):
+        with (
+            Image.open(output / f"errors/chart_{index}.png") as overlay,
+            dataset.samples[index - 1].load_image() as original,
+        ):
+            assert overlay.getpixel(tuple(truth["bbox_xyxy"][:2])) == (0, 117, 74)
+            assert overlay.getpixel((84, 30)) == original.getpixel((84, 30))
+
+
+def test_selection_comparison_records_each_run_in_local_mlflow(
+    chart, dataset_file, visible_instances, tiny_dino, tmp_path, monkeypatch
+):
+    from mlflow import MlflowClient
+    from mlflow.exceptions import MlflowException
+
+    monkeypatch.setenv("MLFLOW_ENABLE_TELEMETRY", "false")
+    manifest = dataset_file(
+        [
+            chart(1, group="compare", instances=visible_instances),
+            chart(2, group="heldout"),
+            chart(3, group="learn", instances=visible_instances),
+        ],
+        {"compare": "selection", "heldout": "test", "learn": "train"},
+    )
+    dataset = load_dataset(manifest, root=tmp_path)
+    uri = f"sqlite:///{tmp_path / 'tracking.db'}"
+    client = MlflowClient(tracking_uri=uri)
+    experiment = client.create_experiment(
+        "fixture-compare", artifact_location=(tmp_path / "mlartifacts").as_uri()
+    )
+    log_batch = MlflowClient.log_batch
+    batches = []
+
+    def capture_batch(self, run_id, **kwargs):
+        batches.append((run_id, kwargs["synchronous"]))
+        return log_batch(self, run_id, **kwargs)
+
+    monkeypatch.setattr(MlflowClient, "log_batch", capture_batch)
+    run_ids = []
+    for model in ("dinov3", "qwen"):
+        artifact = tmp_path / f"{model}-predictions.json"
+        provenance = {
+            "model": model,
+            "model_options": {"model_id": f"fixture/{model}"},
+            "checkpoint": f"weights/{model}",
+            "device": "cuda:1",
+            "seed": 17,
+        }
+        artifact.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "dataset_version": dataset.dataset_version,
+                    "annotation_policy_version": dataset.annotation_policy_version,
+                    "dataset_sha256": dataset.manifest_sha256,
+                    "split": "selection",
+                    "sample_ids": ["chart_1"],
+                    "config": provenance,
+                    "effective_model": provenance["model_options"],
+                    "hardware": {
+                        "device": provenance["device"],
+                        "peak_vram_bytes": 2048 if model == "qwen" else None,
+                    },
+                    "samples": [
+                        {"sample_id": "chart_1", "status": "ok", "predictions": visible_instances}
+                    ],
+                }
+            )
+        )
+        config = RunConfig(
+            str(manifest),
+            root=str(tmp_path),
+            split="selection",
+            overlay_limit=0,
+            tracking_uri=uri,
+            experiment_name="fixture-compare",
+        )
+        output = tmp_path / model
+        metrics = evaluate_run(config, artifact, output)
+        assert metrics["charts"] == metrics["source_groups"] == 1
+        run = json.loads((output / "run.json").read_text())
+        assert run["cohort"]["source_groups"] == ["compare"]
+        assert run["cohort"]["instances_by_class"] == {"temporal_gap": 1, "batching": 1}
+        assert {field: run["config"][field] for field in provenance} == provenance
+        assert run["config"]["overlay_limit"] == 0 and run["output"] == str(output)
+        assert "tracking_uri" not in run["config"]
+        saved = client.get_run(run["mlflow_run_id"])
+        run_ids.append(saved.info.run_id)
+        assert saved.info.status == "FINISHED"
+        assert saved.data.tags["action"] == "evaluate" and saved.data.tags["model_family"] == model
+        assert saved.data.params["seed"] == str(provenance["seed"])
+        assert saved.data.params["device"] == provenance["device"]
+        assert saved.data.params["checkpoint"] == provenance["checkpoint"]
+        assert saved.data.params["model_id"] == provenance["model_options"]["model_id"]
+        assert {"learning_rate", "steps"}.isdisjoint(saved.data.params)
+        assert saved.data.metrics.get("peak_vram_bytes") == run["hardware"]["peak_vram_bytes"]
+        assert saved.data.metrics["instance_level.temporal_gap.f1"] == 1
+        assert [artifact.path for artifact in client.list_artifacts(saved.info.run_id)] == [
+            "run.json"
+        ]
+        tracked = Path(client.download_artifacts(saved.info.run_id, "run.json"))
+        assert json.loads(tracked.read_text()) == run
+    training = replace(
+        config,
+        split="train",
+        steps=1,
+        learning_rate=0.002,
+        model_options={"model_id": str(tiny_dino), "width_px": 64, "height_px": 32},
+    )
+    trained = train(training, tmp_path / "trained")
+    saved = client.get_run(trained["mlflow_run_id"])
+    run_ids.append(saved.info.run_id)
+    assert saved.data.params["steps"] == "1" and saved.data.params["learning_rate"] == "0.002"
+    assert saved.data.metrics["train_loss_last"] == trained["losses"][-1]
+    predicted = predict(
+        replace(training, checkpoint=str(tmp_path / "trained/head.pt")), tmp_path / "predicted"
+    )
+    saved = client.get_run(predicted["mlflow_run_id"])
+    run_ids.append(saved.info.run_id)
+    assert {"learning_rate", "steps"}.isdisjoint(saved.data.params)
+    assert saved.data.metrics["seconds"] == predicted["seconds"]
+    assert len(client.search_runs([experiment])) == 4
+    assert batches == [(run_id, True) for run_id in run_ids]
+
+    def fail_batch(*args, **kwargs):
+        raise MlflowException("fixture batch failure")
+
+    monkeypatch.setattr(MlflowClient, "log_batch", fail_batch)
+    output = tmp_path / "tracking-failed"
+    with pytest.warns(RuntimeWarning, match="MLflow tracking failed"):
+        evaluate_run(config, artifact, output)
+    failed = json.loads((output / "run.json").read_text())
+    assert failed["tracking_error"] and (output / "metrics.json").is_file()
+    assert client.get_run(failed["mlflow_run_id"]).info.status == "FAILED"
+
+
+def test_tracking_failure_is_recorded_without_raising(monkeypatch):
+    from mlflow.exceptions import MlflowException
+
+    def unavailable(**kwargs):
+        raise MlflowException("offline fixture")
+
+    monkeypatch.setattr("mlflow.MlflowClient", unavailable)
+    with pytest.warns(RuntimeWarning, match="MLflow tracking failed"):
+        result = log_run("fixture", "compare", {}, {})
+    assert result["mlflow_run_id"] is None and "tracking_error" in result

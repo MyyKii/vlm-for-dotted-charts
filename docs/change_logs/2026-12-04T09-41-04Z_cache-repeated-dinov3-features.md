@@ -1,0 +1,7 @@
+# Cache repeated DINOv3 features in CPU training
+
+Profiled the regular training entry point on arm64 CPU with PyTorch 2.15.0, two threads, and seed 42. The run used 12 synthetic 2400 × 1200 PNGs, 24 steps, the default 1024 × 512 input, and a locally initialized FP32 ViT-B/16 with 12 layers, 768 channels, and four register tokens. The frozen encoder accounted for 23.17 of 24.34 seconds in the initial profile. PNG decoding took 0.20 seconds and model preprocessing took 0.37 seconds. A temporary 64 MiB cache brought the run to 15.45 seconds and preserved every loss.
+
+The CPU training path now retains each frozen feature grid and transform by verified PNG hash until its 64 MiB tensor budget is full. It reuses the same head and loss. In a repeat of the profile with the implemented cache, runtime went from 27.85 to 15.98 seconds. PNG decoding, preprocessing, and encoder calls each dropped from 24 to 14. Losses and transforms matched exactly. The uncached repeat spent 26.52 seconds in the encoder, 0.42 seconds in preprocessing, and 0.22 seconds decoding PNGs. Each feature grid used 6,306,816 bytes of tensor storage, including the underlying prefix tokens.
+
+All 49 offline experiment tests passed. The cache regression test verifies equal losses with fewer encoder calls and when the budget is too small to hold a feature grid. Focused Ruff lint passed. The 13 experiment source files went from 1,670 to 1,706 physical lines. The timing measures a short synthetic CPU run with random weights.

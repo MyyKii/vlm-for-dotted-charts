@@ -57,7 +57,7 @@ vlm-for-dotted-charts/
 │   ├── processed/           # Standardized/modified logs (Parquet) and metadata
 │   └── generated/
 │       ├── charts/          # Rendered Dotted Chart images (PNG)
-│       └── annotations/     # Bounding boxes (JSON) and training labels (JSONL)
+│       └── annotations/     # Reviewed dataset manifests and bounding boxes (JSON)
 ├── tests/                   # Automated tests
 ├── AGENTS.md                # Shared coding-agent instructions
 ├── CLAUDE.md                # Shared coding-agent instructions
@@ -81,7 +81,7 @@ vlm-for-dotted-charts/
 | `data/raw/` | Original event logs, preserved without modification. |
 | `data/processed/` | Standardized and pattern-injected event logs in Parquet format, with JSON metadata. |
 | `data/generated/charts/` | Rendered Dotted Chart images used for VLM training and evaluation. |
-| `data/generated/annotations/` | Ground-truth labels and bounding boxes (JSON), plus VLM instruction datasets (JSONL). |
+| `data/generated/annotations/` | Reviewed dataset manifests with ground-truth labels and bounding boxes (JSON). |
 | `tests/` | Automated tests for the processing, rendering, training, and evaluation components. |
 
 **Documentation:** The [Technical Blueprint](docs/blueprint.md) defines the project's overarching research direction and conceptual approach. The [Project Log](docs/project_log.md) records team progress, research findings, decisions, and next steps discussed during team meetings.
@@ -249,6 +249,14 @@ Scalar optional attributes are supported; conversions that change values or
 dtypes fail before outputs are published. See the
 [Phase 1 event-log preparation documentation](docs/event_log_preparation.md)
 for the reusable module interfaces and current limitations.
+
+## Dotted Chart Detection Experiments
+
+The DINOv3 and Qwen workflows share one reviewed chart manifest and one
+pixel-space evaluator for Temporal Gap and Batching. `scripts/chart_experiment.py`
+validates datasets, trains a detection head or Qwen adapter, runs inference,
+and scores saved predictions. See the [experiment guide](docs/dotted_chart_experiments.md)
+for the smoke test, model comparison, and held-out workflow.
 
 ## Development Workflow
 

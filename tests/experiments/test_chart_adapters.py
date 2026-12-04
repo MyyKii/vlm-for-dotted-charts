@@ -1,0 +1,146 @@
+import json
+import math
+
+import pytest
+import torch
+from PIL import Image
+
+from training.dataset import load_dataset
+from training.dinov3 import DinoConfig, load_dino
+from training.image_space import ImageTransform
+from training.qwen import (
+    QwenConfig,
+    answer_json,
+    normalized_box,
+    parse_qwen,
+    prepare_qwen,
+    user_messages,
+)
+from training.qwen_lora import supervised_inputs
+
+
+def test_original_pixel_round_trip_with_resize_crop_and_padding():
+    resize = ImageTransform.resize((2400, 1200), (1024, 512))
+    example = (720, 120, 840, 1080)
+    assert resize.to_input(example) == pytest.approx((307.2, 51.2, 358.4, 460.8))
+    assert resize.to_original(resize.to_input(example)) == pytest.approx(example)
+    transform = ImageTransform.resize((100, 80), (120, 120), crop=(20, 10, 80, 40), letterbox=True)
+    assert transform.content_xyxy == (0, 30, 120, 90)
+    box = (30, 20, 60, 35)
+    input_box = transform.to_input(box)
+    assert input_box == (20, 50, 80, 80)
+    assert transform.to_original(input_box) == box
+    assert transform.to_original((20, 0, 100, 25)) is None
+    assert transform.to_input((0, 5, 23, 18)) == (0, 30, 6, 46)
+    with Image.new("RGB", (100, 80), "black") as image:
+        framed = transform.apply(image)
+        assert framed.getpixel((60, 20)) == (255, 255, 255)
+        assert framed.getpixel((60, 60)) == (0, 0, 0)
+
+
+def test_qwen_targets_and_round_trip(
+    chart, dataset_file, visible_instances, tiny_qwen_processor, tmp_path
+):
+    source = dataset_file([chart(1, instances=visible_instances), chart(2)])
+    dataset = load_dataset(source, root=tmp_path)
+    positive, negative = dataset.select("train")
+    answer = answer_json(positive, explanations=True)
+    returned = parse_qwen(answer, ImageTransform.resize(positive.size, (1024, 512)))
+    for prediction, item in zip(returned, positive.targets, strict=True):
+        assert prediction.bbox_xyxy == pytest.approx(item.bbox_xyxy, abs=0.07)
+        assert prediction.explanation == item.evidence
+    without_evidence = json.loads(answer_json(positive))
+    assert [row["label"] for row in without_evidence["patterns"]] == [
+        t.label for t in positive.targets
+    ]
+    assert all("explanation" not in row for row in without_evidence["patterns"])
+    assert json.loads(answer_json(negative, explanations=True)) == {"patterns": []}
+    with positive.load_image() as image:
+        (message,) = user_messages(image, explanations=True)
+        visual, prompt = message["content"]
+        assert visual == {"type": "image", "image": image}
+        assert all(item.evidence not in prompt["text"] for item in positive.targets)
+
+    tokenizer = tiny_qwen_processor.tokenizer
+    for sample, explanations in ((positive, True), (positive, False), (negative, True)):
+        with sample.load_image() as image:
+            inputs, _ = supervised_inputs(
+                tiny_qwen_processor, image, sample, QwenConfig(explanations=explanations)
+            )
+        expected = tokenizer(answer_json(sample, explanations), add_special_tokens=False).input_ids
+        assert inputs["labels"][inputs["labels"] != -100].tolist() == [
+            *expected,
+            tokenizer.eos_token_id,
+        ]
+
+
+def test_qwen_grounding_for_crop_and_padded_input():
+    transform = ImageTransform.resize((100, 80), (100, 100), crop=(10, 10, 90, 50), letterbox=True)
+    box = (26, 18, 58, 34)
+    pattern = {"label": "batching", "bbox_2d": normalized_box(box, transform)}
+    text = "<think>discarded</think>\n```json\n" + json.dumps({"patterns": [pattern]}) + "\n```"
+    assert parse_qwen(text, transform)[0].bbox_xyxy == pytest.approx(box)
+    assert parse_qwen('{"patterns": []}', transform) == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "unstructured",
+        "{}",
+        '{"patterns":null}',
+        '{"patterns":[{"label":"wrong","bbox_2d":[1,2,3,4]}]}',
+        '{"patterns":[{"label":"batching","bbox_2d":[0,0,1001,500]}]}',
+        '{"patterns":[{"label":"batching","bbox_2d":[0,0,100,100]}]}',
+    ],
+)
+def test_invalid_qwen_responses(text):
+    transform = ImageTransform.resize((100, 30), (100, 100), letterbox=True)
+    with pytest.raises(ValueError):
+        parse_qwen(text, transform)
+
+
+def test_frozen_dino_grid_gradients_and_decode(
+    tiny_dino, chart, dataset_file, visible_instances, tmp_path
+):
+    (sample,) = load_dataset(
+        dataset_file([chart(1, instances=visible_instances)]), root=tmp_path
+    ).select("train")
+    detector = load_dino(
+        DinoConfig(model_id=str(tiny_dino), width_px=64, height_px=32), torch.device("cpu")
+    )
+    with sample.load_image() as image:
+        pixels, transform = detector.prepare(image)
+        assert pixels.shape == (1, 3, 32, 64)
+        assert detector.patch_features(pixels).shape == (1, 32, 2, 4)
+        assert detector.predict(image)[0] == ()
+        loss, _ = detector.loss(image, (*sample.targets, sample.targets[0]))
+    loss.backward()
+    assert any(p.grad is not None and p.grad.abs().max() > 0 for p in detector.head.parameters())
+    assert all(p.grad is None and not p.requires_grad for p in detector.encoder.parameters())
+
+    raw = torch.zeros(2, 2, 4, 5)
+    raw[..., 0] = -20
+    for channel, item in enumerate(sample.targets):
+        x1, y1, x2, y2 = transform.to_input(item.bbox_xyxy)
+        raw[channel, 0, 0] = torch.tensor(
+            [
+                20,
+                (x1 + x2) / 128 - 0.125,
+                (y1 + y2) / 64 - 0.25,
+                math.log((x2 - x1) / 64),
+                math.log((y2 - y1) / 32),
+            ]
+        )
+    decoded = detector.decode(raw, transform)
+    assert len(decoded) == 2
+    for prediction, item in zip(decoded, sample.targets, strict=True):
+        assert prediction.bbox_xyxy == pytest.approx(item.bbox_xyxy)
+
+
+def test_qwen_processor_honors_pixel_budget(tiny_qwen_processor):
+    with Image.new("RGB", (256, 128), "white") as image:
+        inputs, transform = prepare_qwen(tiny_qwen_processor, image, QwenConfig(max_pixels=2048))
+    assert transform.input_size == (64, 32)
+    assert inputs["image_grid_thw"].tolist() == [[1, 2, 4]]
+    assert inputs["mm_token_type_ids"].eq(1).sum() == 2

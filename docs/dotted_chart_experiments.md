@@ -1,0 +1,511 @@
+# Dotted Chart Training and Evaluation
+
+## File map
+
+```text
+scripts/
+├── prepare_event_log.py    Standardize source logs and save Parquet with provenance
+├── inject_patterns.py      Create controlled variants and record candidate regions
+├── render_charts.py        Export clean chart.png and rendering.json pairs
+└── chart_experiment.py    Validate datasets, train models, predict, and evaluate
+src/
+├── data/
+│   ├── event_logs/         Load, validate, and store event logs
+│   └── pattern_injection/ Create variants and preserve injection provenance
+├── rendering/
+│   ├── views.py            Select full charts, neutral windows, or focused views
+│   ├── renderer.py         Draw the Dotted Chart
+│   ├── export.py           Publish the PNG and rendering sidecar with its checksum
+│   ├── geometry.py         Map times and case rows into original chart pixels
+│   └── overlays.py         Draw ground-truth and prediction boxes on a copy
+├── training/
+│   ├── __init__.py         Declare the training package
+│   ├── dataset.py          Draft and load reviewed manifests and select samples
+│   ├── image_space.py      Map boxes through crop, resize, and padding
+│   ├── dinov3.py           Load the encoder, train the detection head, decode boxes
+│   ├── qwen.py             Load model assets, prepare inputs, and parse grounding
+│   ├── qwen_lora.py        Build supervised batches and configure or restore QLoRA
+│   ├── predictions.py     Define and validate original-pixel detections
+│   ├── runs.py             Configure, train, predict, score, and save run artifacts
+│   └── tracking.py        Log run metadata and scalars to MLflow when configured
+└── evaluation/
+    ├── __init__.py         Declare the evaluation package
+    └── metrics.py          Match detections and calculate class-level metrics
+tests/experiments/
+├── conftest.py             Supply synthetic charts and tiny offline checkpoints
+├── test_chart_dataset.py  Check manifests, image binding, and split isolation
+├── test_chart_adapters.py Check preprocessing, box conversion, and adapter behavior
+├── test_chart_final_training.py
+│                           Check training, checkpoint compatibility, and held-out evaluation
+├── test_chart_experiment.py
+│                           Exercise the CLI, artifact provenance, overlays, and tracking
+└── test_chart_metrics.py  Verify matching and metric calculations
+```
+
+The workflow detects and localizes `temporal_gap` and `batching`. Both model families
+consume the same reviewed PNGs and use the same evaluator. Keep the saved PNG as
+the canonical coordinate space throughout annotation, training, and evaluation.
+
+```text
+Source log → standardized Parquet → injected or control variant → chart PNG + sidecar
+    → reviewed dataset.json → train or predict → predictions.json → metrics + overlays
+```
+
+Run the examples from the repository root in the project environment. Install the
+package with `python -m pip install -e .`. DINOv3 needs access to its checkpoint
+or a compatible local copy. Qwen zero-shot inference needs enough memory to load
+its checkpoint. Qwen QLoRA training and inference with the saved QLoRA adapter
+require CUDA and a working bitsandbytes installation.
+[Repository setup](../README.md#getting-started) ·
+[DINOv3 model access](https://huggingface.co/facebook/dinov3-vitb16-pretrain-lvd1689m)
+
+## 1. Prepare and render the charts
+
+1. **Prepare the source log.** Run `prepare_event_log.py` with a local XES or CSV.
+   Assign a `dataset_id` and a `split_group_id` for the highest shared source
+   process. Reuse that group for related extracts, variants, and renderings.
+2. **Create variants.** Run `inject_patterns.py` on the prepared Parquet file.
+   The variant directory contains the modified events and a manifest of candidate
+   regions. Use control variants and alternate views to build a mix of positive,
+   negative, and multi-instance charts.
+3. **Render neutral windows.** Define window boundaries on the unmodified logs,
+   using the same rule for each class and control. Choose a window duration with
+   training data so dots and the context around a potential gap stay visible.
+   `time_window` takes an inclusive UTC start and exclusive UTC end. Use `focused`
+   views for inspection around known injections. Full charts can be evaluated as
+   separate views under the same box contract.
+
+This example uses a local XES and the Temporal Gap preset. Substitute your log,
+UTC interval, and the variant directory printed by the injection command.
+
+```bash
+python scripts/prepare_event_log.py \
+  --input data/raw/process-a.xes --output data/processed/process-a.parquet \
+  --dataset-id process-a --split-group-id process-a
+
+python scripts/inject_patterns.py \
+  --input data/processed/process-a.parquet --preset gap_medium --seed 42
+
+python scripts/render_charts.py \
+  --variant "data/processed/injected/process-a/<variant-id>" \
+  --view time_window --start-utc 2026-01-01T00:00:00Z \
+  --end-utc 2026-01-02T00:00:00Z --role both
+```
+
+The exporter writes `chart.png` and `rendering.json` under
+`data/generated/charts/<dataset>/<variant>/<chart>/`. The sidecar supplies
+`chart_id`, `split_group_id`, image dimensions, the PNG checksum, and the geometry
+and provenance needed during review.
+[Event log preparation](event_log_preparation.md) · [Injection presets and controls](pattern_injection.md) ·
+[Rendering commands and geometry](dotted_chart_rendering.md#explicit-png-and-metadata-export)
+
+## 2. Build the reviewed dataset
+
+### Draft and review a manifest
+
+Save the following as a local preparation snippet or run it in a Python session.
+Replace the example directory with your selected exports. For multiple processes,
+add each chart directory and assign its `split_group_id` to one split.
+
+```python
+import json
+from pathlib import Path
+
+from training.dataset import draft_dataset, load_dataset
+
+root = Path.cwd()
+chart_dirs = [
+    root / "data/generated/charts/process-a/<variant-id>/<chart-id>",
+]
+manifest_path = root / "data/generated/annotations/charts-v2/dataset.json"
+draft = draft_dataset(
+    chart_dirs,
+    {"process-a": "train"},
+    root=root,
+    dataset_version="charts-v2",
+    annotation_policy_version="v1",
+)
+manifest_path.parent.mkdir(parents=True, exist_ok=True)
+with manifest_path.open("x", encoding="utf-8") as file:
+    json.dump(draft, file, indent=2)
+dataset = load_dataset(manifest_path, root=root)
+```
+
+`draft_dataset()` creates schema v2 entries with `review_status: "pending"`.
+Keep the generated paths, IDs, dimensions, and `image_sha256` when reviewing
+the exact PNG. Use `PixelGeometry.from_metadata()` and `data_to_pixel()` from
+`rendering.geometry` to locate candidate times and case rows. Check visibility
+on the clean chart and use `draw_boxes()` to review the resulting rectangles.
+
+- For a temporal gap, bracket the visibly empty time interval across the affected
+  plot area. Inspect the event activity around that interval.
+- For batching, enclose the visible points in the narrow time band. Use the
+  rendered point extent when events share a single timestamp.
+- Review controls for naturally occurring patterns. Mark a sample `verified`
+  after checking its full set of instances. A verified sample with no visible or
+  unresolved instances is a negative. `instances: []` is the simplest such record.
+- Use `partial` or `ambiguous` for unresolved instances and `not_visible` for an
+  inspected candidate with no visible pattern. Pending samples and verified
+  samples containing partial or ambiguous instances are ineligible.
+
+The manifest example shows one verified chart. The draft supplies the paths and
+hash from an actual renderer export. Insert the reviewed instances into that
+entry. Each visible instance needs a positive-area `bbox_xyxy` in original PNG
+pixels and a short description of the visible evidence.
+
+```json
+{
+  "schema_version": 2,
+  "dataset_version": "charts-v2",
+  "annotation_policy_version": "v1",
+  "split_groups": {"process-a": "train"},
+  "samples": [
+    {
+      "sample_id": "chart_demo_001",
+      "chart_id": "chart_demo_001",
+      "split_group_id": "process-a",
+      "image_path": "data/generated/charts/process-a/variant_demo_001/chart_demo_001/chart.png",
+      "rendering_path": "data/generated/charts/process-a/variant_demo_001/chart_demo_001/rendering.json",
+      "image_sha256": "<copied from rendering.json by draft_dataset()>",
+      "width_px": 2400,
+      "height_px": 1200,
+      "review_status": "verified",
+      "instances": [
+        {
+          "instance_id": "gap_01",
+          "label": "temporal_gap",
+          "visibility": "visible",
+          "bbox_xyxy": [720, 120, 840, 1080],
+          "evidence": "Events appear to the left and right of the empty vertical band."
+        }
+      ]
+    }
+  ]
+}
+```
+
+`load_dataset()` verifies the PNG against both stored checksums, validates
+references and boxes, and checks for shared source fingerprints across
+splits. For manifests spanning multiple splits it also checks for identical
+decoded RGB images, including differently encoded copies. A schema v1
+manifest needs a new draft and review against the bound PNGs. Generate fresh
+predictions for the new manifest.
+
+`ChartDataset.select()` returns eligible samples in manifest order or the
+exact order of the supplied `sample_ids`. A `Sample` provides `load_image()` for
+RGB pixels and `targets` for the verified visible labels. The boxes follow
+`[xmin, ymin, xmax, ymax]` with a top-left origin. Each rendered view has its
+own geometry. [Dataset code](../src/training/dataset.py) ·
+[Pixel mapping](dotted_chart_rendering.md#phase-4-geometry-and-event-inclusion) ·
+[Annotation policy](blueprint.md#phase-4--ground-truth-annotation--quality-control)
+
+### Assign splits by source process
+
+| Split | Use |
+| --- | --- |
+| `train` | Fit the detection head or LoRA adapter. Select a small subset from here for a technical smoke test. |
+| `validation` | Tune prompts, resolution, thresholds, or training budget. |
+| `selection` | Compare candidate models on the same charts. |
+| `test` | Score the selected configuration on held-out sources after model selection. |
+
+Assign every variant, control, crop, and re-rendering of a source process to
+that process's split. A BPIC2012-only dataset can support a technical pilot.
+A cross-process comparison needs reviewed charts from independent groups.
+
+## 3. Configure and run experiments
+
+The CLI provides `validate`, `train`, `predict`, and `evaluate`. `RunConfig.read()`
+loads the JSON configuration and `RunConfig.load()` validates the manifest.
+Paths in the configuration resolve from the working directory. Image and sidecar
+paths within the manifest resolve from `root`. Each training, prediction, or
+evaluation command takes a new output directory. `evaluate` additionally takes
+the saved `predictions.json`.
+
+| Configuration key | Meaning |
+| --- | --- |
+| `dataset`, `root` | Manifest path and the directory for resolving its references. `root` defaults to `"."`. |
+| `split`, `sample_ids` | Split and optional ordered list of sample IDs. The default split is `train`. |
+| `model`, `model_options` | `dinov3` or `qwen`, and the options for that adapter. The default model is `dinov3`. |
+| `checkpoint` | DINOv3 head file or Qwen LoRA adapter directory. The command determines how it is used. |
+| `device`, `seed` | PyTorch device and seed, defaulting to `cpu` and `42`. |
+| `steps` | Positive number of optimizer updates. Required for `train`, which uses `split: "train"`. |
+| `learning_rate`, `gradient_accumulation_steps` | AdamW learning rate and number of one-image microbatches per update. Defaults are `0.001` and `1`. |
+| `validation_ids` | Optional list of eligible validation samples for one final mean-loss calculation after training. |
+| `overlay_limit` | Maximum number of error images written by evaluation. The default is `16`. Set `0` to skip them. |
+| `tracking_uri`, `experiment_name` | Optional MLflow destination and experiment name. The default experiment name is `dotted-chart-detection`. |
+
+For a smoke run, start with 12–20 verified training charts covering both
+classes, negatives, and multiple instances. Use identical ordered
+`sample_ids` for the inference and evaluation configs of both models.
+`validate` prints the number of charts and eligible records in the manifest.
+
+### Train and score DINOv3
+
+Save as `dino-train.json`. Omit `sample_ids` to use every eligible training chart,
+or add your reviewed smoke subset.
+
+```json
+{
+  "dataset": "data/generated/annotations/charts-v2/dataset.json",
+  "split": "train",
+  "model": "dinov3",
+  "device": "cpu",
+  "steps": 16,
+  "model_options": {"width_px": 1024, "height_px": 512}
+}
+```
+
+```bash
+python scripts/chart_experiment.py validate --config dino-train.json
+python scripts/chart_experiment.py train --config dino-train.json --output outputs/dino-head
+```
+
+Save the prediction config as `dino-predict.json`. For a comparison run,
+set `split` to `selection` and use the same chart IDs as Qwen.
+
+```json
+{
+  "dataset": "data/generated/annotations/charts-v2/dataset.json",
+  "split": "train",
+  "model": "dinov3",
+  "device": "cpu",
+  "checkpoint": "outputs/dino-head/head.pt",
+  "model_options": {"width_px": 1024, "height_px": 512}
+}
+```
+
+```bash
+python scripts/chart_experiment.py predict --config dino-predict.json \
+  --output outputs/dino-predictions
+
+python scripts/chart_experiment.py evaluate --config dino-predict.json \
+  --predictions outputs/dino-predictions/predictions.json --output outputs/dino-scores
+```
+
+`load_dino()` loads the ViT-B/16 encoder and normalization settings from the
+same pretrained revision. `DinoConfig` defaults to `1024 × 512`,
+`score_threshold: 0.3`, and `nms_iou: 0.5`. Width and height must be multiples
+of the loaded encoder's patch size. Use `model_id` and `revision` to choose
+other compatible weights. A saved `head.pt` can initialize another training
+run or supply the required head for prediction. The loader checks model
+ID, revision, and class mapping. [Pinned DINOv3 weights](https://huggingface.co/facebook/dinov3-vitb16-pretrain-lvd1689m/tree/5931719e67bbdb9737e363e781fb0c67687896bc)
+
+### Run Qwen zero-shot
+
+Save as `qwen-zero-shot.json`. Use an available device with enough memory
+to load the configured checkpoint. The example uses CUDA.
+
+```json
+{
+  "dataset": "data/generated/annotations/charts-v2/dataset.json",
+  "split": "train",
+  "model": "qwen",
+  "device": "cuda:0",
+  "model_options": {"max_pixels": 524288, "max_new_tokens": 384}
+}
+```
+
+```bash
+python scripts/chart_experiment.py predict --config qwen-zero-shot.json \
+  --output outputs/qwen-zero-shot
+
+python scripts/chart_experiment.py evaluate --config qwen-zero-shot.json \
+  --predictions outputs/qwen-zero-shot/predictions.json --output outputs/qwen-zero-shot-scores
+```
+
+A Qwen prediction config without `checkpoint` loads the base model for
+zero-shot inference. `QwenConfig` defaults to `Qwen/Qwen3.5-9B`, a pixel
+budget of `1024 × 512`, `384` new tokens, and `explanations: false`.
+Use `model_options.explanations: true` to request a short explanation of
+visible evidence per prediction. The processor determines the effective
+raster size. Review overlays and image dimensions when choosing a pixel
+budget. [Qwen checkpoint](https://huggingface.co/Qwen/Qwen3.5-9B)
+
+### Train and score Qwen with QLoRA
+
+Save as `qwen-train.json`. Start with one optimizer update on the intended
+GPU to verify CUDA and bitsandbytes compatibility, gradient flow, effective
+image size, and peak VRAM before increasing the budget.
+
+```json
+{
+  "dataset": "data/generated/annotations/charts-v2/dataset.json",
+  "split": "train",
+  "model": "qwen",
+  "device": "cuda:0",
+  "steps": 1,
+  "learning_rate": 0.0001,
+  "gradient_accumulation_steps": 1,
+  "model_options": {
+    "max_pixels": 524288,
+    "lora_rank": 8,
+    "lora_alpha": 16,
+    "lora_targets": ["q_proj", "v_proj"]
+  }
+}
+```
+
+```bash
+python scripts/chart_experiment.py train --config qwen-train.json --output outputs/qwen-qlora
+```
+
+To score the result, save the zero-shot configuration above as
+`qwen-adapter.json` and add `"checkpoint": "outputs/qwen-qlora/adapter"`.
+Use the same base model and image settings as training. Then run the same
+prediction and evaluation actions with the adapter config.
+
+```bash
+python scripts/chart_experiment.py predict --config qwen-adapter.json \
+  --output outputs/qwen-adapter-predictions
+
+python scripts/chart_experiment.py evaluate --config qwen-adapter.json \
+  --predictions outputs/qwen-adapter-predictions/predictions.json \
+  --output outputs/qwen-adapter-scores
+```
+
+QLoRA derives assistant targets directly from the reviewed manifest. For Hub
+checkpoints, `load_qwen_assets()` resolves one commit for the model and
+processor and records it in the adapter configuration. For repeat runs,
+set `model_options.revision` to the intended SHA. During adapter loading,
+omitting the revision uses the stored base commit. An explicit branch or tag
+must resolve to the stored SHA. A local checkpoint uses its directory as
+`model_options.model_id`. [Hub revision resolution](https://huggingface.co/docs/huggingface_hub/package_reference/hf_api#huggingface_hub.HfApi.resolve_revision)
+
+## 4. How the training and inference functions fit together
+
+### Shared runner and coordinates
+
+`train()` selects the eligible training samples and optional validation
+samples, loads the chosen model, and sends a per-sample loss function to
+the AdamW loop. The loop shuffles with the run seed, accumulates gradients
+over one-image microbatches, checks finite losses and first-step gradients,
+and saves the head or adapter. `steps` counts optimizer updates. A nonfinite
+final validation loss aborts before the output directory or checkpoint is
+created, so the same output path can be retried.
+
+`ImageTransform` records the original dimensions, retained crop, effective
+input dimensions, and the content rectangle inside any padding. `to_input()`
+maps original boxes into the raster used by the model. `to_original()` clips
+against the content rectangle and maps the surviving boxes back. Prediction
+artifacts and evaluation always use original PNG pixels.
+
+### DINOv3 detection head
+
+`DinoDetector.prepare()` keeps the aspect ratio with white padding and
+normalizes the RGB tensor. `patch_features()` runs the frozen encoder in
+evaluation mode and removes the CLS and register tokens. At the default
+resolution, the ViT-B/16 spatial grid is `32 × 64`. `encode_image()` returns
+that grid and its image transform. `loss_from_features()` trains the head
+using a class score, center offsets, and log box dimensions per patch slot.
+It assigns nearby free slots for same-class centers, uses focal loss for
+scores, and applies smooth L1 to positive box regressions.
+
+On CPU, when the number of training microbatches exceeds the number of
+unique PNG hashes, `train()` caches frozen feature tensors and their
+transforms by image hash as it encounters them. The run-local budget is
+`64 MiB` of tensor storage. Each run starts empty. `DinoDetector.predict()`
+runs the detector and `decode()` applies the score threshold and per-class
+non-maximum suppression before returning boxes in original pixels.
+[CPU cache profile](change_logs/2026-12-04T09-41-04Z_cache-repeated-dinov3-features.md)
+
+### Qwen grounding and supervised loss
+
+`prepare_qwen()` sends one RGB image and the `dotted-patterns-v1` prompt through
+the checkpoint's chat template. It derives effective image dimensions from
+`image_grid_thw` and passes the processor's `BatchFeature` tensors to the
+device. `generate_qwen()` decodes the assistant continuation. `parse_qwen()`
+validates its `patterns` list and maps each `bbox_2d` from the `0–1000` input
+grid back to original pixels. A verified negative has the target
+`{"patterns": []}`. For a box `[720, 120, 840, 1080]` on a `2400 × 1200`
+PNG, `answer_json()` generates `bbox_2d: [300, 100, 350, 900]` for the full
+image framing.
+
+`load_qlora()` loads the base in double-quantized NF4 and trains LoRA on the
+requested language projections, defaulting to `q_proj` and `v_proj` with
+rank `8` and alpha `16`. Compute precision is bfloat16 if CUDA reports
+support and float16 otherwise. `supervised_inputs()` appends the answer
+tokens and EOS to the full prompt and image inputs. The language-model head
+projects the answer suffix plus the preceding prompt position, which predicts
+the first answer token. The training loss supervises the assistant answer
+through EOS. The training artifact is a PEFT `adapter/` directory.
+[Qwen forward API](https://huggingface.co/docs/transformers/model_doc/qwen3_5) ·
+[Transformers quantization](https://huggingface.co/docs/transformers/main/quantization/bitsandbytes)
+
+## 5. Evaluate, compare, and record results
+
+| Action | Artifacts |
+| --- | --- |
+| `validate` | Manifest version, chart count, and eligible count on stdout. |
+| `train` | `run.json`, plus `head.pt` for DINOv3 or `adapter/` for Qwen. The run records losses, validation loss if requested, and image transforms. |
+| `predict` | `run.json` and `predictions.json` with the ordered sample IDs, transforms, elapsed times, and detections. Qwen rows retain the generated reply for inspection. |
+| `evaluate` | `metrics.json`, `run.json`, and up to `overlay_limit` original-size error overlays in `errors/`. Ground truth is green and predictions are red. |
+
+`evaluate_run()` requires the same dataset version, policy version, manifest
+checksum, split, and ordered sample IDs as the prediction run. It takes model
+settings, device, checkpoint, and seed from the saved predictions. Overlays
+for invalid replies show the ground truth. `metrics.evaluate()` reports
+per-class precision, recall and F1 for chart presence and instance
+localization. The latter uses one-to-one matches within each chart and class
+at IoU ≥ 0.5, maximizing valid matches before total IoU. The report also
+records invalid replies and false positives on confirmed negatives.
+
+Set `tracking_uri` and optionally `experiment_name` to record runs in MLflow.
+For example, `"tracking_uri": "sqlite:///outputs/experiments.db"` uses a local
+SQLite store once the `outputs/` parent exists. The logger batches parameters
+and scalars and stores the run record with references to local artifacts.
+CUDA runs record the GPU and peak allocated VRAM. A tracking failure leaves
+local results and adds `tracking_error` to the run record.
+
+Use `validation` to tune the experiment settings, compare the models on the
+same `selection` charts, and open `test` after choosing the model and locking
+its settings. The initial comparison budget is an exploratory planning target
+of 200–400 training, 50–100 validation, and 100–200 common selection charts.
+Aim for enough visible instances of both classes and confirmed negatives, with
+roughly 50 of each as a starting point for selection. Compare DINOv3 with a
+trained head against zero-shot Qwen as a baseline. To compare both systems after
+training, add a Qwen QLoRA run with the same training, validation, and selection
+lists. Report counts for charts, instances, negatives, and source groups
+alongside metrics. Review explanations for consistency with visible evidence.
+[Evaluation code](../src/evaluation/metrics.py) · [Tracking code](../src/training/tracking.py)
+
+### Call the same entry points from Python
+
+```python
+from dataclasses import replace
+from pathlib import Path
+
+from training.runs import RunConfig, evaluate_run, predict, train
+
+training_output = Path("outputs/dino-api-head")
+run = train(RunConfig.read(Path("dino-train.json")), training_output)
+prediction_config = replace(
+    RunConfig.read(Path("dino-predict.json")),
+    checkpoint=str(training_output / run["checkpoint"]),
+)
+predict(prediction_config, Path("outputs/dino-api-predictions"))
+scores = evaluate_run(
+    prediction_config,
+    Path("outputs/dino-api-predictions/predictions.json"),
+    Path("outputs/dino-api-scores"),
+)
+print(scores["instance_level"])
+```
+
+For in-memory scoring, `evaluation.metrics.evaluate(samples, rows)` accepts
+eligible `Sample` objects and one prediction row per sample. Each successful
+row contains `sample_id`, `status: "ok"`, and a `predictions` list with `label`
+and original-pixel `bbox_xyxy`, optionally with confidence or explanation.
+For a saved run, `evaluate_run()` also verifies artifact identity and
+produces the report files.
+
+## Verify the pipeline locally
+
+```bash
+python -m pytest -q tests/experiments
+```
+
+The offline suite uses synthetic reviewed charts and tiny local checkpoints.
+It covers loading, model targets and gradients, predictions, scoring,
+split isolation, and local MLflow tracking. Use reviewed source data and
+the intended hardware for pretrained-model quality, CUDA QLoRA smoke
+tests, and final performance measurements.

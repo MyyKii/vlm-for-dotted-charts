@@ -1,0 +1,148 @@
+"""Chart presence and one-to-one localization metrics for one model run."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from scipy.optimize import linear_sum_assignment
+
+from training.dataset import LABELS, Box, Sample
+from training.predictions import Detection, parse_detections
+
+IOU_THRESHOLD = 0.5
+
+
+def iou(first: Box, second: Box) -> float:
+    """Intersection over union for two positive-area xyxy boxes."""
+    ax, ay, bx, by = first
+    cx, cy, dx, dy = second
+    intersection = max(0, min(bx, dx) - max(ax, cx)) * max(0, min(by, dy) - max(ay, cy))
+    return intersection / ((bx - ax) * (by - ay) + (dx - cx) * (dy - cy) - intersection)
+
+
+def match_boxes(truth: Sequence[Box], predictions: Sequence[Box]) -> list[tuple[int, int, float]]:
+    """Maximize valid match count, then total IoU, returning local indices and IoU."""
+    if not truth or not predictions:
+        return []
+    overlaps = [[iou(target, prediction) for prediction in predictions] for target in truth]
+    # One extra valid match outweighs the greatest possible difference in total IoU.
+    bonus = min(len(truth), len(predictions)) + 1
+    weights = [
+        [bonus + value if value >= IOU_THRESHOLD else 0 for value in row] for row in overlaps
+    ]
+    rows, columns = linear_sum_assignment(weights, maximize=True)
+    return [
+        (int(i), int(j), overlaps[i][j])
+        for i, j in zip(rows, columns, strict=True)
+        if weights[i][j]
+    ]
+
+
+@dataclass
+class _Counts:
+    tp: int = 0
+    fp: int = 0
+    fn: int = 0
+
+    def update(self, matches: int, targets: int, predictions: int) -> None:
+        self.tp += matches
+        self.fp += predictions - matches
+        self.fn += targets - matches
+
+    def metrics(self) -> dict:
+        precision = self.tp / (self.tp + self.fp) if self.tp + self.fp else 0.0
+        recall = self.tp / (self.tp + self.fn) if self.tp + self.fn else 0.0
+        denominator = 2 * self.tp + self.fp + self.fn
+        return {
+            "tp": self.tp,
+            "fp": self.fp,
+            "fn": self.fn,
+            "precision": precision,
+            "recall": recall,
+            "f1": 2 * self.tp / denominator if denominator else 0.0,
+        }
+
+
+def predictions_for_sample(row: dict, sample: Sample) -> tuple[tuple[Detection, ...], str | None]:
+    """Return an empty prediction set and an error for an invalid model response."""
+    if row.get("status") != "ok":
+        error = row.get("error")
+        return (), error if isinstance(
+            error, str
+        ) and error else f"Invalid prediction status {row.get('status')!r}"
+    try:
+        return parse_detections(row.get("predictions"), sample.size), None
+    except ValueError as error:
+        return (), str(error)
+
+
+def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
+    """Score one complete prediction set against the same eligible sample IDs."""
+    samples_by_id = {sample.sample_id: sample for sample in samples}
+    if not samples or len(samples_by_id) != len(samples) or any(not s.eligible for s in samples):
+        raise ValueError("Evaluation requires unique eligible samples")
+    by_id = {}
+    for row in rows:
+        sample_id = row.get("sample_id") if isinstance(row, dict) else None
+        if not isinstance(sample_id, str) or sample_id not in samples_by_id or sample_id in by_id:
+            raise ValueError(f"Unknown or duplicate prediction sample_id {sample_id!r}")
+        by_id[sample_id] = row
+    if set(by_id) != samples_by_id.keys():
+        raise ValueError(f"Missing predictions for {sorted(samples_by_id.keys() - by_id.keys())}")
+
+    chart = {label: _Counts() for label in LABELS}
+    instance = {label: _Counts() for label in LABELS}
+    negative_fp = {label: 0 for label in LABELS}
+    negative_count = negative_charts_with_fp = 0
+    invalid_outputs = []
+    details = []
+    for sample in samples:
+        detections, error = predictions_for_sample(by_id[sample.sample_id], sample)
+        if error is not None:
+            invalid_outputs.append({"sample_id": sample.sample_id, "error": error})
+        targets = sample.targets
+        if not targets:
+            negative_count += 1
+            negative_charts_with_fp += bool(detections)
+        matches = []
+        for label in LABELS:
+            truth = [item for item in targets if item.label == label]
+            found = [(index, item) for index, item in enumerate(detections) if item.label == label]
+            paired = match_boxes(
+                [item.bbox_xyxy for item in truth], [item.bbox_xyxy for _, item in found]
+            )
+            chart[label].update(
+                int(bool(truth) and bool(found)), int(bool(truth)), int(bool(found))
+            )
+            instance[label].update(len(paired), len(truth), len(found))
+            if not targets:
+                negative_fp[label] += len(found)
+            matches.extend(
+                {
+                    "instance_id": truth[i].instance_id,
+                    "prediction_index": found[j][0],
+                    "iou": overlap,
+                }
+                for i, j, overlap in paired
+            )
+        details.append(
+            {
+                "sample_id": sample.sample_id,
+                "matches": matches,
+                "error": error,
+                "has_errors": error is not None
+                or len(matches) != len(targets)
+                or len(matches) != len(detections),
+            }
+        )
+    return {
+        "iou_threshold": IOU_THRESHOLD,
+        "charts": len(samples),
+        "source_groups": len({s.split_group_id for s in samples}),
+        "chart_level": {label: counts.metrics() for label, counts in chart.items()},
+        "instance_level": {label: counts.metrics() for label, counts in instance.items()},
+        "confirmed_negative_charts": negative_count,
+        "negative_charts_with_fp": negative_charts_with_fp,
+        "negative_false_positives": negative_fp,
+        "invalid_outputs": invalid_outputs,
+        "samples": details,
+    }
