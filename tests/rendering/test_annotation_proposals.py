@@ -1,5 +1,6 @@
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageColor
@@ -62,6 +63,9 @@ def test_reopening_draft_reuses_proposals_and_keeps_saved_review(gap_path, tmp_p
         ("13", "18", ["gap_clipped", "missing_context_before"]),
         ("12", "18", ["missing_context_before"]),
         ("08", "13", ["gap_clipped", "missing_context_after"]),
+        ("12", "14", ["missing_context_before", "missing_context_after"]),
+        ("08", "12", ["gap_clipped", "missing_context_after"]),
+        ("14", "18", ["gap_clipped", "missing_context_before"]),
     ],
 )
 def test_gap_clips_to_plot_and_flags_missing_context(gap_path, tmp_path, start, end, flags):
@@ -78,6 +82,11 @@ def test_gap_clips_to_plot_and_flags_missing_context(gap_path, tmp_path, start, 
     assert proposal["label"] == "temporal_gap" and proposal["flags"] == flags
     assert (proposal["injection_id"], proposal["region_id"]) == ("inj_001", "region_001")
     assert _draft(tmp_path, chart)["samples"][0]["proposals"] == [proposal]
+    if (start, end) == ("12", "14"):
+        assert record["counts"]["events"] == 0
+    if max("12", start) >= min("14", end):
+        assert proposal["bbox_xyxy"] is None
+        return
     case = geometry.ordered_case_ids[0]
     x1, _ = data_to_pixel(f"2026-01-01T{max('12', start)}:00Z", case, geometry)
     x2, _ = data_to_pixel(f"2026-01-01T{min('14', end)}:00Z", case, geometry)
@@ -161,7 +170,7 @@ def test_proposals_require_bound_png_and_variant(batch_path, tmp_path):
 
 
 def test_review_publishes_instances_and_preserves_original_proposals(
-    gap_path, batch_path, tmp_path
+    gap_path, batch_path, tmp_path, monkeypatch
 ):
     pair = _export(tmp_path, gap_path, role="both")
     batch = _export(tmp_path, batch_path, view=ViewSpec(activities=["Work"]))["modified"]
@@ -246,3 +255,26 @@ def test_review_publishes_instances_and_preserves_original_proposals(
         with pytest.raises(ValueError, match="same draft cohort"):
             save_review(path, changed, negative_id, [], whole_chart_reviewed=True, root=tmp_path)
     assert path.read_bytes() == original
+
+    lock = path.with_name(".dataset.json.lock")
+    lock.touch()
+    with pytest.raises(FileExistsError):
+        save_review(path, draft, negative_id, [], whole_chart_reviewed=True, root=tmp_path)
+    assert path.read_bytes() == original
+    lock.unlink()
+
+    def fail_publication(staged, destination):
+        assert staged.read_bytes() and destination == path
+        raise OSError("simulated publication failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_publication)
+        with pytest.raises(OSError, match="simulated publication failure"):
+            save_review(path, draft, negative_id, [], whole_chart_reviewed=True, root=tmp_path)
+    assert path.read_bytes() == original and not lock.exists()
+
+    unexpected_proposals = json.loads(original)
+    unexpected_proposals["samples"][0]["proposals"] = []
+    path.write_text(json.dumps(unexpected_proposals))
+    with pytest.raises(ValueError, match="same draft cohort"):
+        save_review(path, draft, negative_id, [], whole_chart_reviewed=True, root=tmp_path)

@@ -157,6 +157,25 @@ def test_data_checksum_mismatch_is_rejected(prepared_log, tmp_path):
         load_processed_event_log(output)
 
 
+def test_optional_checksums_bind_parquet_and_sidecar(prepared_log, tmp_path):
+    frame, config = prepared_log
+    output = tmp_path / "log.parquet"
+    metadata = save_processed_event_log(frame, config, output)
+    expected = {
+        "expected_processed_sha256": metadata["processed_sha256"],
+        "expected_metadata_sha256": hashlib.sha256(
+            output.with_suffix(".json").read_bytes()
+        ).hexdigest(),
+    }
+    assert_frame_equal(load_processed_event_log(output, **expected), frame)
+    for field, name in (
+        ("expected_processed_sha256", "Parquet"),
+        ("expected_metadata_sha256", "JSON"),
+    ):
+        with pytest.raises(ValueError, match=f"{name} checksum differs"):
+            load_processed_event_log(output, **(expected | {field: "0" * 64}))
+
+
 def test_unsupported_attribute_fails_without_outputs(prepared_log, tmp_path):
     frame, config = prepared_log
     frame["unsupported"] = [object()] * len(frame)

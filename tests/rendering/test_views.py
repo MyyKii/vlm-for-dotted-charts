@@ -1,6 +1,7 @@
 """Half-open windows, candidate focus, and shared case/activity selection."""
 
 from io import BytesIO
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -97,6 +98,11 @@ def test_batch_focus_on_instant_and_missing_baseline_order(batch_path, source_pa
     assert view.events("baseline").empty
     assert view.events("modified")[EVENT_ID_COLUMN].tolist() == ["case-a-Start", "case-c-Start"]
     assert select_view(inputs).ordered_case_ids == ("case-a", "case-b", "case-c", "case-d")
+    chart = render_charts(
+        inputs, role="modified", view=spec, style=RenderStyle(641, 383), show_candidate_regions=True
+    )["modified"]
+    segments = chart.canvas.figure.axes[0].collections[-1].get_segments()
+    assert [segment[:, 1].mean() for segment in segments] == pytest.approx([0, 1])
     source_path.unlink()
     fallback = select_view(load_chart_inputs(batch_path), ViewSpec(activities=["Start"]))
     assert fallback.case_order_source == "modified_fallback"
@@ -113,6 +119,22 @@ def test_views_with_no_events_report_empty_and_keep_requested_case_rows(control_
         assert f"No {role} events match this view." in chart.diagnostics
     selected = select_view(inputs, window(1, 2, case_ids=["case-c", "case-b"]))
     assert selected.ordered_case_ids == ("case-b", "case-c")
+
+
+def test_full_view_fallback_checks_each_time_bound_once(gap_path, source_path):
+    source_path.unlink()
+    inputs = load_chart_inputs(gap_path)
+    with (
+        patch.object(pd.Series, "min", autospec=True, side_effect=pd.Series.min) as minimum,
+        patch.object(pd.Series, "max", autospec=True, side_effect=pd.Series.max) as maximum,
+    ):
+        view = select_view(inputs)
+    assert view.time_bounds == (
+        pd.Timestamp("2026-01-01T08:00:00Z"),
+        pd.Timestamp("2026-01-01T21:00:00Z"),
+    )
+    minimum.assert_called_once()
+    maximum.assert_called_once()
 
 
 def test_subsecond_view_preserves_exact_half_open_bounds(control_path):

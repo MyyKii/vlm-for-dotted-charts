@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -13,6 +14,7 @@ from PIL import Image, ImageColor
 from data.event_logs.config import CASE_ID_COLUMN, TIMESTAMP_COLUMN
 from data.event_logs.preprocessing import EVENT_ID_COLUMN
 from data.pattern_injection.engine import create_variant, save_variant
+from rendering import export
 from rendering.export import export_charts
 from rendering.geometry import PixelGeometry, data_to_pixel
 from rendering.renderer import RenderStyle, render_charts
@@ -184,7 +186,14 @@ def test_stable_pair_provenance_and_clean_export(gap_path, tmp_path):
     spec = ViewSpec(mode="focused", injection_id="inj_001", context="1h")
     clean = render_charts(inputs, view=spec, style=STYLE)
     overlaid = render_charts(inputs, view=spec, style=STYLE, show_candidate_regions=True)
-    first = export_charts(inputs, view=spec, style=STYLE, output_root=tmp_path / "first")
+    with (
+        patch.object(export, "variant_reference", wraps=export.variant_reference) as variant,
+        patch.object(export, "injection_metadata", wraps=export.injection_metadata) as injections,
+        patch.object(export, "_view_metadata", wraps=export._view_metadata) as view_metadata,
+    ):
+        first = export_charts(inputs, view=spec, style=STYLE, output_root=tmp_path / "first")
+    for metadata in (variant, injections, view_metadata):
+        metadata.assert_called_once()
     second = export_charts(inputs, view=spec, style=STYLE, output_root=tmp_path / "second")
     baseline, modified = (read_record(path) for path in first.values())
     assert baseline["view_id"] == modified["view_id"]
@@ -259,6 +268,20 @@ def test_export_refuses_existing_chart_before_creating_its_partner(control_path,
         export_charts(inputs, style=STYLE, output_root=root)
     assert list(modified.parent.iterdir()) == [modified]
     assert {path.name: path.read_bytes() for path in modified.iterdir()} == before
+
+
+def test_export_refuses_dangling_symlink_before_creating_its_partner(control_path, tmp_path):
+    inputs = load_chart_inputs(control_path)
+    reference = tmp_path / "reference"
+    original = export_charts(inputs, role="modified", style=STYLE, output_root=reference)
+    root = tmp_path / "charts"
+    blocked = root / original["modified"].relative_to(reference)
+    blocked.parent.mkdir(parents=True)
+    blocked.symlink_to(tmp_path / "missing")
+
+    with pytest.raises(FileExistsError, match="Chart output already exists"):
+        export_charts(inputs, style=STYLE, output_root=root)
+    assert blocked.is_symlink() and list(blocked.parent.iterdir()) == [blocked]
 
 
 def test_export_rolls_back_a_failed_pair(control_path, tmp_path, monkeypatch):

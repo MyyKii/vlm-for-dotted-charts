@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from pathlib import Path
 
 import matplotlib as mpl
 import pandas as pd
@@ -11,7 +12,7 @@ from pandas.testing import assert_frame_equal
 from data.event_logs import EventLogConfig
 from data.event_logs.config import CASE_ID_COLUMN
 from data.event_logs.storage import load_processed_event_log, save_processed_event_log
-from data.pattern_injection.engine import create_variant, load_variant, save_variant
+from data.pattern_injection.engine import create_variant, save_variant
 from rendering.renderer import RenderStyle, render_charts
 from rendering.views import load_chart_inputs
 
@@ -52,21 +53,45 @@ def test_full_method_honors_recorded_ids_and_relative_source(source_path, tmp_pa
     assert_frame_equal(inputs.baseline, events)
 
 
-def test_future_validated_full_selection_can_omit_ids(control_path, monkeypatch):
-    events, manifest, changes = load_variant(control_path)
-    manifest["source"]["selection"].pop("resolved_case_ids")
-    monkeypatch.setattr("rendering.views.load_variant", lambda _: (events, manifest, changes))
-    assert_frame_equal(load_chart_inputs(control_path).baseline, events)
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("resolved_case_ids", "Invalid Phase-2 variant.*resolved_case_ids"),
+        ("method", "Unsupported Phase-2 baseline selection method"),
+    ],
+)
+def test_baseline_requires_a_supported_selection(control_path, field, message):
+    path = control_path / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    selection = manifest["source"]["selection"]
+    if field == "method":
+        selection[field] = "unknown_method"
+    else:
+        del selection[field]
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=message):
+        load_chart_inputs(control_path)
 
 
-def test_baseline_uses_sidecar_next_to_recorded_parquet_path(source_path, tmp_path):
+def test_baseline_reads_sidecar_once_next_to_symlink(source_path, tmp_path, monkeypatch):
     alias = tmp_path / "linked" / source_path.name
     alias.parent.mkdir()
     alias.symlink_to(source_path)
     source_path.with_suffix(".json").rename(alias.with_suffix(".json"))
     events, manifest, changes = create_variant(alias, [])
     variant = save_variant(events, manifest, changes, tmp_path / "injected")
+    source_path.with_suffix(".json").write_text("invalid target sidecar")
+    sidecar_reads = []
+    open_path = Path.open
+
+    def observe_open(path, *args, **kwargs):
+        if path in {source_path.with_suffix(".json"), alias.with_suffix(".json")}:
+            sidecar_reads.append(path)
+        return open_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", observe_open)
     assert_frame_equal(load_chart_inputs(variant).baseline, events)
+    assert sidecar_reads == [alias.with_suffix(".json")]
 
 
 def test_matched_full_view_is_reproducible_and_preserves_inputs(gap_path, source_path):
@@ -96,6 +121,8 @@ def test_matched_full_view_is_reproducible_and_preserves_inputs(gap_path, source
 
 @pytest.mark.parametrize("missing_suffix", [".parquet", ".json"])
 def test_missing_source_uses_complete_modified_reference(gap_path, source_path, missing_suffix):
+    if missing_suffix == ".parquet":
+        source_path.with_suffix(".json").write_text("invalid sidecar")
     source_path.with_suffix(missing_suffix).unlink()
     inputs = load_chart_inputs(gap_path)
     assert inputs.baseline is None
@@ -108,10 +135,16 @@ def test_missing_source_uses_complete_modified_reference(gap_path, source_path, 
             render_charts(inputs, role=role, style=STYLE)
 
 
-def test_present_wrong_source_does_not_become_fallback(gap_path, source_path):
+@pytest.mark.parametrize(
+    ("malformed", "message"),
+    [(False, "Phase-1 JSON checksum differs"), (True, "Cannot verify Phase-1 baseline")],
+)
+def test_present_wrong_source_does_not_become_fallback(gap_path, source_path, malformed, message):
     metadata = source_path.with_suffix(".json")
-    metadata.write_text(json.dumps(json.loads(metadata.read_text())))
-    with pytest.raises(ValueError, match="Phase-1 JSON checksum differs"):
+    metadata.write_text(
+        "invalid sidecar" if malformed else json.dumps(json.loads(metadata.read_text()))
+    )
+    with pytest.raises(ValueError, match=message):
         load_chart_inputs(gap_path)
 
 

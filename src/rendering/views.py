@@ -1,7 +1,5 @@
 """Recover the selected Phase-1 baseline and prepare shared chart views."""
 
-import hashlib
-import json
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import cached_property
@@ -57,36 +55,22 @@ def load_chart_inputs(
 
 def _recover_baseline(path: Path, source: dict) -> pd.DataFrame | None:
     try:
-        path.stat()
-        metadata_bytes = path.with_suffix(".json").read_bytes()
-        original = load_processed_event_log(path)
+        path.stat()  # A missing Parquet takes precedence over an invalid sidecar.
+        original = load_processed_event_log(
+            path,
+            expected_processed_sha256=source["processed_sha256"],
+            expected_metadata_sha256=source.get("processed_metadata_sha256"),
+        )
     except FileNotFoundError:
         return None
 
-    metadata = json.loads(metadata_bytes)
-    if metadata["processed_sha256"] != source["processed_sha256"]:
-        raise ValueError("Processed Parquet checksum differs from the Phase-2 manifest")
-    metadata_digest = source.get("processed_metadata_sha256")
-    if (
-        metadata_digest is not None
-        and hashlib.sha256(metadata_bytes).hexdigest() != metadata_digest
-    ):
-        raise ValueError("Phase-1 JSON checksum differs from the Phase-2 manifest")
-
     selection = source["selection"]
     method = selection["method"]
-    ids = selection.get("resolved_case_ids")
-    if method == "all_complete_cases" and ids is None:
-        # The current Phase-2 loader requires IDs even for this method.
-        baseline = original
-    elif method in {"all_complete_cases", "sample_complete_cases", "explicit_complete_cases"}:
-        if ids is None:
-            raise ValueError(f"{method} requires resolved_case_ids")
-        baseline = original.loc[original[CASE_ID_COLUMN].isin(ids)].reset_index(drop=True)
-    else:
+    if method not in {"all_complete_cases", "sample_complete_cases", "explicit_complete_cases"}:
         raise ValueError(f"Unsupported Phase-2 baseline selection method {method!r}")
-    digest = source.get("selected_baseline_sha256")
-    if digest is not None and baseline_sha256(baseline) != digest:
+    selected = original[CASE_ID_COLUMN].isin(selection["resolved_case_ids"])
+    baseline = original.loc[selected].reset_index(drop=True)
+    if baseline_sha256(baseline) != source["selected_baseline_sha256"]:
         raise ValueError("Selected baseline fingerprint differs from the Phase-2 manifest")
     return baseline
 
@@ -131,21 +115,22 @@ class ViewSpec:
                 raise ValueError("time_window requires end_utc > start_utc")
             object.__setattr__(self, "start_utc", start)
             object.__setattr__(self, "end_utc", end)
-        if self.mode == "focused":
+        elif self.mode == "focused":
             refs = [value for value in focus[:2] if value is not None]
             if not refs or any(not isinstance(value, str) or not value.strip() for value in refs):
                 raise ValueError("focused mode requires a nonempty injection_id or region_id")
             object.__setattr__(self, "context", _positive_context(self.context))
         for field in ("case_ids", "activities"):
             values = getattr(self, field)
-            if values is not None:
-                if (
-                    not isinstance(values, (list, tuple))
-                    or not values
-                    or any(not isinstance(value, str) or not value.strip() for value in values)
-                ):
-                    raise ValueError(f"{field} must be a nonempty list or tuple of strings")
-                object.__setattr__(self, field, tuple(sorted(set(values))))
+            if values is None:
+                continue
+            if (
+                not isinstance(values, (list, tuple))
+                or not values
+                or any(not isinstance(value, str) or not value.strip() for value in values)
+            ):
+                raise ValueError(f"{field} must be a nonempty list or tuple of strings")
+            object.__setattr__(self, field, tuple(sorted(set(values))))
 
 
 def _positive_context(value: object) -> pd.Timedelta:
@@ -234,8 +219,11 @@ def _resolve_focus(inputs: ChartInputs, spec: ViewSpec) -> tuple[str, dict]:
 def _full_time_bounds(
     inputs: ChartInputs, reference: pd.DataFrame
 ) -> tuple[pd.Timestamp, pd.Timestamp]:
-    start = min(reference[TIMESTAMP_COLUMN].min(), inputs.modified[TIMESTAMP_COLUMN].min())
-    end = max(reference[TIMESTAMP_COLUMN].max(), inputs.modified[TIMESTAMP_COLUMN].max())
+    reference_times = reference[TIMESTAMP_COLUMN]
+    start, end = reference_times.min(), reference_times.max()
+    if reference is not inputs.modified:
+        modified_times = inputs.modified[TIMESTAMP_COLUMN]
+        start, end = min(start, modified_times.min()), max(end, modified_times.max())
     if start == end:
         # Give a constant full log a usable linear time axis.
         start = pd.Timestamp(max(pd.Timestamp.min.value, start.value - 500_000_000), tz="UTC")
@@ -258,12 +246,13 @@ def _filter_events(
 
 def select_view(inputs: ChartInputs, spec: ViewSpec = ViewSpec()) -> EffectiveView:
     """Apply one view specification and align the case rows across both roles."""
-    reference = inputs.modified if inputs.baseline is None else inputs.baseline
+    baseline = inputs.baseline
+    reference = inputs.modified if baseline is None else baseline
     first_times = reference.groupby(CASE_ID_COLUMN, sort=True)[TIMESTAMP_COLUMN].min()
-    order = first_times.sort_values(kind="stable").index
+    reference_case_order = first_times.sort_values(kind="stable").index
     activities = tuple(sorted(reference[ACTIVITY_COLUMN].unique()))
     for requested, available, field in (
-        (spec.case_ids, order, "case IDs"),
+        (spec.case_ids, reference_case_order, "case IDs"),
         (spec.activities, activities, "activities"),
     ):
         if requested is not None and (unknown := set(requested).difference(available)):
@@ -286,20 +275,21 @@ def select_view(inputs: ChartInputs, spec: ViewSpec = ViewSpec()) -> EffectiveVi
         bounds = _full_time_bounds(inputs, reference)
 
     modified = _filter_events(inputs.modified, spec, bounds)
-    baseline = None if inputs.baseline is None else _filter_events(inputs.baseline, spec, bounds)
+    if baseline is not None:
+        baseline = _filter_events(baseline, spec, bounds)
     if spec.case_ids is not None:
-        rows = set(spec.case_ids)
+        visible_case_ids = set(spec.case_ids)
     else:
-        rows = set(modified[CASE_ID_COLUMN].unique())
+        visible_case_ids = set(modified[CASE_ID_COLUMN].unique())
         if baseline is not None:
-            rows.update(baseline[CASE_ID_COLUMN].unique())
+            visible_case_ids.update(baseline[CASE_ID_COLUMN].unique())
     return EffectiveView(
         spec,
         baseline,
         modified,
         bounds,
-        tuple(case_id for case_id in order if case_id in rows),
+        tuple(case_id for case_id in reference_case_order if case_id in visible_case_ids),
         activities,
-        "modified_fallback" if inputs.baseline is None else "baseline",
+        "modified_fallback" if baseline is None else "baseline",
         focus,
     )

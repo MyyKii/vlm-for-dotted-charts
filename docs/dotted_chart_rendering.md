@@ -26,11 +26,12 @@ gives identical baseline and modified event content. Relative Phase-1 paths
 are interpreted from the working directory. Set
 `source_root` on `load_chart_inputs()` when using a different working directory.
 
-If either Phase-1 file is missing, use `role="modified"`. Case order and activity
-colors then come from the complete modified log, recorded as `modified_fallback`.
-An available source uses baseline order and colors for every render role. A
-present source that fails validation raises an error. Loading verifies the
-selected baseline with the same fingerprint used in Phase 2.
+The loader uses the JSON sidecar beside the recorded Parquet path, including
+when the Parquet path is a symlink. If either Phase-1 file is missing, use
+`role="modified"`. Case order and colors come from the complete modified
+log, recorded as `modified_fallback`. When the Parquet is missing, fallback
+applies before sidecar validation. With both files present, the loader checks
+their recorded digests and verifies the selected baseline fingerprint.
 
 ## Select and inspect views in Jupyter
 
@@ -54,7 +55,7 @@ chart. Routine inspection keeps all images in memory.
 
 | `ViewSpec.mode` | Scope and options |
 | --- | --- |
-| `full` | Complete selected log across the union of both time ranges. |
+| `full` | Union of the baseline and modified time ranges, or the modified range when the source is missing. |
 | `time_window` | `start_utc` inclusive, `end_utc` exclusive, both explicitly UTC. |
 | `focused` | A unique `injection_id` and/or `region_id` plus a positive `context`, such as `"12h"`. Pads the candidate interval or instant on both sides. |
 
@@ -171,12 +172,13 @@ from any inspection overlays.
 
 Each export creates `chart.png` and `rendering.json` under
 `data/generated/charts/<dataset_id>/<variant_id>/<chart_id>/`. Existing chart
-directories are refused. The JSON identifies role, dataset, variant, and split
-group and links the validated Phase-2 input with its content hashes and candidate
-regions. It records the requested and resolved time scope, effective filters,
-complete ordered case rows, color mapping and reference source, displayed ticks,
-diagnostics, renderer versions, and a SHA-256 checksum of the PNG. Matched
-charts share a `view_id`. A modified-only fallback has its own view identity.
+paths, including dangling symlinks, block publication. The JSON identifies role,
+dataset, variant, and split group and links the validated Phase-2 input with its
+content hashes and candidate regions. It records the requested and resolved time
+scope, effective filters, complete ordered case rows, color mapping and reference
+source, displayed ticks, diagnostics, renderer versions, and a SHA-256 checksum
+of the PNG. Matched charts share a `view_id`. A modified-only fallback has its
+own view identity.
 The `chart_id` also incorporates role and input content identity.
 
 ## Phase-4 geometry and event inclusion
@@ -226,7 +228,8 @@ choose **Add visible pattern**, select a class, and draw its box.
 
 Inspect the full chart, check **Whole chart reviewed**, and click **Save review**.
 Saving writes the reviewed instances in original pixel coordinates to
-`dataset.json` beside `draft.json` and displays eligibility. Keep the draft
-for comparison with the original proposals.
+`dataset.json` beside `draft.json` and displays eligibility. Saves replace the
+file atomically and preserve the draft's sample order, image identities, and
+other fixed metadata. Keep `draft.json` for the original proposals.
 See the [experiment guide](dotted_chart_experiments.md#draft-and-review-a-manifest)
 for split assignments and the training manifest contract.

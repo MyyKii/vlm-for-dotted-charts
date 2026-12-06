@@ -100,7 +100,7 @@ def open_or_create_draft(
     return json.loads(path.read_bytes())
 
 
-def _draft_index(draft: dict, sample_id: str) -> int:
+def _find_draft_sample_index(draft: dict, sample_id: str) -> int:
     matches = [index for index, row in enumerate(draft["samples"]) if row["sample_id"] == sample_id]
     if len(matches) != 1:
         raise ValueError(f"Expected one draft entry for {sample_id!r}")
@@ -111,7 +111,7 @@ def prepare_review(
     draft: dict, sample_id: str, *, root: Path | str = "."
 ) -> tuple[dataset.Sample, list[dict]]:
     """Validate the selected PNG and copy its proposed labels and boxes into editable rows."""
-    row = draft["samples"][_draft_index(draft, sample_id)]
+    row = draft["samples"][_find_draft_sample_index(draft, sample_id)]
     sample, _, _ = dataset.validate_sample(row, Path(root).resolve(), draft["split_groups"])
     review = []
     for proposal in row.get("proposals", []):
@@ -154,7 +154,7 @@ def save_review(
     """Atomically publish one chart review while preserving the original draft and other reviews."""
     if whole_chart_reviewed is not True:
         raise ValueError("Confirm that you reviewed the whole chart before saving")
-    index = _draft_index(draft, sample_id)
+    index = _find_draft_sample_index(draft, sample_id)
     path, root = Path(path), Path(root).resolve()
     reviewed = draft["samples"][index] | {"review_status": "verified", "instances": instances}
     reviewed.pop("proposals", None)
@@ -169,14 +169,13 @@ def save_review(
         manifest = json.loads(path.read_bytes()) if exists else _pending_manifest(draft)
         if exists:
             draft_rows, published_rows = draft["samples"], manifest["samples"]
-            reset = {"review_status": "pending", "instances": []}
+            editable = {"review_status", "instances"}
             if (
                 manifest | {"samples": None} != draft | {"samples": None}
                 or len(published_rows) != len(draft_rows)
                 or any(
-                    "proposals" in row
-                    or row | reset
-                    != {k: v for k, v in draft_row.items() if k != "proposals"} | reset
+                    {key: row[key] for key in row.keys() - editable}
+                    != {key: draft_row[key] for key in draft_row.keys() - editable - {"proposals"}}
                     for row, draft_row in zip(published_rows, draft_rows, strict=True)
                 )
             ):

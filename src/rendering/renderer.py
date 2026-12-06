@@ -18,7 +18,7 @@ from PIL import Image
 
 from data.event_logs.config import ACTIVITY_COLUMN, CASE_ID_COLUMN, TIMESTAMP_COLUMN
 from data.event_logs.preprocessing import EVENT_ID_COLUMN, SOURCE_ROW_COLUMN
-from rendering.geometry import PixelGeometry, _date_coordinates, capture_geometry
+from rendering.geometry import PixelGeometry, capture_geometry, time_to_axis_coordinates
 from rendering.views import (
     ChartInputs,
     ChartRole,
@@ -121,13 +121,13 @@ class RenderedChart:
             return output.getvalue()
 
 
-def _inches(pixels: int, dpi: int) -> float:
+def _pixels_to_inches(pixels: int, dpi: int) -> float:
     inches = pixels / dpi
     # Agg truncates pixel dimensions. Guard against a product one ULP below target.
     return math.nextafter(inches, math.inf) if inches * dpi < pixels else inches
 
 
-def _even_indices(size: int, maximum: int) -> tuple[int, ...]:
+def _evenly_spaced_indices(size: int, maximum: int) -> tuple[int, ...]:
     count = min(size, maximum)
     if count < 2:
         return ((size - 1) // 2,) if count else ()
@@ -140,28 +140,28 @@ def _activity_colors(activities: tuple[str, ...], palette: str) -> dict[str, str
     return {name: to_hex(cmap(index / denominator)) for index, name in enumerate(activities)}
 
 
-def _configure_time_axis(axes: Axes, view: EffectiveView) -> pd.Timestamp | None:
-    start, end = view.time_bounds
-    if end.value - start.value < 1_000_000_000:
-        # Small intervals need a nearby origin to preserve distinct date coordinates.
-        times = (start, end)
-        limits = [_date_coordinates(time.to_datetime64(), start) for time in times]
-        labels = [time.isoformat().removesuffix("+00:00").replace("T", "\n") for time in times]
+def _configure_time_axis(
+    axes: Axes, bounds: tuple[pd.Timestamp, pd.Timestamp]
+) -> pd.Timestamp | None:
+    start, end = bounds
+    # Small intervals need a nearby origin to preserve distinct date coordinates.
+    origin = start if end.value - start.value < 1_000_000_000 else None
+    limits = [time_to_axis_coordinates(time.to_datetime64(), origin) for time in bounds]
+    if origin is not None:
+        labels = [time.isoformat().removesuffix("+00:00").replace("T", "\n") for time in bounds]
         axes.set_xticks(limits, labels)
-        axes.set_xlim(limits)
-        return start
-
-    limits = [dates.date2num(time.to_datetime64()) for time in view.time_bounds]
-    locator = dates.AutoDateLocator(tz=timezone.utc, minticks=3, maxticks=MAX_TIME_TICK_LABELS)
-    ticks = locator.tick_values(start.to_pydatetime(warn=False), end.to_pydatetime(warn=False))
-    shown = [tick for tick in ticks if limits[0] <= tick <= limits[1]] or limits
-    axes.set_xticks([shown[index] for index in _even_indices(len(shown), MAX_TIME_TICK_LABELS)])
-    axes.xaxis.set_major_formatter(dates.ConciseDateFormatter(locator, tz=timezone.utc))
+    else:
+        locator = dates.AutoDateLocator(tz=timezone.utc, minticks=3, maxticks=MAX_TIME_TICK_LABELS)
+        ticks = locator.tick_values(start.to_pydatetime(warn=False), end.to_pydatetime(warn=False))
+        shown = [tick for tick in ticks if limits[0] <= tick <= limits[1]] or limits
+        indices = _evenly_spaced_indices(len(shown), MAX_TIME_TICK_LABELS)
+        axes.set_xticks([shown[index] for index in indices])
+        axes.xaxis.set_major_formatter(dates.ConciseDateFormatter(locator, tz=timezone.utc))
     axes.set_xlim(limits)
-    return None
+    return origin
 
 
-def _draw(
+def _draw_chart(
     view: EffectiveView,
     style: RenderStyle,
     role: ChartRole,
@@ -169,28 +169,29 @@ def _draw(
     legend_colors: dict[str, str],
     overlays: list[tuple[str, dict]],
 ) -> RenderedChart:
+    size = (style.width_px, style.height_px)
     figure = Figure(
-        figsize=(_inches(style.width_px, style.dpi), _inches(style.height_px, style.dpi)),
+        figsize=tuple(_pixels_to_inches(pixels, style.dpi) for pixels in size),
         dpi=style.dpi,
         facecolor=style.background,
         layout="none",
     )
     canvas = FigureCanvasAgg(figure)
     axes = figure.add_axes(AXES_RECT, facecolor=style.background)
-    font_size = min(style.width_px, style.height_px) * 0.016 * 72 / style.dpi
+    font_size = min(size) * 0.016 * 72 / style.dpi
     rows = {case_id: index for index, case_id in enumerate(view.ordered_case_ids)}
     row_count = len(rows)
-    ticks = _even_indices(row_count, style.max_case_tick_labels)
+    ticks = _evenly_spaced_indices(row_count, style.max_case_tick_labels)
     axes.set_yticks(ticks, [view.ordered_case_ids[row] for row in ticks])
     axes.set_ylim(-0.5, max(1, row_count) - 0.5)
     axes.set_ylabel("Case ID", fontsize=font_size)
     axes.set_xlabel("Timestamp (UTC)", fontsize=font_size)
     axes.tick_params(labelsize=font_size * 0.85)
     axes.xaxis.offsetText.set_fontsize(font_size * 0.85)
-    origin = _configure_time_axis(axes, view)
+    origin = _configure_time_axis(axes, view.time_bounds)
 
     events = view.events(role).sort_values([TIMESTAMP_COLUMN, SOURCE_ROW_COLUMN, EVENT_ID_COLUMN])
-    _scatter(axes, events, rows, style, colors, origin)
+    _scatter_events(axes, events, rows, style, colors, origin)
     _draw_candidate_regions(axes, rows, view.time_bounds, origin, overlays)
     legend = None
     if legend_colors:
@@ -237,7 +238,7 @@ def _draw(
     )
 
 
-def _scatter(
+def _scatter_events(
     axes: Axes,
     events: pd.DataFrame,
     rows: dict[str, int],
@@ -249,7 +250,7 @@ def _scatter(
         return
     color_indices = pd.Categorical(events[ACTIVITY_COLUMN], categories=list(colors)).codes
     axes.scatter(
-        _date_coordinates(events[TIMESTAMP_COLUMN].to_numpy(dtype="datetime64[ns]"), origin),
+        time_to_axis_coordinates(events[TIMESTAMP_COLUMN].to_numpy(dtype="datetime64[ns]"), origin),
         events[CASE_ID_COLUMN].map(rows),
         c=to_rgba_array(list(colors.values()))[color_indices],
         s=style.marker_size,
@@ -267,17 +268,15 @@ def _draw_candidate_regions(
     origin: pd.Timestamp | None,
     overlays: list[tuple[str, dict]],
 ) -> None:
+    lower, upper = bounds
     for _, region in overlays:
         start, end = region_time_bounds(region)
         instant = start == end
-        if instant:
-            if not bounds[0] <= start <= bounds[1]:
-                continue
-        else:
-            start, end = max(start, bounds[0]), min(end, bounds[1])
-            if start >= end:
-                continue
-        left, right = [_date_coordinates(time.to_datetime64(), origin) for time in (start, end)]
+        start, end = max(start, lower), min(end, upper)
+        if start > end or (start == end and not instant):
+            continue
+        left = time_to_axis_coordinates(start.to_datetime64(), origin)
+        right = left if instant else time_to_axis_coordinates(end.to_datetime64(), origin)
         scope = region["case_scope"]
         if scope["type"] == "all":
             if instant:
@@ -288,7 +287,7 @@ def _draw_candidate_regions(
             selected_rows = [rows[case_id] for case_id in scope["case_ids"] if case_id in rows]
             if instant:
                 axes.vlines(
-                    left,
+                    [left] * len(selected_rows),
                     [row - 0.4 for row in selected_rows],
                     [row + 0.4 for row in selected_rows],
                     color="#424242",
@@ -320,7 +319,7 @@ def render_charts(
     with _DRAW_LOCK, mpl.rc_context(rc=mpl.rcParamsDefault):
         mpl.rcParams["text.parse_math"] = False  # Case and activity labels are literal IDs.
         return {
-            item: _draw(
+            item: _draw_chart(
                 selected, style, item, colors, legend_colors, overlays if item == "modified" else []
             )
             for item in roles

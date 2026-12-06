@@ -156,15 +156,21 @@ def save_processed_event_log(
     return metadata
 
 
-def load_processed_event_log(input_path: Path | str) -> pd.DataFrame:
+def load_processed_event_log(
+    input_path: Path | str,
+    *,
+    expected_processed_sha256: str | None = None,
+    expected_metadata_sha256: str | None = None,
+) -> pd.DataFrame:
     """Reload a saved log and verify its sidecar, checksum, schema, and counts.
 
     The original source need not remain available. Both the Parquet file and its
-    same-stem JSON metadata are required; unsupported storage versions fail.
+    same-stem JSON metadata are required. Optional checksums bind both files
+    to upstream provenance.
     """
     path = Path(input_path)
-    metadata_path = path.with_suffix(".json")
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata_bytes = path.with_suffix(".json").read_bytes()
+    metadata = json.loads(metadata_bytes.decode("utf-8"))
     if not isinstance(metadata, dict) or metadata.get("storage_version") != STORAGE_VERSION:
         raise ValueError("Unsupported or missing event-log storage_version")
     if metadata.get("storage_format") != "parquet" or metadata.get("processed_file") != path.name:
@@ -180,4 +186,9 @@ def load_processed_event_log(input_path: Path | str) -> pd.DataFrame:
     for key, value in _summary(frame).items():
         if metadata.get(key) != value:
             raise ValueError(f"Processed event-log {key} does not match metadata")
+    if expected_processed_sha256 not in (None, metadata["processed_sha256"]):
+        raise ValueError("Processed Parquet checksum differs from the expected checksum")
+    if expected_metadata_sha256 is not None:
+        if hashlib.sha256(metadata_bytes).hexdigest() != expected_metadata_sha256:
+            raise ValueError("Phase-1 JSON checksum differs from the expected checksum")
     return frame

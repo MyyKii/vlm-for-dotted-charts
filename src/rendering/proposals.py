@@ -9,7 +9,7 @@ import pandas as pd
 
 from data.event_logs.config import ACTIVITY_COLUMN, CASE_ID_COLUMN, TIMESTAMP_COLUMN
 from data.event_logs.preprocessing import EVENT_ID_COLUMN
-from rendering.export import _injection_metadata, _variant_reference
+from rendering.export import injection_metadata, variant_reference
 from rendering.geometry import PixelGeometry, data_to_pixel
 from rendering.views import (
     ChartInputs,
@@ -21,7 +21,7 @@ from rendering.views import (
 )
 
 
-def _saved_view(inputs: ChartInputs, record: dict) -> EffectiveView:
+def _restore_saved_view(inputs: ChartInputs, record: dict) -> EffectiveView:
     saved = record["view"]
     start, end = saved["requested_time_window_utc"] or (None, None)
     context = saved["context_ns"]
@@ -49,7 +49,7 @@ def _saved_view(inputs: ChartInputs, record: dict) -> EffectiveView:
     return view
 
 
-def _gap_box(
+def _temporal_gap_box(
     region: dict, view: EffectiveView, geometry: PixelGeometry
 ) -> tuple[list[float] | None, list[str]]:
     start, end = region_time_bounds(region)
@@ -58,9 +58,9 @@ def _gap_box(
     if start < lower or end > upper:
         flags.append("gap_clipped")
     times = view.modified[TIMESTAMP_COLUMN]
-    if not times.lt(start).any():
+    if not times.min() < start:
         flags.append("missing_context_before")
-    if not times.ge(end).any():
+    if not times.max() >= end:
         flags.append("missing_context_after")
     start, end = max(start, lower), min(end, upper)
     if start >= end or not geometry.ordered_case_ids:
@@ -73,7 +73,7 @@ def _gap_box(
     return ([x1, top, x2, bottom] if x1 < x2 else None), flags
 
 
-def _batch_box(
+def _batching_box(
     events: pd.DataFrame, region: dict, view: EffectiveView, geometry: PixelGeometry, style: dict
 ) -> tuple[list[float] | None, list[str]]:
     start, end = region_time_bounds(region)
@@ -116,19 +116,19 @@ def chart_proposals(record: dict, load_inputs: Callable[[Path], ChartInputs]) ->
         return []
     source = record["source_variant"]
     inputs = load_inputs(Path(source["directory"]))
-    identity, _ = _variant_reference(inputs)
+    identity, _ = variant_reference(inputs)
     if any(source.get(key) != value for key, value in identity.items()) or record[
         "injections"
-    ] != _injection_metadata(inputs):
+    ] != injection_metadata(inputs):
         raise ValueError(f"Source variant differs from the saved export for {record['chart_id']}")
-    view = _saved_view(inputs, record)
+    view = _restore_saved_view(inputs, record)
     geometry = PixelGeometry.from_metadata(record)
-    injections = inputs.manifest["injections"]
     proposals = []
     indexed = None
-    for injection in injections:
-        injection_id = injection["injection_id"]
-        label = injection["pattern_type"]
+    for injection in inputs.manifest["injections"]:
+        injection_id, label = injection["injection_id"], injection["pattern_type"]
+        if label not in ("batching", "temporal_gap"):
+            continue
         if label == "batching":
             if indexed is None:
                 indexed = inputs.modified.set_index(EVENT_ID_COLUMN)
@@ -136,11 +136,9 @@ def chart_proposals(record: dict, load_inputs: Callable[[Path], ChartInputs]) ->
         for region in injection["target_regions"]:
             region_id = region["region_id"]
             if label == "batching":
-                box, flags = _batch_box(targets, region, view, geometry, record["style"])
-            elif label == "temporal_gap":
-                box, flags = _gap_box(region, view, geometry)
+                box, flags = _batching_box(targets, region, view, geometry, record["style"])
             else:
-                continue
+                box, flags = _temporal_gap_box(region, view, geometry)
             proposals.append(
                 {
                     "proposal_id": f"{record['chart_id']}.{injection_id}.{region_id}",

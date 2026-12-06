@@ -18,7 +18,7 @@ from rendering.renderer import (
     RenderStyle,
     render_charts,
 )
-from rendering.views import ChartInputs, ChartRole, RenderRole, ViewSpec
+from rendering.views import ChartInputs, ChartRole, EffectiveView, RenderRole, ViewSpec
 
 DEFAULT_OUTPUT_ROOT = Path("data/generated/charts")
 RENDERER_VERSION = 1
@@ -30,7 +30,8 @@ def _stable_id(prefix: str, identity: dict) -> str:
     return f"{prefix}_{hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:16]}"
 
 
-def _variant_reference(inputs: ChartInputs) -> tuple[dict, dict]:
+def variant_reference(inputs: ChartInputs) -> tuple[dict, dict]:
+    """Return the stable variant identity and its recorded source provenance."""
     manifest = inputs.manifest
     source = manifest["source"]
     identity = {
@@ -57,8 +58,7 @@ def _variant_reference(inputs: ChartInputs) -> tuple[dict, dict]:
     return identity, reference
 
 
-def _view_metadata(chart: RenderedChart) -> dict:
-    view = chart.view
+def _view_metadata(view: EffectiveView) -> dict:
     spec = view.spec
     start, end = view.time_bounds
     return {
@@ -78,37 +78,8 @@ def _view_metadata(chart: RenderedChart) -> dict:
     }
 
 
-def _style_metadata(chart: RenderedChart, style: RenderStyle, software_versions: dict) -> dict:
-    figure = chart.canvas.figure
-    axes = figure.axes[0]
-    return {
-        **asdict(style),
-        "renderer_version": RENDERER_VERSION,
-        "backend": "Agg",
-        "software_versions": software_versions,
-        "marker": "o",
-        "marker_edge_width_pt": 0,
-        "activity_colors": chart.activity_colors,
-        "activity_color_source": chart.view.case_order_source,
-        "legend_displayed": chart.legend_displayed,
-        "legend_activities": [label.get_text() for label in figure.legends[0].get_texts()]
-        if chart.legend_displayed
-        else [],
-        "title_displayed": False,
-        "axes_rect_fraction": list(AXES_RECT),
-        "max_time_tick_labels": MAX_TIME_TICK_LABELS,
-        "time_ticks": [
-            {"date_num": float(position), "label": label.get_text()}
-            for position, label in zip(axes.get_xticks(), axes.get_xticklabels(), strict=True)
-        ],
-        "time_tick_offset_label": axes.xaxis.offsetText.get_text(),
-        "case_ticks": [
-            {"row": row, "case_id": chart.view.ordered_case_ids[row]} for row in chart.case_ticks
-        ],
-    }
-
-
-def _injection_metadata(inputs: ChartInputs) -> list[dict]:
+def injection_metadata(inputs: ChartInputs) -> list[dict]:
+    """Return the injection fields recorded in an export."""
     return [
         {
             "injection_id": item["injection_id"],
@@ -120,48 +91,45 @@ def _injection_metadata(inputs: ChartInputs) -> list[dict]:
     ]
 
 
-def _chart_metadata(
-    inputs: ChartInputs, chart: RenderedChart, style: RenderStyle, software_versions: dict
-) -> dict:
-    variant_identity, source_variant = _variant_reference(inputs)
-    injections = _injection_metadata(inputs)
-    view = _view_metadata(chart)
-    settings = _style_metadata(chart, style, software_versions)
+def _chart_metadata(chart: RenderedChart, variant_identity: dict, shared: dict) -> dict:
+    figure = chart.canvas.figure
+    axes = figure.axes[0]
+    style_metadata = shared["style"] | {
+        "activity_colors": chart.activity_colors,
+        "legend_displayed": chart.legend_displayed,
+        "legend_activities": [label.get_text() for label in figure.legends[0].get_texts()]
+        if chart.legend_displayed
+        else [],
+        "time_ticks": [
+            {"date_num": float(position), "label": label.get_text()}
+            for position, label in zip(axes.get_xticks(), axes.get_xticklabels(), strict=True)
+        ],
+        "time_tick_offset_label": axes.xaxis.offsetText.get_text(),
+        "case_ticks": [
+            {"row": row, "case_id": chart.view.ordered_case_ids[row]} for row in chart.case_ticks
+        ],
+    }
     geometry = chart.geometry.record
     view_id = _stable_id(
         "view",
         {
             "variant": variant_identity,
-            "injections": injections,
-            "view": view,
-            "style": settings,
+            "injections": shared["injections"],
+            "view": shared["view"],
+            "style": style_metadata,
             "geometry": geometry,
         },
     )
     digest_field = "selected_baseline_sha256" if chart.role == "baseline" else "events_sha256"
     input_digest = variant_identity[digest_field] or variant_identity["processed_sha256"]
     chart_id = _stable_id(chart.role, {"view_id": view_id, "input": input_digest})
-    return {
-        "schema_version": RENDERING_SCHEMA_VERSION,
+    return shared | {
         "chart_id": chart_id,
         "view_id": view_id,
-        "dataset_id": inputs.manifest["dataset_id"],
-        "variant_id": inputs.manifest["variant_id"],
-        "split_group_id": inputs.manifest["split_group_id"],
         "role": chart.role,
-        "source_variant": source_variant,
-        "injections": injections,
-        "view": view,
-        "style": settings,
+        "style": style_metadata,
         "geometry": geometry,
-        "counts": {
-            **asdict(chart.counts),
-            "filtering": {
-                "time": view["mode"] != "full",
-                "cases": view["case_filter"] is not None,
-                "activities": view["activity_filter"] is not None,
-            },
-        },
+        "counts": asdict(chart.counts) | shared["counts"],
         "diagnostics": list(chart.diagnostics),
     }
 
@@ -182,15 +150,43 @@ def export_charts(
         raise ValueError(f"Chart output would modify the Phase-2 variant directory: {parent}")
 
     charts = render_charts(inputs, view=view, role=role, style=style)
-    versions = {
-        name: version(name) for name in ("matplotlib", "pillow", "pandas", "numpy", "pyarrow")
+    variant_identity, source_variant = variant_reference(inputs)
+    effective_view = next(iter(charts.values())).view
+    shared = {
+        **{key: variant_identity[key] for key in ("dataset_id", "variant_id", "split_group_id")},
+        "schema_version": RENDERING_SCHEMA_VERSION,
+        "source_variant": source_variant,
+        "injections": injection_metadata(inputs),
+        "view": _view_metadata(effective_view),
+        "style": {
+            **asdict(style),
+            "renderer_version": RENDERER_VERSION,
+            "backend": "Agg",
+            "software_versions": {
+                name: version(name)
+                for name in ("matplotlib", "pillow", "pandas", "numpy", "pyarrow")
+            },
+            "marker": "o",
+            "marker_edge_width_pt": 0,
+            "activity_color_source": effective_view.case_order_source,
+            "title_displayed": False,
+            "axes_rect_fraction": list(AXES_RECT),
+            "max_time_tick_labels": MAX_TIME_TICK_LABELS,
+        },
+        "counts": {
+            "filtering": {
+                "time": view.mode != "full",
+                "cases": view.case_ids is not None,
+                "activities": view.activities is not None,
+            },
+        },
     }
     records = {
-        item: _chart_metadata(inputs, chart, style, versions) for item, chart in charts.items()
+        item: _chart_metadata(chart, variant_identity, shared) for item, chart in charts.items()
     }
     outputs = {item: parent / record["chart_id"] for item, record in records.items()}
     for path in outputs.values():
-        if path.exists() or path.is_symlink():
+        if os.path.lexists(path):
             raise FileExistsError(f"Chart output already exists: {path}")
 
     parent.mkdir(parents=True, exist_ok=True)

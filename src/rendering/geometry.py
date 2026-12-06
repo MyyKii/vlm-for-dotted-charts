@@ -4,10 +4,12 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TypedDict
 
+import numpy as np
 import pandas as pd
 from matplotlib import dates
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from numpy.typing import NDArray
 
 from data.pattern_injection.engine import utc_timestamp
 
@@ -38,7 +40,7 @@ class PixelGeometry:
     ordered_case_ids: tuple[str, ...]
 
     @cached_property
-    def _case_rows(self) -> dict[str, int]:
+    def _case_row_indices(self) -> dict[str, int]:
         return {case_id: row for row, case_id in enumerate(self.ordered_case_ids)}
 
     @classmethod
@@ -50,7 +52,10 @@ class PixelGeometry:
         return cls(metadata["geometry"], tuple(view["ordered_case_ids"]))
 
 
-def _date_coordinates(values, origin: pd.Timestamp | None):
+def time_to_axis_coordinates(
+    values: np.datetime64 | NDArray[np.datetime64], origin: pd.Timestamp | None
+) -> float | NDArray[np.float64]:
+    """Convert UTC timestamps to dates or days relative to a nearby axis origin."""
     if origin is None:
         return dates.date2num(values)
     return (values - origin.to_datetime64()).astype("int64") / NANOSECONDS_PER_DAY
@@ -90,14 +95,14 @@ def capture_geometry(
     )
 
 
-def _stored_date_coordinate(timestamp: pd.Timestamp, record: GeometryRecord) -> float:
+def _time_to_saved_axis_coordinate(timestamp: pd.Timestamp, record: GeometryRecord) -> float:
     if record["time_origin_utc"] is not None:
         origin = pd.Timestamp(record["time_origin_utc"])
         # Python integers also support extrapolation far outside a short view.
         return (timestamp.value - origin.value) / NANOSECONDS_PER_DAY
     epoch = record["matplotlib_date_epoch"]
     if epoch == dates.get_epoch():
-        return float(_date_coordinates(timestamp.to_datetime64(), None))
+        return float(dates.date2num(timestamp.to_datetime64()))
     # Apply Matplotlib's date-number convention with the original epoch, which
     # can differ from the epoch initialized in the current Python process.
     seconds, nanoseconds = divmod(timestamp.value, 1_000_000_000)
@@ -115,12 +120,12 @@ def data_to_pixel(
     This transform describes positions independently of which events were drawn.
     """
     try:
-        row = geometry._case_rows[case_id]
+        row = geometry._case_row_indices[case_id]
     except KeyError as error:
         raise ValueError(f"Case ID {case_id!r} has no displayed row in this chart") from error
     timestamp = utc_timestamp(timestamp_utc, "timestamp_utc")
     record = geometry.record
-    x = _stored_date_coordinate(timestamp, record)
+    x = _time_to_saved_axis_coordinate(timestamp, record)
     xmin, xmax = record["xlim_date_num"]
     ymin, ymax = record["ylim_index"]
     left, top, right, bottom = record["plot_rect_px"]
