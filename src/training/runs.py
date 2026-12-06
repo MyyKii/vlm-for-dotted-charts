@@ -15,7 +15,15 @@ from random import Random
 from time import perf_counter
 from typing import TYPE_CHECKING
 
-from training.dataset import LABELS, SPLITS, ChartDataset, Sample, Split, load_dataset
+from training.dataset import (
+    LABELS,
+    SPLITS,
+    TARGET_POLICY_VERSION,
+    ChartDataset,
+    Sample,
+    Split,
+    load_dataset,
+)
 from training.tracking import log_run
 
 if TYPE_CHECKING:
@@ -104,6 +112,7 @@ def _identity(dataset: ChartDataset, config: RunConfig, samples: tuple[Sample, .
         "dataset_sha256": dataset.manifest_sha256,
         "split": config.split,
         "sample_ids": [sample.sample_id for sample in samples],
+        "target_policy_version": TARGET_POLICY_VERSION,
     }
 
 
@@ -133,7 +142,7 @@ def _run_record(config: RunConfig, samples: tuple[Sample, ...], output: Path) ->
             "charts": len(samples),
             "image_hashes": len({s.image_sha256 for s in samples}),
             "source_groups": sorted({s.split_group_id for s in samples}),
-            "verified_negatives": sum(not s.targets for s in samples),
+            "verified_negatives": sum(s.eligible and not s.targets for s in samples),
             "instances_by_class": {
                 label: sum(i.label == label for s in samples for i in s.targets) for label in LABELS
             },
@@ -253,8 +262,14 @@ def _fit(
             raise ValueError(f"Nonfinite training loss at step {step + 1}")
         if step == 0:
             gradients = [p.grad for p in trainable if p.grad is not None]
-            if not any(g.ne(0).any() for g in gradients) or any(
-                not torch.isfinite(g).all() for g in gradients
+            # A fully masked DINOv3 step can legitimately have zero loss and gradients.
+            if (
+                not gradients
+                or any(not torch.isfinite(g).all() for g in gradients)
+                or (
+                    (config.model != "dinov3" or loss_value != 0)
+                    and not any(g.ne(0).any() for g in gradients)
+                )
             ):
                 raise ValueError(
                     "The first training step produced missing, zero, or nonfinite gradients"
@@ -270,6 +285,8 @@ def train(config: RunConfig, output: Path) -> dict | None:
         raise ValueError("Training requires the train split and an explicit step budget")
     if config.distributed and config.model != "dinov3":
         raise ValueError("Distributed training is supported for DINOv3")
+    if config.model == "qwen" and config.model_options.get("explanations") is True:
+        raise ValueError("Qwen training has no explanation targets. Set explanations to false.")
     if config.model == "qwen" and config.device.split(":")[0] != "cuda":
         raise ValueError("Qwen QLoRA requires a CUDA device with bitsandbytes support")
     if config.model == "qwen" and config.checkpoint is not None:
@@ -294,7 +311,7 @@ def _train(
 ) -> dict | None:
     import torch
 
-    samples = dataset.select("train", config.sample_ids)
+    samples = dataset.select("train", config.sample_ids, allow_unresolved=config.model == "dinov3")
     batch_size = config.microbatch_size * world_size
     if len(samples) < batch_size:
         raise ValueError(
@@ -325,9 +342,7 @@ def _train(
         settings = QLoRAConfig(**config.model_options)
         model, processor, lora = load_qlora(settings, device)
         effective = (
-            asdict(settings)
-            | lora
-            | {"prompt_version": PROMPT_VERSION, "prompt": task_prompt(settings.explanations)}
+            asdict(settings) | lora | {"prompt_version": PROMPT_VERSION, "prompt": task_prompt()}
         )
 
     transforms = {}
@@ -366,7 +381,12 @@ def _train(
                     pixels.append(raster)
                     batch_transforms.append(transform)
                 features = model.patch_features(torch.cat(pixels))
-            loss = model.loss_from_features(features, batch_transforms, [s.targets for s in batch])
+            loss = model.loss_from_features(
+                features,
+                batch_transforms,
+                [s.targets for s in batch],
+                [s.unresolved_instances for s in batch],
+            )
         else:
             (sample,) = batch
             with sample.load_image() as image:

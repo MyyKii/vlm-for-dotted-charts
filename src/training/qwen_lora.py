@@ -43,9 +43,9 @@ def supervised_inputs(
     tokenizer = processor.tokenizer
     if tokenizer.eos_token_id is None:
         raise ValueError("The Qwen tokenizer needs an assistant end token")
-    answer = tokenizer(
-        answer_json(sample, config.explanations), add_special_tokens=False, return_tensors="pt"
-    )["input_ids"]
+    answer = tokenizer(answer_json(sample), add_special_tokens=False, return_tensors="pt")[
+        "input_ids"
+    ]
     answer = torch.cat((answer, answer.new_tensor([[tokenizer.eos_token_id]])), dim=1)
     inputs["input_ids"] = torch.cat((inputs["input_ids"], answer), dim=1)
     # The final prompt logit predicts the first answer token after the causal shift.

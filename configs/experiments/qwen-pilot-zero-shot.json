@@ -1,0 +1,11 @@
+{
+  "dataset": "data/generated/annotations/bpic2012-pilot-20/dataset.json",
+  "split": "train",
+  "model": "qwen",
+  "device": "cuda:0",
+  "model_options": {
+    "model_id": "Qwen/Qwen3.5-9B",
+    "max_pixels": 524288,
+    "max_new_tokens": 384
+  }
+}

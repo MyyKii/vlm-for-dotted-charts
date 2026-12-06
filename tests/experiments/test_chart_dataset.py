@@ -5,29 +5,52 @@ import pytest
 from PIL import Image
 
 from rendering.overlays import draw_boxes
-from training.dataset import draft_dataset, load_dataset
+from training.dataset import TARGET_POLICY_VERSION, draft_dataset, load_dataset
 from training.runs import RunConfig, evaluate_run
 
 
 def test_eligibility_and_overlay(chart, dataset_file, visible_instances, tmp_path):
-    unresolved = visible_instances[0] | {"visibility": "partial"}
-    invisible = visible_instances[0] | {"visibility": "not_visible", "bbox_xyxy": None}
+    gap, batch = visible_instances
+    partial = gap | {"visibility": "partial"}
+    unboxed = batch | {"visibility": "partial", "bbox_xyxy": None}
+    ambiguous = batch | {"visibility": "ambiguous"}
+    invisible = batch | {"visibility": "not_visible", "bbox_xyxy": None}
     path = dataset_file(
         [
             chart(1, instances=visible_instances),
-            chart(2, instances=[invisible]),
+            chart(2),
             chart(3, status="pending"),
-            chart(4, instances=[unresolved]),
-            chart(5, instances=[unresolved | {"visibility": "ambiguous"}]),
+            chart(4, instances=[partial, invisible]),
+            chart(5, instances=[gap, ambiguous]),
+            chart(6, instances=[partial, unboxed]),
+            chart(7, instances=[invisible]),
         ]
     )
     dataset = load_dataset(path, root=tmp_path)
-    positive, negative = dataset.select("train")
+    positive, negative, localized, rejected = dataset.select("train")
     assert len(positive.targets) == 2
-    assert negative.targets == ()
+    assert negative.targets == rejected.targets == ()
+    assert localized.targets == localized.instances[:1]
+    assert localized.targets[0].visibility == "partial"
+    assert localized.unresolved_instances == ()
+    mixed, missing_box = dataset.select("train", ["chart_5", "chart_6"], allow_unresolved=True)
+    assert mixed.targets == mixed.instances[:1]
+    assert mixed.unresolved_instances == mixed.instances[1:]
+    assert missing_box.targets == localized.targets
+    assert missing_box.unresolved_instances[0].bbox_xyxy is None
+    assert [sample.sample_id for sample in dataset.select("train", allow_unresolved=True)] == [
+        "chart_1",
+        "chart_2",
+        "chart_4",
+        "chart_5",
+        "chart_6",
+        "chart_7",
+    ]
     assert dataset.select("train", [negative.sample_id, positive.sample_id]) == (negative, positive)
     with pytest.raises(ValueError, match="ineligible"):
-        dataset.select("train", ["chart_3"])
+        dataset.select("train", ["chart_3"], allow_unresolved=True)
+    with pytest.raises(ValueError, match="ineligible"):
+        dataset.select("train", ["chart_5"])
     with positive.load_image() as image:
         original = image.tobytes()
         overlay = draw_boxes(image, [(positive.targets[0].bbox_xyxy, "gap", "red")])
@@ -97,6 +120,7 @@ def test_replacing_chart_requires_new_review_and_predictions(chart, dataset_file
         "schema_version": 1,
         "dataset_version": old.dataset_version,
         "annotation_policy_version": old.annotation_policy_version,
+        "target_policy_version": TARGET_POLICY_VERSION,
         "dataset_sha256": old.manifest_sha256,
         "split": "train",
         "sample_ids": [sample["sample_id"]],

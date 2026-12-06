@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from math import ceil, floor
 from pathlib import Path
 
 import torch
@@ -139,21 +140,31 @@ class DinoDetector(nn.Module):
         features: Tensor,
         transforms: Sequence[ImageTransform],
         targets: Sequence[Sequence[Instance]],
+        unresolved: Sequence[Sequence[Instance]] | None = None,
     ) -> Tensor:
         """Average the per-chart losses for a batch of frozen patch grids."""
         scores = self._scores(features)
         grid = _grid(*scores.shape[2:4], scores.device)
+        if unresolved is None:
+            unresolved = ((),) * len(scores)
         return torch.stack(
             [
-                self._chart_loss(chart, grid, transform, instances)
-                for chart, transform, instances in zip(scores, transforms, targets, strict=True)
+                self._chart_loss(chart, grid, transform, instances, ignored)
+                for chart, transform, instances, ignored in zip(
+                    scores, transforms, targets, unresolved, strict=True
+                )
             ]
         ).mean()
 
     @staticmethod
     def _chart_loss(
-        scores: Tensor, grid: Tensor, transform: ImageTransform, targets: Sequence[Instance]
+        scores: Tensor,
+        grid: Tensor,
+        transform: ImageTransform,
+        targets: Sequence[Instance],
+        unresolved: Sequence[Instance],
     ) -> Tensor:
+        rows, columns = scores.shape[1:3]
         scores = scores.reshape(len(LABELS), -1, 5)
         expected = torch.zeros_like(scores)
         width, height = transform.input_size
@@ -176,10 +187,28 @@ class DinoDetector(nn.Module):
             expected[klass, slot, 0] = 1
             expected[klass, slot, 1:3] = box[:2] - grid[slot]
             expected[klass, slot, 3:] = box[2:].log()
-        positive = expected[..., 0].bool()
-        loss = sigmoid_focal_loss(scores[..., 0], expected[..., 0], reduction="sum") / max(
-            1, len(targets)
-        )
+        logits, labels = scores[..., 0], expected[..., 0]
+        positive = labels.bool()
+        if unresolved:
+            ignore = torch.zeros(
+                (len(LABELS), rows, columns), dtype=torch.bool, device=scores.device
+            )
+            patch_width, patch_height = width / columns, height / rows
+            for item in unresolved:
+                klass = LABELS.index(item.label)
+                if item.bbox_xyxy is None:
+                    ignore[klass] = True
+                elif (box := transform.to_input(item.bbox_xyxy)) is not None:
+                    x1, y1, x2, y2 = box
+                    # Round outward to include every patch with positive-area overlap.
+                    ignore[
+                        klass,
+                        floor(y1 / patch_height) : ceil(y2 / patch_height),
+                        floor(x1 / patch_width) : ceil(x2 / patch_width),
+                    ] = True
+            valid = ~ignore.flatten(1) | positive
+            logits, labels = logits[valid], labels[valid]
+        loss = sigmoid_focal_loss(logits, labels, reduction="sum") / max(1, len(targets))
         if positive.any():
             loss = loss + F.smooth_l1_loss(scores[positive][:, 1:], expected[positive][:, 1:])
         return loss

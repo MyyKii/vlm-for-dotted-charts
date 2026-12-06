@@ -1,0 +1,178 @@
+{
+  "input": "data/processed/BPI_Challenge_2012.parquet",
+  "variant_root": "data/processed/injected/bpic2012-pilot-20",
+  "chart_root": "data/generated/charts/bpic2012-pilot-20",
+  "render_style": {
+    "width_px": 2400,
+    "height_px": 1200,
+    "dpi": 200
+  },
+  "jobs": [
+    {
+      "seed": 51,
+      "sample_cases": 1800,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T06:00:00Z", "end_utc": "2012-01-10T22:00:00Z"},
+      "recipe": [{
+        "preset": "gap_medium",
+        "parameters": {"duration_minutes": 45},
+        "target": {"cutoff_utc": "2012-01-10T11:00:00Z"}
+      }]
+    },
+    {
+      "seed": 51,
+      "sample_cases": 1800,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T06:00:00Z", "end_utc": "2012-01-10T22:00:00Z"},
+      "recipe": [{
+        "preset": "batch_small",
+        "parameters": {"num_events": 10, "jitter_seconds": 10},
+        "target": {"start_utc": "2012-01-10T08:00:00Z", "end_utc": "2012-01-10T15:00:00Z"}
+      }]
+    },
+    {
+      "seed": 52,
+      "sample_cases": 2200,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-11T06:00:00Z", "end_utc": "2012-01-11T22:00:00Z"},
+      "recipe": [{
+        "preset": "gap_medium",
+        "parameters": {"duration_minutes": 65},
+        "target": {"cutoff_utc": "2012-01-11T13:00:00Z"}
+      }]
+    },
+    {
+      "seed": 52,
+      "sample_cases": 2200,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-11T06:00:00Z", "end_utc": "2012-01-11T22:00:00Z"},
+      "recipe": [{
+        "preset": "batch_small",
+        "parameters": {"num_events": 12, "jitter_seconds": 20},
+        "target": {"start_utc": "2012-01-11T08:00:00Z", "end_utc": "2012-01-11T15:00:00Z"}
+      }]
+    },
+    {
+      "seed": 53,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-12T06:00:00Z", "end_utc": "2012-01-12T22:00:00Z"},
+      "recipe": [{
+        "preset": "gap_medium",
+        "parameters": {"duration_minutes": 80},
+        "target": {"cutoff_utc": "2012-01-12T10:00:00Z"}
+      }]
+    },
+    {
+      "seed": 53,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-12T06:00:00Z", "end_utc": "2012-01-12T22:00:00Z"},
+      "recipe": [{
+        "preset": "batch_small",
+        "parameters": {"num_events": 14, "jitter_seconds": 30},
+        "target": {"start_utc": "2012-01-12T08:00:00Z", "end_utc": "2012-01-12T15:00:00Z"}
+      }]
+    },
+    {
+      "seed": 54,
+      "sample_cases": 1800,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-13T06:00:00Z", "end_utc": "2012-01-13T22:00:00Z"},
+      "recipe": [{
+        "preset": "gap_medium",
+        "parameters": {"duration_minutes": 100},
+        "target": {"cutoff_utc": "2012-01-13T12:00:00Z"}
+      }]
+    },
+    {
+      "seed": 54,
+      "sample_cases": 1800,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-13T06:00:00Z", "end_utc": "2012-01-13T22:00:00Z"},
+      "recipe": [{
+        "preset": "batch_small",
+        "parameters": {"num_events": 10, "jitter_seconds": 15},
+        "target": {"start_utc": "2012-01-13T08:00:00Z", "end_utc": "2012-01-13T15:00:00Z"}
+      }]
+    },
+    {
+      "seed": 55,
+      "sample_cases": 2200,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-16T06:00:00Z", "end_utc": "2012-01-16T22:00:00Z"},
+      "recipe": [{
+        "preset": "gap_medium",
+        "parameters": {"duration_minutes": 120},
+        "target": {"cutoff_utc": "2012-01-16T14:00:00Z"}
+      }]
+    },
+    {
+      "seed": 55,
+      "sample_cases": 2200,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-16T06:00:00Z", "end_utc": "2012-01-16T22:00:00Z"},
+      "recipe": [{
+        "preset": "batch_small",
+        "parameters": {"num_events": 16, "jitter_seconds": 35},
+        "target": {"start_utc": "2012-01-16T08:00:00Z", "end_utc": "2012-01-16T15:00:00Z"}
+      }]
+    },
+    {
+      "seed": 56,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-17T06:00:00Z", "end_utc": "2012-01-17T22:00:00Z"},
+      "recipe": [{
+        "preset": "gap_medium",
+        "parameters": {"duration_minutes": 150},
+        "target": {"cutoff_utc": "2012-01-17T11:00:00Z"}
+      }]
+    },
+    {
+      "seed": 56,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-17T06:00:00Z", "end_utc": "2012-01-17T22:00:00Z"},
+      "recipe": [{
+        "preset": "batch_small",
+        "parameters": {"num_events": 18, "jitter_seconds": 45},
+        "target": {"start_utc": "2012-01-17T08:00:00Z", "end_utc": "2012-01-17T15:00:00Z"}
+      }]
+    },
+    {
+      "seed": 57,
+      "sample_cases": 2000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-18T06:00:00Z", "end_utc": "2012-01-18T22:00:00Z"},
+      "recipe": [{
+        "preset": "gap_medium",
+        "parameters": {"duration_minutes": 180},
+        "target": {"cutoff_utc": "2012-01-18T13:00:00Z"}
+      }]
+    },
+    {
+      "seed": 57,
+      "sample_cases": 2000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-18T06:00:00Z", "end_utc": "2012-01-18T22:00:00Z"},
+      "recipe": [{
+        "preset": "batch_small",
+        "parameters": {"num_events": 15, "jitter_seconds": 25},
+        "target": {"start_utc": "2012-01-18T08:00:00Z", "end_utc": "2012-01-18T15:00:00Z"}
+      }]
+    },
+    {
+      "seed": 42,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T06:00:00Z", "end_utc": "2012-01-11T12:00:00Z"},
+      "recipe_file": "configs/recipes/mixed-01.json"
+    },
+    {
+      "seed": 43,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T06:00:00Z", "end_utc": "2012-01-11T12:00:00Z"},
+      "recipe_file": "configs/recipes/mixed-02.json"
+    }
+  ]
+}

@@ -99,36 +99,69 @@ and provenance needed during review.
 [Event log preparation](event_log_preparation.md) · [Injection presets and controls](pattern_injection.md) ·
 [Rendering commands and geometry](dotted_chart_rendering.md#explicit-png-and-metadata-export)
 
+### Generate a chart series
+
+The [BPIC2012 pilot plan](../configs/series/bpic2012-pilot-20.json) records the source
+log, case sampling, seeds, injection recipes, UTC view windows, and export roles.
+Each job produces one variant. A job with `role: "both"` exports the modified
+chart and its matched baseline. Each job specifies either an inline `recipe`
+or a `recipe_file` such as a saved mixed recipe. Paths resolve from the
+repository root.
+
+```bash
+python scripts/generate_chart_series.py --config configs/series/bpic2012-pilot-20.json --dry-run
+python scripts/generate_chart_series.py --config configs/series/bpic2012-pilot-20.json
+```
+
+The dry run checks the plan structure and prints the planned counts without
+writing variants or charts. The pilot plans 16 variants and 20 chart exports.
+Injection feasibility and PNG export are checked during generation. The plan
+records the requested settings, and each variant and rendering manifest records
+the resolved settings and provenance. Set the notebook's `chart_root` to
+`data/generated/charts/bpic2012-pilot-20/bpic2012` and assign the `bpic2012`
+source group to `train` for this pilot.
+
 ## 2. Build the reviewed dataset
 
 ### Draft and review a manifest
 
-Open [review_charts.ipynb](../notebooks/review_charts.ipynb), run setup, and go to
-**Review saved charts**.
+Install the notebook dependencies in the project environment.
 
-1. Set `draft_path`, list the saved export directories in `chart_dirs`, and map
-   each `split_group_id` to a split. The notebook creates a pending `draft.json`
-   with `draft_dataset(include_proposals=True)`. Keep the source variant
-   accessible at the path recorded by the export so the saved view can be replayed.
-2. Open the next pending chart or choose a sample ID. Inspect the original PNG
-   beside the proposal overlay. A temporal-gap box brackets the empty interval
-   and flags clipping or missing event context. A batching box spans the visible
-   target markers, including their rendered extent. Baselines and controls open
-   with an empty proposal list.
-3. Keep accurate labels and boxes and correct any inaccurate ones. Choose
-   `visible`, `partial`, `ambiguous`, or `not_visible` for each instance. For
-   every visible instance, write what you observed in the blank evidence field.
-   Inspect the full chart and add any missed visible patterns, including ones
-   that occur naturally. Use an empty review for a confirmed negative with no
-   instances to record.
-4. Set `whole_chart_reviewed` and run the save cell. It updates `dataset.json`
-   beside the draft and reports eligibility. The original draft remains available
-   for comparing the proposed and reviewed boxes. Pending charts and verified
-   charts containing `partial` or `ambiguous` instances stay ineligible.
+```bash
+python -m pip install --group notebook
+```
+
+Open [review_charts.ipynb](../notebooks/review_charts.ipynb) with that environment
+as the kernel. Run setup and go to **Review saved charts**, where
+`%matplotlib widget` enables the interactive chart.
+
+1. Set `draft_path` and `chart_root`, and assign each `split_group_id` to a
+   split. The draft cell finds chart exports under `chart_root` by their
+   `rendering.json` sidecars. Reopening an existing draft uses its saved chart
+   list. Choose a new draft directory for a different set of charts. Keep
+   the source variants accessible so the notebook can replay the saved views.
+2. Run the editor cell to open the next pending chart or set `sample_id` to
+   reopen a specific chart. Choose each numbered box to see its outline and
+   proposal flags. Check **Class** and choose **Visibility**. A visible
+   proposal without coordinates needs a box before it can be saved.
+3. Use the toolbar's square **Zoom to rectangle** icon and drag over the
+   region you want to inspect. Click the icon again to edit and use **Home**
+   to return to the full chart. Keep the whole box in view when editing.
+   Draw a box, drag inside it to move it, or drag an edge or corner handle
+   to resize it. For a missed pattern, choose
+   **Add visible pattern**, select a class, and draw its box.
+4. Inspect the whole chart, check **Whole chart reviewed**, and click
+   **Save review**. Use an empty review for a confirmed negative. The notebook
+   updates `dataset.json` beside the draft and reports validation errors or
+   eligibility. Reopening a reviewed chart loads its saved class, visibility,
+   and box. Saved reviews can include unresolved instances.
 
 DINOv3 and Qwen read the reviewed `instances` in `dataset.json`. The example
-below shows a saved positive. Each visible instance has a positive-area
-`bbox_xyxy` in original PNG pixels and evidence written by the reviewer.
+has a confirmed gap and an uncertain batch. DINOv3 trains on the gap and
+masks batch negatives in the marked region. QLoRA and evaluation require the
+batch to be resolved. Reuse existing schema v2 reviews directly. The loader
+accepts legacy `evidence` fields and reads each visible instance's positive-area
+`bbox_xyxy` in original PNG pixels.
 
 ```json
 {
@@ -152,8 +185,13 @@ below shows a saved positive. Each visible instance has a positive-area
           "instance_id": "gap_01",
           "label": "temporal_gap",
           "visibility": "visible",
-          "bbox_xyxy": [720, 120, 840, 1080],
-          "evidence": "Events appear to the left and right of the empty vertical band."
+          "bbox_xyxy": [720, 120, 840, 1080]
+        },
+        {
+          "instance_id": "batch_01",
+          "label": "batching",
+          "visibility": "ambiguous",
+          "bbox_xyxy": [1410, 340, 1440, 900]
         }
       ]
     }
@@ -168,9 +206,13 @@ decoded RGB images, including differently encoded copies. A schema v1
 manifest needs a new draft and review against the bound PNGs. Generate fresh
 predictions for the new manifest.
 
-`ChartDataset.select()` returns eligible samples in manifest order or the
-exact order of the supplied `sample_ids`. A `Sample` provides `load_image()` for
-RGB pixels and `targets` for the verified visible labels. The boxes follow
+`ChartDataset.select()` returns verified, fully resolved samples in manifest
+order or the exact order of the supplied `sample_ids`. A `Sample` provides
+`load_image()` for RGB pixels and `targets` for confirmed labels and boxes.
+Use `partial` with a box when the class is certain and the box covers the
+visible part. A `partial` without a box or any `ambiguous` instance is
+unresolved. A `not_visible` entry rejects that proposal. A fully resolved
+review with no targets is a confirmed negative. The boxes follow
 `[xmin, ymin, xmax, ymax]` with a top-left origin. Each rendered view has its
 own geometry. [Dataset code](../src/training/dataset.py) ·
 [Pixel mapping](dotted_chart_rendering.md#phase-4-geometry-and-event-inclusion) ·
@@ -220,11 +262,12 @@ the saved `predictions.json`.
 For a smoke run, start with 12–20 verified training charts covering both
 classes, negatives, and multiple instances. Use identical ordered
 `sample_ids` for the inference and evaluation configs of both models.
-`validate` prints the number of charts and eligible records in the manifest.
+`validate` prints the manifest totals and each chart's saved review status
+and eligibility for its split.
 
 ### Train and score DINOv3
 
-Save as `dino-train.json`. Omit `sample_ids` to use every eligible training chart,
+Save as `dino-train.json`. Omit `sample_ids` to select every verified training chart,
 or add your reviewed smoke subset.
 
 ```json
@@ -355,7 +398,7 @@ single-node `torchrun` command for a local Gloo check.
 
 The effective batch size is `microbatch_size × gradient_accumulation_steps ×
 world_size`. Each seeded shuffle drops an incomplete global microbatch.
-Select at least `microbatch_size × world_size` eligible charts. Rank zero runs
+Select at least `microbatch_size × world_size` verified training charts. Rank zero runs
 final validation, writes `head.pt` and `run.json`, and logs to MLflow. Use
 `outputs/dino-ddp/head.pt` with the regular single-device `predict` command.
 
@@ -432,8 +475,11 @@ python scripts/chart_experiment.py evaluate --config qwen-adapter.json \
   --output outputs/qwen-adapter-scores
 ```
 
-QLoRA derives assistant targets directly from the reviewed manifest. For Hub
-checkpoints, `load_qwen_assets()` resolves one commit for the model and
+QLoRA selects fully resolved charts and derives assistant targets with
+`label` and `bbox_2d` from `Sample.targets`. This includes confirmed
+`partial` boxes and empty pattern lists for confirmed negatives. Use
+`model_options.explanations: true` only for prediction.
+For Hub checkpoints, `load_qwen_assets()` resolves one commit for the model and
 processor and records it in the adapter configuration. For repeat runs,
 set `model_options.revision` to the intended SHA. During adapter loading,
 omitting the revision uses the stored base commit. An explicit branch or tag
@@ -444,8 +490,9 @@ must resolve to the stored SHA. A local checkpoint uses its directory as
 
 ### Shared runner and coordinates
 
-`train()` selects the eligible training samples and optional validation
-samples, loads the chosen model, and sends a microbatch loss function to
+`train()` selects verified training charts for DINOv3 and fully resolved
+training charts for QLoRA. Optional validation uses fully resolved charts.
+The runner loads the chosen model and sends a microbatch loss function to
 the AdamW loop. The loop shuffles with the run seed, accumulates gradients
 over microbatches, checks finite losses and first-step gradients,
 and saves the head or adapter. `steps` counts optimizer updates. A nonfinite
@@ -466,8 +513,13 @@ evaluation mode and removes the CLS and register tokens. At the default
 resolution, the ViT-B/16 spatial grid is `32 × 64`. `encode_image()` returns
 that grid and its image transform. `loss_from_features()` trains the head
 using a class score, center offsets, and log box dimensions per patch slot.
-It assigns nearby free slots for same-class centers, uses focal loss for
-scores, and applies smooth L1 to positive box regressions.
+It assigns nearby free slots for confirmed same-class boxes. For an ambiguous
+box, it omits negative focal-loss targets of that class on patches that
+overlap the transformed box. Without a box, an unresolved instance omits
+all unmatched negatives for its class on that chart. Confirmed assignments
+still contribute to focal loss and smooth L1 box regression. Focal loss is
+normalized by the number of confirmed assignments, with a minimum divisor
+of one.
 
 For one-chart CPU microbatches, `train()` caches frozen feature tensors when
 the training budget can revisit a PNG hash. It stores the tensors and their
@@ -504,13 +556,16 @@ through EOS. The training artifact is a PEFT `adapter/` directory.
 
 | Action | Artifacts |
 | --- | --- |
-| `validate` | Manifest version, chart count, and eligible count on stdout. |
+| `validate` | Manifest totals and each chart's review and eligibility on stdout. |
 | `train` | `run.json`, plus `head.pt` for DINOv3 or `adapter/` for Qwen. The run records losses, validation loss if requested, and image transforms. |
 | `predict` | `run.json` and `predictions.json` with the ordered sample IDs, transforms, elapsed times, and detections. Qwen rows retain the generated reply for inspection. |
 | `evaluate` | `metrics.json`, `run.json`, and up to `overlay_limit` original-size error overlays in `errors/`. Ground truth is green and predictions are red. |
 
-`evaluate_run()` requires the same dataset version, policy version, manifest
-checksum, split, and ordered sample IDs as the prediction run. It takes model
+`evaluate_run()` requires the same dataset version, annotation policy, manifest
+checksum, split, ordered sample IDs, and target policy as the prediction run.
+The run identity records `target_policy_version: "confirmed-boxes-v1"` for
+confirmed visible and localized partial targets. Regenerate predictions that
+predate this field. Evaluation takes model
 settings, device, checkpoint, and seed from the saved predictions. Overlays
 for invalid replies show the ground truth. `metrics.evaluate()` reports
 per-class precision, recall and F1 for chart presence and instance
@@ -519,7 +574,8 @@ IoU ≥ 0.5. The same saved predictions also produce `instance_level_iou_75`
 at IoU ≥ 0.75. Both use one-to-one matches within each chart and class,
 maximizing valid matches before total IoU. Overlays use the primary threshold.
 The report also records invalid replies and false positives on confirmed
-negatives.
+negatives. The run's `verified_negatives` count includes only fully resolved
+charts with an empty target list.
 
 Set `tracking_uri` and optionally `experiment_name` to record runs in MLflow.
 For example, `"tracking_uri": "sqlite:///outputs/experiments.db"` uses a local
@@ -532,15 +588,17 @@ The `hardware.per_rank` entries identify each worker's device and its peak
 PyTorch CUDA allocation in bytes. A tracking failure leaves local results
 and adds `tracking_error` to the run record.
 
-Use `validation` to tune the experiment settings, compare the models on the
-same `selection` charts, and open `test` after choosing the model and locking
-its settings. The initial comparison budget is an exploratory planning target
+Use `validation` to tune the experiment settings. Compare DINOv3 and zero-shot
+Qwen on identical ordered lists of fully resolved `selection` IDs, including
+hard negatives and confirmed partial boxes. Lock the chosen settings before
+using identical fully resolved `test` IDs for a final comparison.
+The initial comparison budget is an exploratory planning target
 of 200–400 training, 50–100 validation, and 100–200 common selection charts.
 Aim for enough visible instances of both classes and confirmed negatives, with
-roughly 50 of each as a starting point for selection. Compare DINOv3 with a
-trained head against zero-shot Qwen as a baseline. To compare both systems after
-training, add a Qwen QLoRA run with the same training, validation, and selection
-lists. Report counts for charts, instances, negatives, and source groups
+roughly 50 of each as a starting point for selection. For a later QLoRA
+comparison, report each model's selected training IDs from `run.json`. The
+training cohorts can differ. Keep the validation and comparison IDs fixed.
+Report counts for charts, instances, negatives, and source groups
 alongside metrics. Review explanations for consistency with visible evidence.
 [Evaluation code](../src/evaluation/metrics.py) · [Tracking code](../src/training/tracking.py)
 

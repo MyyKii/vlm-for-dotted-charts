@@ -73,14 +73,12 @@ def visible_instances():
             "label": "temporal_gap",
             "visibility": "visible",
             "bbox_xyxy": [22, 8, 32, 54],
-            "evidence": "Events bracket an empty interval.",
         },
         {
             "instance_id": "batch",
             "label": "batching",
             "visibility": "visible",
             "bbox_xyxy": [72, 12, 80, 48],
-            "evidence": "Dots align across several cases.",
         },
     ]
 

@@ -9,7 +9,13 @@ from rendering.geometry import PixelGeometry, data_to_pixel
 from rendering.overlays import draw_boxes
 from rendering.renderer import RenderStyle
 from rendering.views import ViewSpec, load_chart_inputs
-from training.dataset import draft_dataset, load_dataset, prepare_review, save_review
+from training.dataset import (
+    draft_dataset,
+    load_dataset,
+    open_or_create_draft,
+    prepare_review,
+    save_review,
+)
 
 STYLE = RenderStyle(700, 420, 144, marker_size=36, alpha=1, palette="tab10")
 
@@ -29,6 +35,24 @@ def _export(root, variant, *, view=ViewSpec(), role="modified"):
     return export_charts(
         load_chart_inputs(variant), view=view, role=role, style=STYLE, output_root=root / "charts"
     )
+
+
+def test_reopening_draft_reuses_proposals_and_keeps_saved_review(gap_path, tmp_path):
+    chart = _export(tmp_path, gap_path)["modified"]
+    path = tmp_path / "pilot" / "draft.json"
+    options = {"root": tmp_path, "annotation_policy_version": "v1"}
+    draft = open_or_create_draft(path, [chart], {"fixture-family": "train"}, **options)
+    sample_id = draft["samples"][0]["sample_id"]
+    _, review = prepare_review(draft, sample_id, root=tmp_path)
+    review[0]["visibility"] = "visible"
+    dataset_path = path.with_name("dataset.json")
+    save_review(dataset_path, draft, sample_id, review, root=tmp_path, whole_chart_reviewed=True)
+    saved_artifacts = (path.read_bytes(), dataset_path.read_bytes())
+
+    reopened = open_or_create_draft(path, [tmp_path / "unavailable-chart"], {}, **options)
+
+    assert reopened == draft
+    assert (path.read_bytes(), dataset_path.read_bytes()) == saved_artifacts
 
 
 @pytest.mark.parametrize(
@@ -140,7 +164,7 @@ def test_review_publishes_instances_and_preserves_original_proposals(
     gap_path, batch_path, tmp_path
 ):
     pair = _export(tmp_path, gap_path, role="both")
-    batch = _export(tmp_path, batch_path)["modified"]
+    batch = _export(tmp_path, batch_path, view=ViewSpec(activities=["Work"]))["modified"]
     draft = _draft(tmp_path, pair["modified"], pair["baseline"], batch)
     draft_path = tmp_path / "draft.json"
     draft_path.write_text(json.dumps(draft))
@@ -150,7 +174,7 @@ def test_review_publishes_instances_and_preserves_original_proposals(
     proposed = draft["samples"][0]["proposals"][0]
     assert review[0]["label"] == proposed["label"]
     assert review[0]["bbox_xyxy"] == proposed["bbox_xyxy"]
-    assert review[0]["visibility"] is None and review[0]["evidence"] == ""
+    assert review[0]["visibility"] is None and "evidence" not in review[0]
 
     chart_hash = hashlib.sha256(sample.image_path.read_bytes()).hexdigest()
     with sample.load_image() as chart:
@@ -161,20 +185,21 @@ def test_review_publishes_instances_and_preserves_original_proposals(
     path = tmp_path / "dataset.json"
     with pytest.raises(ValueError, match="reviewed the whole chart"):
         save_review(path, draft, negative_id, [], whole_chart_reviewed=False, root=tmp_path)
-    review[0].update(visibility="visible", evidence="  ")
-    with pytest.raises(ValueError, match="requires a box and evidence"):
-        save_review(path, draft, positive_id, review, whole_chart_reviewed=True, root=tmp_path)
+    _, unboxed = prepare_review(draft, ambiguous_id, root=tmp_path)
+    assert unboxed[0]["bbox_xyxy"] is None
+    unboxed[0]["visibility"] = "visible"
+    with pytest.raises(ValueError, match="requires a box"):
+        save_review(path, draft, ambiguous_id, unboxed, whole_chart_reviewed=True, root=tmp_path)
     assert not path.exists()
 
+    review[0]["visibility"] = "visible"
     review[0]["bbox_xyxy"][0] += 1
-    review[0]["evidence"] = "The event dots leave a blank band in the middle."
     review.append(
         {
             "instance_id": "additional-batch",
             "label": "batching",
             "visibility": "visible",
             "bbox_xyxy": [100, 100, 120, 140],
-            "evidence": "Two rows have dots in a narrow vertical band.",
         }
     )
     assert save_review(
@@ -185,10 +210,16 @@ def test_review_publishes_instances_and_preserves_original_proposals(
     assert save_review(
         path, draft, negative_id, negative, whole_chart_reviewed=True, root=tmp_path
     ).eligible
-    _, ambiguous = prepare_review(draft, ambiguous_id, root=tmp_path)
-    ambiguous[0]["visibility"] = "ambiguous"
+    box = (100.0, 110.0, 130.0, 170.0)
+    unboxed[0]["bbox_xyxy"] = box
+    assert save_review(
+        path, draft, ambiguous_id, unboxed, whole_chart_reviewed=True, root=tmp_path
+    ).eligible
+    (reopened,) = load_dataset(path, root=tmp_path).select("train", [ambiguous_id])
+    assert reopened.targets[0].bbox_xyxy == box
+    unboxed[0]["visibility"] = "ambiguous"
     assert not save_review(
-        path, draft, ambiguous_id, ambiguous, whole_chart_reviewed=True, root=tmp_path
+        path, draft, ambiguous_id, unboxed, whole_chart_reviewed=True, root=tmp_path
     ).eligible
 
     published = load_dataset(path, root=tmp_path)
@@ -197,9 +228,10 @@ def test_review_publishes_instances_and_preserves_original_proposals(
     assert [target.label for target in positive.targets] == ["temporal_gap", "batching"]
     assert positive.targets[0].bbox_xyxy == tuple(review[0]["bbox_xyxy"])
     assert positive.targets[0].bbox_xyxy != tuple(proposed["bbox_xyxy"])
-    assert positive.targets[0].evidence == review[0]["evidence"]
     assert negative.targets == () and published.samples[2].instances[0].visibility == "ambiguous"
-    assert all("proposals" not in row for row in json.loads(path.read_bytes())["samples"])
+    rows = json.loads(path.read_bytes())["samples"]
+    assert all("proposals" not in row for row in rows)
+    assert set(rows[0]["instances"][0]) == {"instance_id", "label", "visibility", "bbox_xyxy"}
     assert draft_path.read_bytes() == original_draft
     assert json.dumps(draft).encode() == original_draft
 

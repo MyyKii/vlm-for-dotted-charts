@@ -42,6 +42,9 @@ python -m pip install --group notebook
 jupyter lab notebooks/review_charts.ipynb
 ```
 
+In VS Code, select the same project environment as the notebook kernel. The
+`%matplotlib widget` cell in **Review saved charts** uses the widget backend.
+
 In the notebook, choose a discovered variant or set `variant_path`. Run the
 load cell only when switching variants. Edit the `ViewSpec` and `RenderStyle`
 settings, then run the view and display cells. The notebook displays the same
@@ -214,12 +217,16 @@ the same case and time can differ in inclusion when activities are filtered.
 Phase 4 assesses perceptual visibility and determines final bounding boxes.
 
 Open **Review saved charts** in [the review notebook](../notebooks/review_charts.ipynb).
-Create or open a draft and select a chart. The notebook shows its original PNG
-beside a copy with proposal boxes. Check the populated labels and coordinates,
-choose visibility, and enter your own evidence for every visible instance.
-Inspect the full chart for missed patterns before confirming the review.
+Run the draft cell to create or reopen the draft, then open a chart. Select a
+numbered box to see its outline and proposal flags on the original PNG. Check
+its class and visibility, then draw, move, or resize the box as needed.
+Click the square toolbar icon and drag to zoom. Click it again to edit with the
+whole box in view. **Home** restores the full chart. For a missed pattern,
+choose **Add visible pattern**, select a class, and draw its box.
 
-Saving writes the reviewed instances to `dataset.json` beside `draft.json` and
-displays eligibility. Keep the draft for comparison with the original proposals.
+Inspect the full chart, check **Whole chart reviewed**, and click **Save review**.
+Saving writes the reviewed instances in original pixel coordinates to
+`dataset.json` beside `draft.json` and displays eligibility. Keep the draft
+for comparison with the original proposals.
 See the [experiment guide](dotted_chart_experiments.md#draft-and-review-a-manifest)
 for split assignments and the training manifest contract.

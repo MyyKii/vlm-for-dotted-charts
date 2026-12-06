@@ -45,7 +45,7 @@ dev = [
     "pytest-cov",
     "ruff",
 ]
-notebook = ["jupyterlab"]
+notebook = ["jupyterlab", "ipympl", "ipywidgets"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

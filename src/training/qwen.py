@@ -76,17 +76,15 @@ def normalized_box(box: Box, transform: ImageTransform) -> list[int]:
     return [min(x1, 999), min(y1, 999), max(min(x1, 999) + 1, x2), max(min(y1, 999) + 1, y2)]
 
 
-def answer_json(sample: Sample, explanations: bool = False) -> str:
-    """Serialize the verified visible targets for the original full framing."""
+def answer_json(sample: Sample) -> str:
+    """Serialize confirmed targets from a fully resolved review in the original framing."""
     if not sample.eligible:
         raise ValueError(f"Sample {sample.sample_id} is ineligible for training targets")
     transform = ImageTransform.resize(sample.size, sample.size)
-    patterns = []
-    for item in sample.targets:
-        row = {"label": item.label, "bbox_2d": normalized_box(item.bbox_xyxy, transform)}
-        if explanations:
-            row["explanation"] = item.evidence
-        patterns.append(row)
+    patterns = [
+        {"label": item.label, "bbox_2d": normalized_box(item.bbox_xyxy, transform)}
+        for item in sample.targets
+    ]
     return json.dumps({"patterns": patterns}, ensure_ascii=False, separators=(",", ":"))
 
 

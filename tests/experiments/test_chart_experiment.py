@@ -8,7 +8,7 @@ import torch
 from PIL import Image
 
 from scripts.chart_experiment import main
-from training.dataset import load_dataset, prepare_review, save_review
+from training.dataset import TARGET_POLICY_VERSION, load_dataset, prepare_review, save_review
 from training.qwen import QwenConfig, answer_json
 from training.qwen_lora import supervised_inputs
 from training.runs import RunConfig, evaluate_run, predict, train
@@ -16,47 +16,72 @@ from training.tracking import log_run
 
 
 def test_offline_smoke_through_regular_commands(
-    chart, dataset_file, visible_instances, tiny_dino, tiny_qwen_processor, tmp_path, monkeypatch
+    chart,
+    dataset_file,
+    visible_instances,
+    tiny_dino,
+    tiny_qwen_processor,
+    tmp_path,
+    monkeypatch,
+    capsys,
 ):
     from training.dinov3 import DinoDetector
 
     choices = (visible_instances, visible_instances[:1], visible_instances[1:], [])
     draft_rows = [chart(i, status="pending") | {"proposals": []} for i in range(1, 17)]
+    draft_rows.extend(
+        chart(i, group="compare", status="pending") | {"proposals": []} for i in range(17, 22)
+    )
     draft_rows[0]["proposals"] = [
         {"proposal_id": "gap-proposal", "label": "temporal_gap", "bbox_xyxy": [1, 1, 2, 2]}
     ]
-    draft = json.loads(dataset_file(draft_rows).read_bytes())
+    draft = json.loads(
+        dataset_file(draft_rows, {"demo": "train", "compare": "selection"}).read_bytes()
+    )
     manifest = tmp_path / "reviewed" / "dataset.json"
     _, first_review = prepare_review(draft, "chart_1", root=tmp_path)
     first_review[0].update(choices[1][0])
+    gap, batch = visible_instances
+    ambiguous = batch | {"visibility": "ambiguous"}
+    reviews = {
+        1: [*first_review, ambiguous],
+        2: [gap | {"visibility": "partial", "bbox_xyxy": None}, ambiguous | {"bbox_xyxy": None}],
+        17: [
+            gap | {"visibility": "partial"},
+            batch | {"visibility": "not_visible", "bbox_xyxy": None},
+        ],
+        18: [],
+        19: [ambiguous],
+        20: visible_instances,
+        21: [gap],
+    }
     for i, row in enumerate(draft_rows, 1):
         save_review(
             manifest,
             draft,
             row["sample_id"],
-            first_review if i == 1 else choices[i % 4],
+            reviews.get(i, choices[i % 4]),
             root=tmp_path,
             whole_chart_reviewed=True,
         )
-    samples = load_dataset(manifest, root=tmp_path).select("train")
-    answer = answer_json(samples[0], explanations=True)
+    dataset = load_dataset(manifest, root=tmp_path)
+    samples = dataset.select("train", allow_unresolved=True)
+    partial, negative, positive, _ = dataset.select("selection")
+    answer = answer_json(partial)
     assert json.loads(answer) == {
-        "patterns": [
-            {
-                "label": "temporal_gap",
-                "bbox_2d": [172, 125, 250, 844],
-                "explanation": choices[1][0]["evidence"],
-            }
-        ]
+        "patterns": [{"label": "temporal_gap", "bbox_2d": [172, 125, 250, 844]}]
     }
-    with samples[0].load_image() as image:
+    assert answer_json(negative) == '{"patterns":[]}'
+    with pytest.raises(ValueError, match="ineligible"):
+        answer_json(samples[0])
+    with partial.load_image() as image:
         inputs, _ = supervised_inputs(
-            tiny_qwen_processor, image, samples[0], QwenConfig(max_pixels=2048, explanations=True)
+            tiny_qwen_processor, image, partial, QwenConfig(max_pixels=2048)
         )
     tokenizer = tiny_qwen_processor.tokenizer
     expected_ids = tokenizer(answer, add_special_tokens=False).input_ids
     assert inputs["labels"][0, 1:].tolist() == [*expected_ids, tokenizer.eos_token_id]
-    fixture_answers = iter(["invalid reply", *[answer_json(sample) for sample in samples[1:]]])
+    fixture_answers = iter([answer, answer, answer_json(positive), "invalid reply"])
 
     class FixtureGenerator:
         def to(self, device):
@@ -84,8 +109,6 @@ def test_offline_smoke_through_regular_commands(
     shared = {
         "dataset": str(manifest),
         "root": str(tmp_path),
-        "split": "train",
-        "sample_ids": [sample.sample_id for sample in samples],
     }
 
     def run(action, output, options, *extra):
@@ -104,18 +127,26 @@ def test_offline_smoke_through_regular_commands(
     }
     config.write_text(json.dumps(shared | dino_options))
     assert main(["validate", "--config", str(config)]) == 0
+    validation = capsys.readouterr().out
+    assert (
+        "chart_1 (train) · Review saved · eligible for DINOv3 training · unresolved" in validation
+    )
+    assert "chart_17 (selection) · Review saved · eligible for evaluation" in validation
+    assert "chart_19 (selection) · Review saved · unresolved for evaluation" in validation
     patch_features = DinoDetector.patch_features
     loss_from_features = DinoDetector.loss_from_features
     encoder_batches = []
     train_targets = []
+    train_unresolved = []
 
     def observe_encoder(model, pixels):
         encoder_batches.append(len(pixels))
         return patch_features(model, pixels)
 
-    def observe_targets(model, features, transforms, targets):
+    def observe_targets(model, features, transforms, targets, unresolved):
         train_targets.extend(targets)
-        return loss_from_features(model, features, transforms, targets)
+        train_unresolved.extend(unresolved)
+        return loss_from_features(model, features, transforms, targets, unresolved)
 
     with monkeypatch.context() as observe:
         observe.setattr(DinoDetector, "patch_features", observe_encoder)
@@ -127,8 +158,12 @@ def test_offline_smoke_through_regular_commands(
         )
     assert encoder_batches == [2] * 8
     assert Counter(train_targets) == Counter(sample.targets for sample in samples)
+    assert Counter(train_unresolved) == Counter(sample.unresolved_instances for sample in samples)
     assert samples[0].targets[0].bbox_xyxy == (22, 8, 32, 54)
     trained_record = json.loads((trained / "run.json").read_text())
+    assert trained_record["sample_ids"] == [sample.sample_id for sample in samples]
+    assert trained_record["target_policy_version"] == TARGET_POLICY_VERSION
+    assert trained_record["cohort"]["verified_negatives"] == 4
     assert len(trained_record["losses"]) == 4 and len(trained_record["transforms"]) == 16
     assert trained_record["microbatch_size"] == 2
     assert trained_record["effective_batch_size"] == 4
@@ -137,29 +172,40 @@ def test_offline_smoke_through_regular_commands(
     ] == pytest.approx(16)
     assert trained_record["effective_model"]["backbone_dtype"] == "bfloat16"
     assert trained_record["hardware"]["device"] == "cpu"
+    masked_only = tmp_path / "masked"
+    run("train", masked_only, dino_options | {"steps": 1, "sample_ids": ["chart_2"]})
+    masked_record = json.loads((masked_only / "run.json").read_text())
+    assert masked_record["losses"] == [0]
+    assert masked_record["cohort"]["verified_negatives"] == 0
     dino_options["model_options"] = dino_options["model_options"] | {"backbone_dtype": "float32"}
     checkpoint = {"checkpoint": str(trained / "head.pt")}
     qwen_options = {"model": "qwen", "model_options": {"max_pixels": 2048}}
     for kind, options in (("dinov3", dino_options | checkpoint), ("qwen", qwen_options)):
+        options = options | {"split": "selection"}
         predicted = tmp_path / kind
         run("predict", predicted, options)
         artifact = predicted / "predictions.json"
         result = json.loads(artifact.read_text())
-        assert result["sample_ids"] == shared["sample_ids"]
-        assert len(result["samples"]) == 16
+        assert result["sample_ids"] == ["chart_17", "chart_18", "chart_20", "chart_21"]
+        assert len(result["samples"]) == 4
+        assert result["target_policy_version"] == TARGET_POLICY_VERSION
         if kind == "qwen":
             assert result["effective_model"]["revision"] == "a" * 40
         else:
             assert result["effective_model"]["backbone_dtype"] == "float32"
             assert result["hardware"]["device"] == "cpu"
         run("evaluate", tmp_path / f"{kind}-metrics", options, "--predictions", str(artifact))
+        scored = json.loads((tmp_path / f"{kind}-metrics" / "run.json").read_text())
+        assert scored["cohort"]["verified_negatives"] == 1
 
     metrics = json.loads((tmp_path / "qwen-metrics" / "metrics.json").read_text())
-    assert metrics["confirmed_negative_charts"] == 4
-    assert metrics["invalid_outputs"][0]["sample_id"] == "chart_1"
+    assert metrics["confirmed_negative_charts"] == metrics["negative_charts_with_fp"] == 1
+    assert metrics["invalid_outputs"][0]["sample_id"] == "chart_21"
+    assert metrics["samples"][0]["matches"][0]["instance_id"] == "gap"
     assert metrics["instance_level"]["batching"]["f1"] == 1
-    with Image.open(tmp_path / "qwen-metrics" / "errors" / "chart_1.png") as overlay:
-        assert overlay.size == samples[0].size
+    assert metrics["instance_level_iou_75"]["batching"]["f1"] == 1
+    with Image.open(tmp_path / "qwen-metrics" / "errors" / "chart_21.png") as overlay:
+        assert overlay.size == partial.size
 
 
 def test_experiment_cli_actions(capsys):
@@ -191,6 +237,7 @@ def test_error_overlays_use_validated_predictions_and_stop_at_limit(
                 "schema_version": 1,
                 "dataset_version": dataset.dataset_version,
                 "annotation_policy_version": dataset.annotation_policy_version,
+                "target_policy_version": TARGET_POLICY_VERSION,
                 "dataset_sha256": dataset.manifest_sha256,
                 "split": "train",
                 "sample_ids": [sample["sample_id"] for sample in samples],
@@ -285,6 +332,7 @@ def test_selection_comparison_records_each_run_in_local_mlflow(
                     "schema_version": 1,
                     "dataset_version": dataset.dataset_version,
                     "annotation_policy_version": dataset.annotation_policy_version,
+                    "target_policy_version": TARGET_POLICY_VERSION,
                     "dataset_sha256": dataset.manifest_sha256,
                     "split": "selection",
                     "sample_ids": ["chart_1"],
@@ -322,6 +370,7 @@ def test_selection_comparison_records_each_run_in_local_mlflow(
         assert saved.info.status == "FINISHED"
         assert saved.data.tags["action"] == "evaluate" and saved.data.tags["model_family"] == model
         assert saved.data.params["seed"] == str(provenance["seed"])
+        assert saved.data.params["target_policy_version"] == TARGET_POLICY_VERSION
         assert saved.data.params["device"] == provenance["device"]
         assert saved.data.params["checkpoint"] == provenance["checkpoint"]
         assert saved.data.params["model_id"] == provenance["model_options"]["model_id"]

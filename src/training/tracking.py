@@ -36,7 +36,13 @@ def log_run(uri: str | None, experiment: str, record: dict, metrics: dict[str, f
         ).info.run_id
         params = {
             name: record[name]
-            for name in ("dataset_version", "dataset_sha256", "split", "annotation_policy_version")
+            for name in (
+                "dataset_version",
+                "dataset_sha256",
+                "split",
+                "annotation_policy_version",
+                "target_policy_version",
+            )
         }
         config = record["config"]
         params.update({name: config[name] for name in ("seed", "device", "checkpoint")})

@@ -22,8 +22,13 @@ def main(argv: list[str] | None = None) -> int:
         config = RunConfig.read(args.config)
         if args.action == "validate":
             dataset = config.load()
-            eligible = sum(sample.eligible for sample in dataset.samples)
-            print(f"{dataset.dataset_version} — {len(dataset.samples)} charts, {eligible} eligible")
+            resolved = sum(sample.eligible for sample in dataset.samples)
+            print(
+                f"{dataset.dataset_version} — {len(dataset.samples)} charts, "
+                f"{resolved} fully resolved"
+            )
+            for sample in dataset.samples:
+                print(f"{sample.sample_id} ({sample.split}) · {sample.review_summary}")
             return 0
         if args.action == "train":
             if train(config, args.output) is None:

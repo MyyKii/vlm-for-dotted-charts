@@ -17,6 +17,7 @@ Box = tuple[float, float, float, float]
 Size = tuple[int, int]
 Split = Literal["train", "validation", "selection", "test"]
 DATASET_SCHEMA_VERSION = 2
+TARGET_POLICY_VERSION = "confirmed-boxes-v1"
 SPLITS = ("train", "validation", "selection", "test")
 LABELS = ("temporal_gap", "batching")
 VISIBILITIES = ("visible", "partial", "ambiguous", "not_visible")
@@ -42,7 +43,6 @@ class Instance:
     label: str
     visibility: str
     bbox_xyxy: Box | None
-    evidence: str | None
 
 
 @dataclass(frozen=True)
@@ -60,13 +60,40 @@ class Sample:
 
     @property
     def eligible(self) -> bool:
-        return self.review_status == "verified" and all(
-            item.visibility in ("visible", "not_visible") for item in self.instances
-        )
+        return self.review_status == "verified" and not self.unresolved_instances
 
     @property
     def targets(self) -> tuple[Instance, ...]:
-        return tuple(item for item in self.instances if item.visibility == "visible")
+        return tuple(
+            item
+            for item in self.instances
+            if item.visibility in ("visible", "partial") and item.bbox_xyxy is not None
+        )
+
+    @property
+    def unresolved_instances(self) -> tuple[Instance, ...]:
+        return tuple(
+            item
+            for item in self.instances
+            if item.visibility == "ambiguous"
+            or (item.visibility == "partial" and item.bbox_xyxy is None)
+        )
+
+    @property
+    def review_summary(self) -> str:
+        """Describe the saved review and its use in this split."""
+        if self.review_status != "verified":
+            return "Review pending"
+        resolved = self.eligible
+        if self.split == "train":
+            if resolved:
+                return "Review saved · eligible for DINOv3 and QLoRA training"
+            return (
+                "Review saved · eligible for DINOv3 training · unresolved for QLoRA and evaluation"
+            )
+        return "Review saved · " + (
+            "eligible for evaluation" if resolved else "unresolved for evaluation"
+        )
 
     def load_image(self) -> Image.Image:
         """Read an independent RGB image. Labels and rendering provenance stay separate."""
@@ -82,11 +109,23 @@ class ChartDataset:
     manifest_sha256: str
     samples: tuple[Sample, ...]
 
-    def select(self, split: Split, sample_ids: Sequence[str] | None = None) -> tuple[Sample, ...]:
-        """Select eligible records in manifest order or the supplied subset order."""
+    def select(
+        self,
+        split: Split,
+        sample_ids: Sequence[str] | None = None,
+        *,
+        allow_unresolved: bool = False,
+    ) -> tuple[Sample, ...]:
+        """Select verified records in manifest or subset order, with resolved targets by default."""
         if split not in SPLITS:
             raise ValueError(f"Unknown split {split!r}")
-        eligible = {s.sample_id: s for s in self.samples if s.split == split and s.eligible}
+        eligible = {
+            s.sample_id: s
+            for s in self.samples
+            if s.split == split
+            and s.review_status == "verified"
+            and (allow_unresolved or s.eligible)
+        }
         if sample_ids is None:
             selected = tuple(eligible.values())
         else:
@@ -135,20 +174,10 @@ def _instances(value: object, size: Size) -> tuple[Instance, ...]:
             raise ValueError(f"Duplicate ID or unsupported label or visibility for {instance_id}")
         ids.add(instance_id)
         box = row.get("bbox_xyxy")
-        evidence = row.get("evidence")
-        if evidence is not None and (not isinstance(evidence, str) or not evidence.strip()):
-            raise ValueError(f"Evidence for {instance_id} must be nonempty text")
-        if visibility == "visible" and (box is None or evidence is None):
-            raise ValueError(f"Visible instance {instance_id} requires a box and evidence")
-        instances.append(
-            Instance(
-                instance_id,
-                label,
-                visibility,
-                checked_box(box, size) if box is not None else None,
-                evidence,
-            )
-        )
+        if visibility == "visible" and box is None:
+            raise ValueError(f"Visible instance {instance_id} requires a box")
+        box = checked_box(box, size) if box is not None else None
+        instances.append(Instance(instance_id, label, visibility, box))
     return tuple(instances)
 
 
@@ -315,6 +344,38 @@ def draft_dataset(
     }
 
 
+def open_or_create_draft(
+    path: Path,
+    chart_dirs: Sequence[Path],
+    split_groups: dict[str, Split],
+    *,
+    root: Path | str = ".",
+    annotation_policy_version: str,
+) -> dict:
+    """Open the saved review draft, or publish a complete new draft exclusively."""
+    if not path.exists():
+        if not chart_dirs:
+            raise ValueError(f"No draft at {path}. Set chart_dirs to create one.")
+        draft = draft_dataset(
+            chart_dirs,
+            split_groups,
+            root=root,
+            dataset_version=path.parent.name,
+            annotation_policy_version=annotation_policy_version,
+            include_proposals=True,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".draft-", dir=path.parent) as directory:
+            staged = Path(directory) / path.name
+            staged.write_text(json.dumps(draft, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            try:
+                path.hardlink_to(staged)
+            except FileExistsError:
+                # Another reviewer created the draft while this one was being prepared.
+                pass
+    return json.loads(path.read_bytes())
+
+
 def _draft_index(draft: dict, sample_id: str) -> int:
     matches = [index for index, row in enumerate(draft["samples"]) if row["sample_id"] == sample_id]
     if len(matches) != 1:
@@ -342,7 +403,6 @@ def prepare_review(
                 "bbox_xyxy": list(checked_box(candidate, sample.size))
                 if candidate is not None
                 else None,
-                "evidence": "",
             }
         )
     return sample, review
@@ -373,14 +433,7 @@ def save_review(
     index = _draft_index(draft, sample_id)
     path, root = Path(path), Path(root).resolve()
     pending = _pending_manifest(draft)
-    rows = []
-    for item in instances:
-        row = _object(item, "instance")
-        evidence = row.get("evidence")
-        rows.append(
-            row | {"evidence": None} if isinstance(evidence, str) and not evidence.strip() else row
-        )
-    reviewed = pending["samples"][index] | {"review_status": "verified", "instances": rows}
+    reviewed = pending["samples"][index] | {"review_status": "verified", "instances": instances}
     sample, _, _ = _load_sample(reviewed, root, pending["split_groups"], hash_pixels=False)
     reviewed["instances"] = [asdict(item) for item in sample.instances]
 

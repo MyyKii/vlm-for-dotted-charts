@@ -1,0 +1,9 @@
+{
+  "dataset": "data/generated/annotations/bpic2012-pilot-20/dataset.json",
+  "split": "train",
+  "model": "dinov3",
+  "device": "cpu",
+  "steps": 20,
+  "microbatch_size": 1,
+  "model_options": {"width_px": 1024, "height_px": 512}
+}

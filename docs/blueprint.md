@@ -312,7 +312,6 @@ Each instance should contain:
 - Pattern class
 - Visibility status
 - Bounding box when spatially localizable
-- Short visual-evidence description
 - Reference to its source injection, when applicable
 
 **Visibility states:**
@@ -320,11 +319,13 @@ Each instance should contain:
 | Status | Meaning |
 | --- | --- |
 | `visible` | Pattern is sufficiently recognizable and localizable |
-| `partial` | Pattern is visible but clipped or incomplete |
-| `not_visible` | Injection does not produce an observable pattern in the current view |
+| `partial` | Pattern is clipped or incomplete. A box confirms its class and covers the visible part. |
+| `not_visible` | The reviewer rejects this proposal in the current view |
 | `ambiguous` | Pattern cannot be reliably distinguished or localized |
 
-Only examples satisfying the defined annotation policy should be used for standard supervised localization training.
+Confirmed boxes contribute to localization targets. Ambiguous instances and
+partial instances without boxes apply class-specific masks to DINOv3 training.
+QLoRA and evaluation select fully resolved reviews.
 
 #### Canonical Bounding-Box Format
 
@@ -352,9 +353,8 @@ Validate:
 6. Ambiguous cases and potentially mislabeled negative examples.
 
 Injection metadata supplies draft boxes for modified charts. A reviewer
-checks the entire chart, writes visual evidence for visible instances,
-and decides whether a chart is a confirmed negative. This includes baselines
-and controls, which can contain naturally occurring patterns.
+checks the entire chart and decides whether it is a confirmed negative.
+Baselines and controls can contain naturally occurring patterns.
 
 **Deliverable:** Versioned annotation manifests with validated pattern instances and quality-control results.
 
@@ -372,8 +372,6 @@ Instruction
 Pattern Labels
        \+
 Bounding Boxes
-       \+
-Visual Explanations
 ```
 
 #### Model-Specific Coordinate Conversion
@@ -414,13 +412,11 @@ Use concise structured JSON with zero or more detected patterns.
   "patterns": [
     {
       "label": "temporal_gap",
-      "bbox_2d": [310, 120, 410, 870],
-      "explanation": "An interval without visible events across the displayed cases."
+      "bbox_2d": [310, 120, 410, 870]
     },
     {
       "label": "batching",
-      "bbox_2d": [620, 250, 660, 740],
-      "explanation": "Multiple events are aligned within a narrow time window."
+      "bbox_2d": [620, 250, 660, 740]
     }
   ]
 }

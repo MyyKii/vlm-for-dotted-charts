@@ -6,7 +6,7 @@ import pytest
 import torch
 from PIL import Image
 
-from training.dataset import load_dataset
+from training.dataset import LABELS, Instance, load_dataset
 from training.dinov3 import DinoConfig, load_dino
 from training.image_space import ImageTransform
 from training.qwen import (
@@ -42,33 +42,28 @@ def test_original_pixel_round_trip_with_resize_crop_and_padding():
 def test_qwen_targets_and_round_trip(
     chart, dataset_file, visible_instances, tiny_qwen_processor, tmp_path
 ):
-    source = dataset_file([chart(1, instances=visible_instances), chart(2)])
+    legacy = visible_instances[0] | {"evidence": "Events bracket an empty interval."}
+    source = dataset_file([chart(1, instances=[legacy, visible_instances[1]]), chart(2)])
     dataset = load_dataset(source, root=tmp_path)
     positive, negative = dataset.select("train")
-    answer = answer_json(positive, explanations=True)
+    answer = answer_json(positive)
     returned = parse_qwen(answer, ImageTransform.resize(positive.size, (1024, 512)))
     for prediction, item in zip(returned, positive.targets, strict=True):
+        assert prediction.label == item.label
         assert prediction.bbox_xyxy == pytest.approx(item.bbox_xyxy, abs=0.07)
-        assert prediction.explanation == item.evidence
-    without_evidence = json.loads(answer_json(positive))
-    assert [row["label"] for row in without_evidence["patterns"]] == [
-        t.label for t in positive.targets
-    ]
-    assert all("explanation" not in row for row in without_evidence["patterns"])
-    assert json.loads(answer_json(negative, explanations=True)) == {"patterns": []}
+    assert all(set(row) == {"label", "bbox_2d"} for row in json.loads(answer)["patterns"])
+    assert json.loads(answer_json(negative)) == {"patterns": []}
     with positive.load_image() as image:
         (message,) = user_messages(image, explanations=True)
         visual, prompt = message["content"]
         assert visual == {"type": "image", "image": image}
-        assert all(item.evidence not in prompt["text"] for item in positive.targets)
+        assert "Add one explanation" in prompt["text"]
 
     tokenizer = tiny_qwen_processor.tokenizer
-    for sample, explanations in ((positive, True), (positive, False), (negative, True)):
+    for sample in (positive, negative):
         with sample.load_image() as image:
-            inputs, _ = supervised_inputs(
-                tiny_qwen_processor, image, sample, QwenConfig(explanations=explanations)
-            )
-        expected = tokenizer(answer_json(sample, explanations), add_special_tokens=False).input_ids
+            inputs, _ = supervised_inputs(tiny_qwen_processor, image, sample, QwenConfig())
+        expected = tokenizer(answer_json(sample), add_special_tokens=False).input_ids
         assert inputs["labels"][inputs["labels"] != -100].tolist() == [
             *expected,
             tokenizer.eos_token_id,
@@ -215,3 +210,40 @@ def test_qwen_processor_honors_pixel_budget(tiny_qwen_processor):
     assert transform.input_size == (64, 32)
     assert inputs["image_grid_thw"].tolist() == [[1, 2, 4]]
     assert inputs["mm_token_type_ids"].eq(1).sum() == 2
+
+
+def test_dinov3_masks_only_unmatched_slots_in_the_affected_chart(tiny_dino, monkeypatch):
+    detector = load_dino(
+        DinoConfig(model_id=str(tiny_dino), width_px=64, height_px=32), torch.device("cpu")
+    )
+    transforms = (
+        ImageTransform.resize((128, 128), (64, 32), letterbox=True),
+        ImageTransform.resize((128, 64), (64, 32)),
+    )
+    gap = Instance("gap", "temporal_gap", "partial", (90, 80, 110, 110))
+    batch = Instance("batch", "batching", "visible", (24, 15, 40, 49))
+    unknown_gap = Instance("unknown-gap", "temporal_gap", "partial", None)
+    narrow_batch = Instance("narrow", "batching", "ambiguous", (62, 0, 66, 64))
+    scores = torch.zeros(2, len(LABELS), 2, 4, 5, requires_grad=True)
+    monkeypatch.setattr(detector, "_scores", lambda features: scores[: len(features)])
+    features = torch.empty(2, 0)
+    loss = detector.loss_from_features(
+        features, transforms, ((gap, batch), ()), ((unknown_gap, narrow_batch), ())
+    )
+    (grad,) = torch.autograd.grad(loss, scores)
+    assert grad[0, 0, ..., 0].count_nonzero() == 1
+    assert grad[0, 0, 1, 2, 0] < 0 and grad[0, 0, 1, 2, 1:].count_nonzero() > 0
+    # The narrow box straddles two patch columns and ends at the row boundary.
+    # Its first slot still receives the confirmed box's gradients.
+    assert grad[0, 1, 0, 1, 0] < 0 and grad[0, 1, 0, 1, 1:].count_nonzero() > 0
+    assert grad[0, 1, 0, 2].count_nonzero() == 0
+    assert grad[0, 1, ..., 0].count_nonzero() == 7
+    assert (grad[1, ..., 0] > 0).all()
+
+    unknown_batch = Instance("unknown-batch", "batching", "ambiguous", None)
+    masked = detector.loss_from_features(
+        features[:1], transforms[:1], ((),), ((unknown_gap, unknown_batch),)
+    )
+    assert masked.item() == 0
+    masked.backward()
+    assert scores.grad.count_nonzero() == 0

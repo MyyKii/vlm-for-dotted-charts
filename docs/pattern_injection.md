@@ -197,7 +197,7 @@ The coordinates in `target_regions` are **event-log time/case coordinates, not p
 
 ## 5. Multiple injections, controls and reproducibility
 - **Multiple variants:** Rerun the CLI with different effective settings, seeds or case selections (including the default full log). Each run starts from the **Phase-1 source**, creating an independent sibling variant; it never implicitly builds on an injected variant.
-- **Multiple injections in one variant:** Use `--recipe recipe.json` with an **ordered list** of preset entries. Each receives its own `injection_id` (`inj_001`, `inj_002`, ...). The next injection sees the preceding result; its change rows describe its own immediate before/after state. **MVP constraint:** An event can be targeted by at most one injection, and later injections may not invalidate earlier target regions. Conflicts fail; no automatic conflict resolution.
+- **Multiple injections in one variant:** Use `--recipe recipe.json` with an **ordered list** of preset entries. Each receives its own `injection_id` (`inj_001`, `inj_002`, ...). The next injection sees the preceding result; its change rows describe its own immediate before/after state. A recipe entry can set its own `seed`. Entries that omit it inherit `--seed`, which also controls case sampling. **MVP constraint:** An event can be targeted by at most one injection, and later injections may not invalidate earlier target regions. Conflicts fail; no automatic conflict resolution.
 - **Unmodified control:** Use an empty recipe `[]`. Its `events.parquet` equals the selected baseline, `manifest.json` has `injections: []`, and `changes.parquet` is empty **but has the same typed schema**. A control is not automatically a negative training example.
 - **Variant identity:** A short `gap_`, `batch_`, `mixed_` or `control_` prefix plus a deterministic 16-character digest reflects the effective source, selected cases and ordered injection configuration/targets. Unused presets do not change the ID. Existing variants are **never overwritten**.
 Example control using the **full log** (default):
@@ -226,12 +226,12 @@ For a multi-injection recipe, write a JSON list of entries such as:
 The bundled two-pattern recipe requests a batch of 25 events with a minimum
 of 10 and 30 seconds of jitter. The automatic center search is restricted to
 10 January 2012 UTC. The recipe applies the Temporal Gap after the batch.
-[Bundled recipe](../configs/recipes/multiple_patterns.json)
+[Bundled example recipe](../configs/recipes/mixed-00.json)
 
 ```bash
 python scripts/inject_patterns.py \
   --input data/processed/BPI_Challenge_2012.parquet \
-  --recipe configs/recipes/multiple_patterns.json
+  --recipe configs/recipes/mixed-00.json
 ```
 
 ## 6. Save/load integrity and useful commands
@@ -266,7 +266,7 @@ events, manifest, changes = load_variant(path)
 | `--input` | Required Phase-1 `.parquet` with matching `.json` provenance. |
 | `--preset` / `--recipe` | Exactly one: one catalog preset or an ordered JSON recipe (`[]` for a control). |
 | `--sample-cases N` / repeated `--case-id ID` | Optional, mutually exclusive selectors for complete baseline cases. **Omit both to inject into the full event log.** |
-| `--seed` | Reproducible case sampling **when sampling is enabled** and seeded injection target selection in either mode; default `42` and default per-recipe injection seed. |
+| `--seed` | Reproducible case sampling **when sampling is enabled** and the default seed for injections with no entry-specific seed. Defaults to `42`. |
 | `--cutoff-utc`, `--duration-minutes` | Gap target / duration override. |
 | `--center-utc`, `--num-events`, `--jitter-seconds` | Batch center, target size, and jitter overrides. Configure `min_events` in a recipe or preset. |
 | `--start-utc`, `--end-utc` | Half-open UTC interval for event eligibility and automatic centers. Supply both endpoints. |

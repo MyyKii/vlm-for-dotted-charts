@@ -164,6 +164,8 @@ def test_held_out_examples_cannot_enter_training_and_qlora_requires_cuda(tmp_pat
     with pytest.raises(ValueError, match="requires a CUDA device"):
         load_qlora(QLoRAConfig(), torch.device("cpu"))
     config = RunConfig("missing.json", model="qwen", steps=1)
+    with pytest.raises(ValueError, match="Qwen training has no explanation targets"):
+        train(replace(config, model_options={"explanations": True}), tmp_path / "qwen")
     with pytest.raises(ValueError, match="requires a CUDA device"):
         train(config, tmp_path / "qwen")
     with pytest.raises(ValueError, match="Qwen training requires microbatch_size 1"):
@@ -233,8 +235,8 @@ def test_nonfinite_validation_leaves_output_available_for_retry(
     output = tmp_path / "trained"
     loss_for = DinoDetector.loss_from_features
 
-    def invalid_validation(model, features, transform, targets):
-        loss = loss_for(model, features, transform, targets)
+    def invalid_validation(model, features, transform, targets, unresolved):
+        loss = loss_for(model, features, transform, targets, unresolved)
         return loss if model.training else loss.new_tensor(float("nan"))
 
     with monkeypatch.context() as failed:
@@ -247,8 +249,8 @@ def test_nonfinite_validation_leaves_output_available_for_retry(
     assert not output.exists()
     validation = []
 
-    def record_validation(model, features, transforms, targets):
-        loss = loss_for(model, features, transforms, targets)
+    def record_validation(model, features, transforms, targets, unresolved):
+        loss = loss_for(model, features, transforms, targets, unresolved)
         if not model.training:
             validation.append((len(features), float(loss)))
         return loss
@@ -261,6 +263,7 @@ def test_nonfinite_validation_leaves_output_available_for_retry(
 
 
 def test_final_scoring_reuses_test_prediction_contract(chart, dataset_file, tmp_path):
+    from training.dataset import TARGET_POLICY_VERSION
     from training.runs import evaluate_run
 
     path = dataset_file([chart(1, group="new_process")], {"new_process": "test"})
@@ -288,6 +291,11 @@ def test_final_scoring_reuses_test_prediction_contract(chart, dataset_file, tmp_
     with pytest.raises(ValueError, match="requested evaluation in split"):
         evaluate_run(config, predictions, tmp_path / "scores")
     predictions.write_text(json.dumps(artifact | {"split": "test"}))
+    with pytest.raises(ValueError, match="requested evaluation in target_policy_version"):
+        evaluate_run(config, predictions, tmp_path / "scores")
+    predictions.write_text(
+        json.dumps(artifact | {"split": "test", "target_policy_version": TARGET_POLICY_VERSION})
+    )
     result = evaluate_run(config, predictions, tmp_path / "scores")
     assert result["confirmed_negative_charts"] == 1
     assert json.loads((tmp_path / "scores" / "run.json").read_text())["split"] == "test"
