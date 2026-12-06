@@ -129,11 +129,10 @@ def test_offline_smoke_through_regular_commands(
     config.write_text(json.dumps(shared | dino_options))
     assert main(["validate", "--config", str(config)]) == 0
     validation = capsys.readouterr().out
-    assert (
-        "chart_1 (train) · Review saved · eligible for DINOv3 training · unresolved" in validation
-    )
-    assert "chart_17 (selection) · Review saved · eligible for evaluation" in validation
-    assert "chart_19 (selection) · Review saved · unresolved for evaluation" in validation
+    assert [line.split() for line in validation.splitlines()[2:]] == [
+        ["train", "-", "16", "16", "14"],
+        ["selection", "-", "5", "5", "4"],
+    ]
     extract_features = DinoDetector.extract_features
     loss_from_features = DinoDetector.loss_from_features
     encoder_batches = []

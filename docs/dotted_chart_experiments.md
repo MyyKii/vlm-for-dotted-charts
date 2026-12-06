@@ -121,6 +121,57 @@ the resolved settings and provenance. Set the notebook's `chart_root` to
 `data/generated/charts/bpic2012-pilot-20/bpic2012` and assign the `bpic2012`
 source group to `train` for this pilot.
 
+For a new cohort, copy [the comparison cohort plan](../configs/series/comparison-v1.cohort.json)
+and replace its group names with the `split_group_id` values from your prepared
+event logs. Set `target_train_charts` to the desired number of training charts.
+Pass the same cohort file to the generator and to the notebook's `cohort_plan`
+setting when creating a draft.
+
+```bash
+python scripts/generate_chart_series.py --cohort cohort.json \
+  --config train-series.json --config validation-series.json --config test-series.json --dry-run
+```
+
+The generator checks every supplied plan before rendering and reports planned
+exports by source group and the difference from each split target. Each role
+in a `both` job counts separately. Pass the applicable subset of plans when
+generating additional charts. A shortfall in planned charts is reported so
+you can adjust the series without changing group assignments.
+
+### Plan 500 new BPIC2012 training charts
+
+The [comparison training plan](../configs/series/comparison-v1-train.json) uses
+the prepared BPIC2012 log and the pilot's 2400 × 1200 pixel rendering style.
+It spreads seeded samples of 2,400, 3,000, or 3,600 complete cases across 50
+weekdays with enough activity for the planned time windows. The 325 jobs plan
+500 exports across these views.
+
+| View | Planned exports |
+| --- | ---: |
+| Injected Temporal Gap | 100 |
+| Injected Batching | 100 |
+| Combined Batching and Temporal Gap | 50 |
+| Matched baseline | 175 |
+| Unmodified control | 75 |
+
+Check the training budget from the repository root.
+
+```bash
+python scripts/generate_chart_series.py \
+  --cohort configs/series/comparison-v1.cohort.json \
+  --config configs/series/comparison-v1-train.json --dry-run
+```
+
+The command reports `train: 500 planned / 500 target (+0)`. Validation and test
+show zero planned until their series plans are passed. Remove `--dry-run` to
+export the BPIC2012 charts under `data/generated/charts/comparison-v1/bpic2012`.
+Use `data/generated/charts/comparison-v1` as the notebook's `chart_root` and
+the same cohort plan as `cohort_plan`. The training budget covers 500 new
+exports. Including the 20 pilot exports brings the planned training total to
+520. During review, confirm the visible patterns in the injected charts and
+inspect controls and baselines for naturally occurring patterns before
+confirming any negatives.
+
 ## 2. Build the reviewed dataset
 
 ### Draft and review a manifest
@@ -131,30 +182,45 @@ Install the notebook dependencies in the project environment.
 python -m pip install --group notebook
 ```
 
-Open [review_charts.ipynb](../notebooks/review_charts.ipynb) with that environment
-as the kernel. Run setup and go to **Review saved charts**, where
-`%matplotlib widget` enables the interactive chart.
+Open [review_charts.ipynb](../notebooks/review_charts.ipynb) in Jupyter or VS
+Code with that environment as the kernel. Run the two cells to open the cohort
+and start the interactive editor.
 
 1. Set `draft_path` and `chart_root`, and assign each `split_group_id` to a
    split. The draft cell finds chart exports under `chart_root` by their
    `rendering.json` sidecars. Reopening an existing draft uses its saved chart
    list. Choose a new draft directory for a different set of charts. Keep
    the source variants accessible so the notebook can replay the saved views.
-2. Run the editor cell to open the next pending chart or set `sample_id` to
-   reopen a specific chart. Choose each numbered box to see its outline and
-   proposal flags. Check **Class** and choose **Visibility**. A visible
-   proposal without coordinates needs a box before it can be saved.
+2. The editor opens the next pending chart. Choose a numbered instance to see
+   its outline and proposal flags. **Confirm box visible** accepts the current
+   class and box. Use **Visibility** for other states. A visible proposal
+   without coordinates needs a box before it can be saved.
 3. Use the toolbar's square **Zoom to rectangle** icon and drag over the
    region you want to inspect. Click the icon again to edit and use **Home**
    to return to the full chart. Keep the whole box in view when editing.
    Draw a box, drag inside it to move it, or drag an edge or corner handle
    to resize it. For a missed pattern, choose
    **Add visible pattern**, select a class, and draw its box.
-4. Inspect the whole chart, check **Whole chart reviewed**, and click
-   **Save review**. Use an empty review for a confirmed negative. The notebook
-   updates `dataset.json` beside the draft and reports validation errors or
-   eligibility. Reopening a reviewed chart loads its saved class, visibility,
-   and box. Saved reviews can include unresolved instances.
+4. Inspect the whole chart and click **Save and next**. Use **Confirm negative
+   and next** when the chart has no instances or all proposals have been marked
+   `not_visible`. Both buttons confirm the whole chart and advance after a
+   successful save to `dataset.json` beside the draft. A validation error keeps
+   your edits open.
+5. **Skip** leaves the chart pending. **Resume pending** starts another pass
+   after the current pass ends. A new session starts with the first pending
+   chart. **Previous reviewed** reopens saved class, visibility, and box
+   values. Saved reviews can include unresolved instances.
+
+### Expand a reviewed cohort
+
+Set `draft_path` to a new version directory, point `chart_root` at the
+expanded set of exports, and set `previous_dataset` to the earlier version's
+`dataset.json`. Include the earlier exports you want to keep. The directory
+name supplies the new dataset version. On first publication, the notebook
+copies verified annotations with matching sample IDs, PNG checksums, source
+groups, splits, and annotation policy. New charts and mismatches start pending.
+The loader checks the expanded cohort's PNGs and split isolation before it is
+published. Reopening the new version uses its existing reviews.
 
 DINOv3 and Qwen read the reviewed `instances` in `dataset.json`. The example
 has a confirmed gap and an uncertain batch. DINOv3 trains on the gap and
@@ -221,22 +287,31 @@ own geometry. [Dataset code](../src/training/dataset.py) ·
 [Pixel mapping](dotted_chart_rendering.md#phase-4-geometry-and-event-inclusion) ·
 [Annotation policy](blueprint.md#phase-4--ground-truth-annotation--quality-control)
 
-The research team can use a small pilot to measure review time, correction
-frequency, box quality, and missed natural patterns before deciding how much
-review the larger dataset needs.
+Use a 50–100-chart pilot to measure review time, correction frequency, box
+quality, and missed natural patterns. For an initial 500-chart training set,
+a planning budget of 250 positives, 175 hard negatives, and 75 simple
+negatives gives both classes and near misses deliberate coverage. Include
+positive charts with different pattern sizes, positions, event densities, and
+multiple instances. A sparse interval or a group of nearly aligned events is
+a hard negative only after review confirms it contains no target pattern.
+Use verified counts to adjust the budget after the pilot.
 
 ### Assign splits by source process
 
 | Split | Use |
 | --- | --- |
 | `train` | Fit the detection head or LoRA adapter. Select a small subset from here for a technical smoke test. |
-| `validation` | Tune prompts, resolution, thresholds, or training budget. |
-| `selection` | Compare candidate models on the same charts. |
+| `validation` | Tune settings and compare candidate models on identical charts from new cohorts. |
+| `selection` | Compare candidate models in existing experiments with a dedicated selection split. |
 | `test` | Score the selected configuration on held-out sources after model selection. |
 
 Assign every variant, control, crop, and re-rendering of a source process to
 that process's split. A BPIC2012-only dataset can support a technical pilot.
-A cross-process comparison needs reviewed charts from independent groups.
+An 80/10/10 cohort needs at least three independent groups and targets
+chart counts across those groups. For 500 training charts the targets are
+500 train, 63 validation, and 62 test. For 5,000 training charts they are
+5,000 train, 625 validation, and 625 test. An odd held-out budget gives the
+extra chart to validation.
 
 ## 3. Configure and run experiments
 
@@ -266,8 +341,10 @@ the saved `predictions.json`.
 For a smoke run, start with 12–20 verified training charts covering both
 classes, negatives, and multiple instances. Use identical ordered
 `sample_ids` for the inference and evaluation configs of both models.
-`validate` prints the manifest totals and each chart's saved review status
-and eligibility for its split.
+`validate` and the notebook setup report target, present, reviewed, and usable
+charts per split. Usable charts have fully resolved reviews and are eligible
+for QLoRA and common evaluation. DINOv3 can also use verified training charts
+with unresolved instances.
 
 ### Train and score DINOv3
 
@@ -291,7 +368,7 @@ python scripts/run_chart_experiment.py train --config dino-train.json --output o
 ```
 
 Save the prediction config as `dino-predict.json`. For a comparison run,
-set `split` to `selection` and use the same chart IDs as Qwen.
+set `split` to `validation` for a new 80/10/10 cohort and use the same chart IDs as Qwen.
 
 ```json
 {
@@ -574,7 +651,7 @@ through EOS. The training artifact is a PEFT `adapter/` directory.
 
 | Action | Artifacts |
 | --- | --- |
-| `validate` | Manifest totals and each chart's review and eligibility on stdout. |
+| `validate` | Per-split target, present, reviewed, and usable chart counts on stdout. |
 | `train` | `run.json`, plus `head.pt` for DINOv3 or `adapter/` for Qwen. The run records losses, validation loss if requested, and image transforms. |
 | `predict` | `run.json` and `predictions.json` with the ordered sample IDs, transforms, elapsed times, and detections. Qwen rows retain the generated reply for inspection. |
 | `evaluate` | `metrics.json`, `run.json`, and up to `overlay_limit` original-size error overlays in `errors/`. Ground truth is green and predictions are red. |
@@ -614,14 +691,14 @@ PyTorch CUDA allocation in bytes. Rank zero's peak includes final validation
 when configured. A tracking failure leaves local results
 and adds `tracking_error` to the run record.
 
-Use `validation` to tune the experiment settings. Compare DINOv3 and zero-shot
-Qwen on identical ordered lists of fully resolved `selection` IDs, including
-hard negatives and confirmed partial boxes. Lock the chosen settings before
-using identical fully resolved `test` IDs for a final comparison.
-The initial comparison budget is an exploratory planning target
-of 200–400 training, 50–100 validation, and 100–200 common selection charts.
-Aim for enough visible instances of both classes and confirmed negatives, with
-roughly 50 of each as a starting point for selection. For a later QLoRA
+For new 80/10/10 cohorts, compare DINOv3 and zero-shot Qwen on identical ordered
+lists of fully resolved `validation` IDs, including hard negatives and
+confirmed partial boxes. Set `validation_ids` explicitly to compute validation
+loss during training. Lock the chosen settings before using identical fully
+resolved `test` IDs for a final comparison. Existing runs can still use
+`selection` as the comparison split.
+For a pilot, aim for enough visible instances of both classes and confirmed
+negatives to make per-class metrics interpretable. For a later QLoRA
 comparison, report each model's selected training IDs from `run.json`. The
 training cohorts can differ. Keep the validation and comparison IDs fixed.
 Report counts for charts, instances, negatives, and source groups

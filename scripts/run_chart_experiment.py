@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from rendering.review import review_summary
+from training.dataset import split_overview
 from training.runs import RunConfig, evaluate_run, predict, train
 
 
@@ -23,13 +23,12 @@ def main(argv: list[str] | None = None) -> int:
         config = RunConfig.read(args.config)
         if args.action == "validate":
             dataset = config.load()
-            resolved = sum(sample.is_resolved for sample in dataset.samples)
-            print(
-                f"{dataset.dataset_version} — {len(dataset.samples)} charts, "
-                f"{resolved} fully resolved"
+            print(f"{dataset.dataset_version} · {len(dataset.samples)} charts")
+            rows = (
+                (sample.split, sample.review_status == "verified", sample.is_resolved)
+                for sample in dataset.samples
             )
-            for sample in dataset.samples:
-                print(f"{sample.sample_id} ({sample.split}) · {review_summary(sample)}")
+            print(split_overview(rows, dataset.target_train_charts))
             return 0
         if args.action == "train":
             if train(config, args.output) is None:

@@ -1,0 +1,4033 @@
+{
+  "input": "data/processed/BPI_Challenge_2012.parquet",
+  "variant_root": "data/processed/injected/comparison-v1",
+  "chart_root": "data/generated/charts/comparison-v1",
+  "render_style": {"width_px": 2400, "height_px": 1200, "dpi": 200},
+  "jobs": [
+    {
+      "seed": 10000,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-10-17T06:00:00Z", "end_utc": "2011-10-17T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2011-10-17T10:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10001,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-17T07:00:00Z", "end_utc": "2011-10-17T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-10-17T11:00:00Z", "end_utc": "2011-10-17T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10002,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-10-17T08:00:00Z", "end_utc": "2011-10-17T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-10-17T09:00:00Z", "end_utc": "2011-10-17T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2011-10-17T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10003,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-17T09:00:00Z", "end_utc": "2011-10-17T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-10-17T13:00:00Z", "end_utc": "2011-10-17T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10004,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-17T06:00:00Z", "end_utc": "2011-10-17T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2011-10-17T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10005,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-10-17T07:00:00Z", "end_utc": "2011-10-17T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10006,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-10-17T08:00:00Z", "end_utc": "2011-10-17T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10008,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-24T07:00:00Z", "end_utc": "2011-10-24T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2011-10-24T11:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10009,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-10-24T08:00:00Z", "end_utc": "2011-10-24T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-10-24T12:00:00Z", "end_utc": "2011-10-24T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10010,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-24T09:00:00Z", "end_utc": "2011-10-24T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-10-24T09:00:00Z", "end_utc": "2011-10-24T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2011-10-24T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10011,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-24T06:00:00Z", "end_utc": "2011-10-24T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-10-24T10:00:00Z", "end_utc": "2011-10-24T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10012,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-24T07:00:00Z", "end_utc": "2011-10-24T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2011-10-24T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10013,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-10-24T08:00:00Z", "end_utc": "2011-10-24T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10016,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-27T08:00:00Z", "end_utc": "2011-10-27T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2011-10-27T12:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10017,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-27T09:00:00Z", "end_utc": "2011-10-27T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-10-27T13:00:00Z", "end_utc": "2011-10-27T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10018,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-10-27T06:00:00Z", "end_utc": "2011-10-27T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-10-27T09:00:00Z", "end_utc": "2011-10-27T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2011-10-27T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10019,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-10-27T07:00:00Z", "end_utc": "2011-10-27T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-10-27T11:00:00Z", "end_utc": "2011-10-27T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10020,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-27T08:00:00Z", "end_utc": "2011-10-27T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2011-10-27T10:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10021,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-10-27T09:00:00Z", "end_utc": "2011-10-27T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10022,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-10-27T06:00:00Z", "end_utc": "2011-10-27T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10024,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-31T09:00:00Z", "end_utc": "2011-10-31T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2011-10-31T13:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10025,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-31T06:00:00Z", "end_utc": "2011-10-31T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-10-31T10:00:00Z", "end_utc": "2011-10-31T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10026,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-31T07:00:00Z", "end_utc": "2011-10-31T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-10-31T09:00:00Z", "end_utc": "2011-10-31T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2011-10-31T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10027,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-10-31T08:00:00Z", "end_utc": "2011-10-31T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-10-31T12:00:00Z", "end_utc": "2011-10-31T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10028,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-10-31T09:00:00Z", "end_utc": "2011-10-31T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2011-10-31T11:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10029,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-10-31T06:00:00Z", "end_utc": "2011-10-31T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10032,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-02T06:00:00Z", "end_utc": "2011-11-02T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2011-11-02T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10033,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-02T07:00:00Z", "end_utc": "2011-11-02T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-11-02T11:00:00Z", "end_utc": "2011-11-02T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10034,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-02T08:00:00Z", "end_utc": "2011-11-02T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-11-02T09:00:00Z", "end_utc": "2011-11-02T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2011-11-02T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10035,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-02T09:00:00Z", "end_utc": "2011-11-02T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-11-02T13:00:00Z", "end_utc": "2011-11-02T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10036,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-02T06:00:00Z", "end_utc": "2011-11-02T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2011-11-02T12:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10037,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-02T07:00:00Z", "end_utc": "2011-11-02T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10038,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-02T08:00:00Z", "end_utc": "2011-11-02T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10040,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-04T07:00:00Z", "end_utc": "2011-11-04T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2011-11-04T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10041,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-04T08:00:00Z", "end_utc": "2011-11-04T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-11-04T12:00:00Z", "end_utc": "2011-11-04T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10042,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-04T09:00:00Z", "end_utc": "2011-11-04T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-11-04T09:00:00Z", "end_utc": "2011-11-04T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2011-11-04T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10043,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-04T06:00:00Z", "end_utc": "2011-11-04T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-11-04T10:00:00Z", "end_utc": "2011-11-04T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10044,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-04T07:00:00Z", "end_utc": "2011-11-04T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2011-11-04T13:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10045,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-04T08:00:00Z", "end_utc": "2011-11-04T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10048,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-08T08:00:00Z", "end_utc": "2011-11-08T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2011-11-08T10:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10049,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-08T09:00:00Z", "end_utc": "2011-11-08T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-11-08T13:00:00Z", "end_utc": "2011-11-08T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10050,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-08T06:00:00Z", "end_utc": "2011-11-08T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-11-08T09:00:00Z", "end_utc": "2011-11-08T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2011-11-08T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10051,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-08T07:00:00Z", "end_utc": "2011-11-08T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-11-08T11:00:00Z", "end_utc": "2011-11-08T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10052,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-08T08:00:00Z", "end_utc": "2011-11-08T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2011-11-08T14:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10053,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-08T09:00:00Z", "end_utc": "2011-11-08T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10054,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-08T06:00:00Z", "end_utc": "2011-11-08T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10056,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-10T09:00:00Z", "end_utc": "2011-11-10T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2011-11-10T11:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10057,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-10T06:00:00Z", "end_utc": "2011-11-10T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-11-10T10:00:00Z", "end_utc": "2011-11-10T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10058,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-10T07:00:00Z", "end_utc": "2011-11-10T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-11-10T09:00:00Z", "end_utc": "2011-11-10T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2011-11-10T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10059,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-10T08:00:00Z", "end_utc": "2011-11-10T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-11-10T12:00:00Z", "end_utc": "2011-11-10T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10060,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-10T09:00:00Z", "end_utc": "2011-11-10T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2011-11-10T15:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10061,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-10T06:00:00Z", "end_utc": "2011-11-10T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10064,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-14T06:00:00Z", "end_utc": "2011-11-14T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2011-11-14T12:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10065,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-14T07:00:00Z", "end_utc": "2011-11-14T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-11-14T11:00:00Z", "end_utc": "2011-11-14T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10066,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-14T08:00:00Z", "end_utc": "2011-11-14T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-11-14T09:00:00Z", "end_utc": "2011-11-14T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2011-11-14T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10067,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-14T09:00:00Z", "end_utc": "2011-11-14T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-11-14T13:00:00Z", "end_utc": "2011-11-14T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10068,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-14T06:00:00Z", "end_utc": "2011-11-14T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2011-11-14T10:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10069,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-14T07:00:00Z", "end_utc": "2011-11-14T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10070,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-14T08:00:00Z", "end_utc": "2011-11-14T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10072,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-16T07:00:00Z", "end_utc": "2011-11-16T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2011-11-16T13:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10073,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-16T08:00:00Z", "end_utc": "2011-11-16T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-11-16T12:00:00Z", "end_utc": "2011-11-16T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10074,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-16T09:00:00Z", "end_utc": "2011-11-16T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-11-16T09:00:00Z", "end_utc": "2011-11-16T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2011-11-16T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10075,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-16T06:00:00Z", "end_utc": "2011-11-16T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-11-16T10:00:00Z", "end_utc": "2011-11-16T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10076,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-16T07:00:00Z", "end_utc": "2011-11-16T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2011-11-16T11:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10077,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-16T08:00:00Z", "end_utc": "2011-11-16T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10080,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-18T08:00:00Z", "end_utc": "2011-11-18T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2011-11-18T14:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10081,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-18T09:00:00Z", "end_utc": "2011-11-18T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-11-18T13:00:00Z", "end_utc": "2011-11-18T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10082,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-18T06:00:00Z", "end_utc": "2011-11-18T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-11-18T09:00:00Z", "end_utc": "2011-11-18T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2011-11-18T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10083,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-18T07:00:00Z", "end_utc": "2011-11-18T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-11-18T11:00:00Z", "end_utc": "2011-11-18T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10084,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-18T08:00:00Z", "end_utc": "2011-11-18T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2011-11-18T12:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10085,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-18T09:00:00Z", "end_utc": "2011-11-18T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10086,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-18T06:00:00Z", "end_utc": "2011-11-18T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10088,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-22T09:00:00Z", "end_utc": "2011-11-22T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2011-11-22T15:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10089,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-22T06:00:00Z", "end_utc": "2011-11-22T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-11-22T10:00:00Z", "end_utc": "2011-11-22T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10090,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-22T07:00:00Z", "end_utc": "2011-11-22T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-11-22T09:00:00Z", "end_utc": "2011-11-22T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2011-11-22T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10091,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-22T08:00:00Z", "end_utc": "2011-11-22T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-11-22T12:00:00Z", "end_utc": "2011-11-22T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10092,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-22T09:00:00Z", "end_utc": "2011-11-22T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2011-11-22T13:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10093,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-22T06:00:00Z", "end_utc": "2011-11-22T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10096,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-24T06:00:00Z", "end_utc": "2011-11-24T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2011-11-24T10:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10097,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-24T07:00:00Z", "end_utc": "2011-11-24T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-11-24T11:00:00Z", "end_utc": "2011-11-24T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10098,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-24T08:00:00Z", "end_utc": "2011-11-24T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-11-24T09:00:00Z", "end_utc": "2011-11-24T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2011-11-24T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10099,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-24T09:00:00Z", "end_utc": "2011-11-24T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-11-24T13:00:00Z", "end_utc": "2011-11-24T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10100,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-24T06:00:00Z", "end_utc": "2011-11-24T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2011-11-24T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10101,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-24T07:00:00Z", "end_utc": "2011-11-24T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10102,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-24T08:00:00Z", "end_utc": "2011-11-24T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10104,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-25T07:00:00Z", "end_utc": "2011-11-25T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2011-11-25T11:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10105,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-25T08:00:00Z", "end_utc": "2011-11-25T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-11-25T12:00:00Z", "end_utc": "2011-11-25T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10106,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-25T09:00:00Z", "end_utc": "2011-11-25T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-11-25T09:00:00Z", "end_utc": "2011-11-25T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2011-11-25T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10107,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-25T06:00:00Z", "end_utc": "2011-11-25T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-11-25T10:00:00Z", "end_utc": "2011-11-25T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10108,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-25T07:00:00Z", "end_utc": "2011-11-25T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2011-11-25T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10109,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-25T08:00:00Z", "end_utc": "2011-11-25T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10112,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-29T08:00:00Z", "end_utc": "2011-11-29T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2011-11-29T12:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10113,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-29T09:00:00Z", "end_utc": "2011-11-29T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-11-29T13:00:00Z", "end_utc": "2011-11-29T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10114,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-29T06:00:00Z", "end_utc": "2011-11-29T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-11-29T09:00:00Z", "end_utc": "2011-11-29T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2011-11-29T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10115,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-11-29T07:00:00Z", "end_utc": "2011-11-29T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-11-29T11:00:00Z", "end_utc": "2011-11-29T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10116,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-11-29T08:00:00Z", "end_utc": "2011-11-29T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2011-11-29T10:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10117,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-29T09:00:00Z", "end_utc": "2011-11-29T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10118,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-11-29T06:00:00Z", "end_utc": "2011-11-29T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10120,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-01T09:00:00Z", "end_utc": "2011-12-01T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2011-12-01T13:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10121,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-01T06:00:00Z", "end_utc": "2011-12-01T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-12-01T10:00:00Z", "end_utc": "2011-12-01T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10122,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-01T07:00:00Z", "end_utc": "2011-12-01T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-12-01T09:00:00Z", "end_utc": "2011-12-01T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2011-12-01T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10123,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-01T08:00:00Z", "end_utc": "2011-12-01T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-12-01T12:00:00Z", "end_utc": "2011-12-01T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10124,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-01T09:00:00Z", "end_utc": "2011-12-01T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2011-12-01T11:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10125,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-01T06:00:00Z", "end_utc": "2011-12-01T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10128,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-05T06:00:00Z", "end_utc": "2011-12-05T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2011-12-05T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10129,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-05T07:00:00Z", "end_utc": "2011-12-05T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-12-05T11:00:00Z", "end_utc": "2011-12-05T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10130,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-05T08:00:00Z", "end_utc": "2011-12-05T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-12-05T09:00:00Z", "end_utc": "2011-12-05T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2011-12-05T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10131,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-05T09:00:00Z", "end_utc": "2011-12-05T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-12-05T13:00:00Z", "end_utc": "2011-12-05T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10132,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-05T06:00:00Z", "end_utc": "2011-12-05T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2011-12-05T12:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10133,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-05T07:00:00Z", "end_utc": "2011-12-05T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10134,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-05T08:00:00Z", "end_utc": "2011-12-05T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10136,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-07T07:00:00Z", "end_utc": "2011-12-07T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2011-12-07T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10137,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-07T08:00:00Z", "end_utc": "2011-12-07T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-12-07T12:00:00Z", "end_utc": "2011-12-07T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10138,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-07T09:00:00Z", "end_utc": "2011-12-07T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-12-07T09:00:00Z", "end_utc": "2011-12-07T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2011-12-07T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10139,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-07T06:00:00Z", "end_utc": "2011-12-07T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-12-07T10:00:00Z", "end_utc": "2011-12-07T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10140,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-07T07:00:00Z", "end_utc": "2011-12-07T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2011-12-07T13:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10141,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-07T08:00:00Z", "end_utc": "2011-12-07T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10144,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-09T08:00:00Z", "end_utc": "2011-12-09T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2011-12-09T10:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10145,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-09T09:00:00Z", "end_utc": "2011-12-09T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-12-09T13:00:00Z", "end_utc": "2011-12-09T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10146,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-09T06:00:00Z", "end_utc": "2011-12-09T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-12-09T09:00:00Z", "end_utc": "2011-12-09T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2011-12-09T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10147,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-09T07:00:00Z", "end_utc": "2011-12-09T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-12-09T11:00:00Z", "end_utc": "2011-12-09T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10148,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-09T08:00:00Z", "end_utc": "2011-12-09T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2011-12-09T14:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10149,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-09T09:00:00Z", "end_utc": "2011-12-09T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10150,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-09T06:00:00Z", "end_utc": "2011-12-09T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10152,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-13T09:00:00Z", "end_utc": "2011-12-13T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2011-12-13T11:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10153,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-13T06:00:00Z", "end_utc": "2011-12-13T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-12-13T10:00:00Z", "end_utc": "2011-12-13T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10154,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-13T07:00:00Z", "end_utc": "2011-12-13T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-12-13T09:00:00Z", "end_utc": "2011-12-13T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2011-12-13T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10155,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-13T08:00:00Z", "end_utc": "2011-12-13T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-12-13T12:00:00Z", "end_utc": "2011-12-13T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10156,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-13T09:00:00Z", "end_utc": "2011-12-13T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2011-12-13T15:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10157,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-13T06:00:00Z", "end_utc": "2011-12-13T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10160,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-15T06:00:00Z", "end_utc": "2011-12-15T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2011-12-15T12:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10161,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-15T07:00:00Z", "end_utc": "2011-12-15T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-12-15T11:00:00Z", "end_utc": "2011-12-15T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10162,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-15T08:00:00Z", "end_utc": "2011-12-15T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-12-15T09:00:00Z", "end_utc": "2011-12-15T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2011-12-15T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10163,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-15T09:00:00Z", "end_utc": "2011-12-15T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-12-15T13:00:00Z", "end_utc": "2011-12-15T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10164,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-15T06:00:00Z", "end_utc": "2011-12-15T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2011-12-15T10:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10165,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-15T07:00:00Z", "end_utc": "2011-12-15T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10166,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-15T08:00:00Z", "end_utc": "2011-12-15T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10168,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-19T07:00:00Z", "end_utc": "2011-12-19T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2011-12-19T13:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10169,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-19T08:00:00Z", "end_utc": "2011-12-19T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-12-19T12:00:00Z", "end_utc": "2011-12-19T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10170,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-19T09:00:00Z", "end_utc": "2011-12-19T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-12-19T09:00:00Z", "end_utc": "2011-12-19T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2011-12-19T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10171,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-19T06:00:00Z", "end_utc": "2011-12-19T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-12-19T10:00:00Z", "end_utc": "2011-12-19T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10172,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-19T07:00:00Z", "end_utc": "2011-12-19T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2011-12-19T11:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10173,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-19T08:00:00Z", "end_utc": "2011-12-19T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10176,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-22T08:00:00Z", "end_utc": "2011-12-22T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2011-12-22T14:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10177,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-22T09:00:00Z", "end_utc": "2011-12-22T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-12-22T13:00:00Z", "end_utc": "2011-12-22T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10178,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-22T06:00:00Z", "end_utc": "2011-12-22T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-12-22T09:00:00Z", "end_utc": "2011-12-22T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2011-12-22T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10179,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-22T07:00:00Z", "end_utc": "2011-12-22T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-12-22T11:00:00Z", "end_utc": "2011-12-22T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10180,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-22T08:00:00Z", "end_utc": "2011-12-22T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2011-12-22T12:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10181,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-22T09:00:00Z", "end_utc": "2011-12-22T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10182,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-22T06:00:00Z", "end_utc": "2011-12-22T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10184,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-28T09:00:00Z", "end_utc": "2011-12-28T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2011-12-28T15:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10185,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-28T06:00:00Z", "end_utc": "2011-12-28T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2011-12-28T10:00:00Z", "end_utc": "2011-12-28T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10186,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-28T07:00:00Z", "end_utc": "2011-12-28T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2011-12-28T09:00:00Z", "end_utc": "2011-12-28T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2011-12-28T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10187,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-28T08:00:00Z", "end_utc": "2011-12-28T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-12-28T12:00:00Z", "end_utc": "2011-12-28T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10188,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-28T09:00:00Z", "end_utc": "2011-12-28T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2011-12-28T13:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10189,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-28T06:00:00Z", "end_utc": "2011-12-28T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10192,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-30T06:00:00Z", "end_utc": "2011-12-30T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2011-12-30T10:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10193,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-30T07:00:00Z", "end_utc": "2011-12-30T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2011-12-30T11:00:00Z", "end_utc": "2011-12-30T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10194,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-30T08:00:00Z", "end_utc": "2011-12-30T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2011-12-30T09:00:00Z", "end_utc": "2011-12-30T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2011-12-30T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10195,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2011-12-30T09:00:00Z", "end_utc": "2011-12-30T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2011-12-30T13:00:00Z", "end_utc": "2011-12-30T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10196,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2011-12-30T06:00:00Z", "end_utc": "2011-12-30T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2011-12-30T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10197,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-30T07:00:00Z", "end_utc": "2011-12-30T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10198,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2011-12-30T08:00:00Z", "end_utc": "2011-12-30T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10200,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-02T07:00:00Z", "end_utc": "2012-01-02T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2012-01-02T11:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10201,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-02T08:00:00Z", "end_utc": "2012-01-02T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-01-02T12:00:00Z", "end_utc": "2012-01-02T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10202,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-02T09:00:00Z", "end_utc": "2012-01-02T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-01-02T09:00:00Z", "end_utc": "2012-01-02T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2012-01-02T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10203,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-02T06:00:00Z", "end_utc": "2012-01-02T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-01-02T10:00:00Z", "end_utc": "2012-01-02T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10204,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-02T07:00:00Z", "end_utc": "2012-01-02T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2012-01-02T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10205,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-02T08:00:00Z", "end_utc": "2012-01-02T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10208,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-04T08:00:00Z", "end_utc": "2012-01-04T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2012-01-04T12:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10209,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-04T09:00:00Z", "end_utc": "2012-01-04T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-01-04T13:00:00Z", "end_utc": "2012-01-04T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10210,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-04T06:00:00Z", "end_utc": "2012-01-04T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-01-04T09:00:00Z", "end_utc": "2012-01-04T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2012-01-04T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10211,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-04T07:00:00Z", "end_utc": "2012-01-04T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-01-04T11:00:00Z", "end_utc": "2012-01-04T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10212,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-04T08:00:00Z", "end_utc": "2012-01-04T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2012-01-04T10:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10213,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-04T09:00:00Z", "end_utc": "2012-01-04T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10214,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-04T06:00:00Z", "end_utc": "2012-01-04T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10216,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-06T09:00:00Z", "end_utc": "2012-01-06T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2012-01-06T13:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10217,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-06T06:00:00Z", "end_utc": "2012-01-06T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-01-06T10:00:00Z", "end_utc": "2012-01-06T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10218,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-06T07:00:00Z", "end_utc": "2012-01-06T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-01-06T09:00:00Z", "end_utc": "2012-01-06T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2012-01-06T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10219,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-06T08:00:00Z", "end_utc": "2012-01-06T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-01-06T12:00:00Z", "end_utc": "2012-01-06T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10220,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-06T09:00:00Z", "end_utc": "2012-01-06T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2012-01-06T11:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10221,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-06T06:00:00Z", "end_utc": "2012-01-06T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10224,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T06:00:00Z", "end_utc": "2012-01-10T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2012-01-10T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10225,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T07:00:00Z", "end_utc": "2012-01-10T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-01-10T11:00:00Z", "end_utc": "2012-01-10T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10226,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T08:00:00Z", "end_utc": "2012-01-10T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-01-10T09:00:00Z", "end_utc": "2012-01-10T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2012-01-10T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10227,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T09:00:00Z", "end_utc": "2012-01-10T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-01-10T13:00:00Z", "end_utc": "2012-01-10T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10228,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T06:00:00Z", "end_utc": "2012-01-10T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2012-01-10T12:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10229,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T07:00:00Z", "end_utc": "2012-01-10T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10230,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-10T08:00:00Z", "end_utc": "2012-01-10T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10232,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-12T07:00:00Z", "end_utc": "2012-01-12T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2012-01-12T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10233,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-12T08:00:00Z", "end_utc": "2012-01-12T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-01-12T12:00:00Z", "end_utc": "2012-01-12T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10234,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-12T09:00:00Z", "end_utc": "2012-01-12T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-01-12T09:00:00Z", "end_utc": "2012-01-12T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2012-01-12T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10235,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-12T06:00:00Z", "end_utc": "2012-01-12T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-01-12T10:00:00Z", "end_utc": "2012-01-12T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10236,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-12T07:00:00Z", "end_utc": "2012-01-12T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2012-01-12T13:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10237,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-12T08:00:00Z", "end_utc": "2012-01-12T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10240,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-16T08:00:00Z", "end_utc": "2012-01-16T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2012-01-16T10:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10241,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-16T09:00:00Z", "end_utc": "2012-01-16T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-01-16T13:00:00Z", "end_utc": "2012-01-16T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10242,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-16T06:00:00Z", "end_utc": "2012-01-16T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-01-16T09:00:00Z", "end_utc": "2012-01-16T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2012-01-16T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10243,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-16T07:00:00Z", "end_utc": "2012-01-16T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-01-16T11:00:00Z", "end_utc": "2012-01-16T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10244,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-16T08:00:00Z", "end_utc": "2012-01-16T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2012-01-16T14:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10245,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-16T09:00:00Z", "end_utc": "2012-01-16T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10246,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-16T06:00:00Z", "end_utc": "2012-01-16T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10248,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-18T09:00:00Z", "end_utc": "2012-01-18T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2012-01-18T11:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10249,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-18T06:00:00Z", "end_utc": "2012-01-18T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-01-18T10:00:00Z", "end_utc": "2012-01-18T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10250,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-18T07:00:00Z", "end_utc": "2012-01-18T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-01-18T09:00:00Z", "end_utc": "2012-01-18T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2012-01-18T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10251,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-18T08:00:00Z", "end_utc": "2012-01-18T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-01-18T12:00:00Z", "end_utc": "2012-01-18T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10252,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-18T09:00:00Z", "end_utc": "2012-01-18T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2012-01-18T15:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10253,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-18T06:00:00Z", "end_utc": "2012-01-18T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10256,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-20T06:00:00Z", "end_utc": "2012-01-20T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2012-01-20T12:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10257,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-20T07:00:00Z", "end_utc": "2012-01-20T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-01-20T11:00:00Z", "end_utc": "2012-01-20T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10258,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-20T08:00:00Z", "end_utc": "2012-01-20T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-01-20T09:00:00Z", "end_utc": "2012-01-20T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2012-01-20T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10259,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-20T09:00:00Z", "end_utc": "2012-01-20T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-01-20T13:00:00Z", "end_utc": "2012-01-20T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10260,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-20T06:00:00Z", "end_utc": "2012-01-20T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2012-01-20T10:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10261,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-20T07:00:00Z", "end_utc": "2012-01-20T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10262,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-20T08:00:00Z", "end_utc": "2012-01-20T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10264,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-24T07:00:00Z", "end_utc": "2012-01-24T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2012-01-24T13:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10265,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-24T08:00:00Z", "end_utc": "2012-01-24T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-01-24T12:00:00Z", "end_utc": "2012-01-24T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10266,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-24T09:00:00Z", "end_utc": "2012-01-24T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-01-24T09:00:00Z", "end_utc": "2012-01-24T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2012-01-24T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10267,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-24T06:00:00Z", "end_utc": "2012-01-24T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-01-24T10:00:00Z", "end_utc": "2012-01-24T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10268,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-24T07:00:00Z", "end_utc": "2012-01-24T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2012-01-24T11:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10269,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-24T08:00:00Z", "end_utc": "2012-01-24T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10272,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-26T08:00:00Z", "end_utc": "2012-01-26T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2012-01-26T14:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10273,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-26T09:00:00Z", "end_utc": "2012-01-26T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-01-26T13:00:00Z", "end_utc": "2012-01-26T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10274,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-26T06:00:00Z", "end_utc": "2012-01-26T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-01-26T09:00:00Z", "end_utc": "2012-01-26T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2012-01-26T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10275,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-26T07:00:00Z", "end_utc": "2012-01-26T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-01-26T11:00:00Z", "end_utc": "2012-01-26T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10276,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-26T08:00:00Z", "end_utc": "2012-01-26T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2012-01-26T12:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10277,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-26T09:00:00Z", "end_utc": "2012-01-26T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10278,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-26T06:00:00Z", "end_utc": "2012-01-26T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10280,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-01-30T09:00:00Z", "end_utc": "2012-01-30T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2012-01-30T15:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10281,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-30T06:00:00Z", "end_utc": "2012-01-30T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-01-30T10:00:00Z", "end_utc": "2012-01-30T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10282,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-30T07:00:00Z", "end_utc": "2012-01-30T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-01-30T09:00:00Z", "end_utc": "2012-01-30T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2012-01-30T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10283,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-30T08:00:00Z", "end_utc": "2012-01-30T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-01-30T12:00:00Z", "end_utc": "2012-01-30T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10284,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-01-30T09:00:00Z", "end_utc": "2012-01-30T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2012-01-30T13:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10285,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-01-30T06:00:00Z", "end_utc": "2012-01-30T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10288,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-01T06:00:00Z", "end_utc": "2012-02-01T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2012-02-01T10:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10289,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-01T07:00:00Z", "end_utc": "2012-02-01T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-02-01T11:00:00Z", "end_utc": "2012-02-01T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10290,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-01T08:00:00Z", "end_utc": "2012-02-01T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-02-01T09:00:00Z", "end_utc": "2012-02-01T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2012-02-01T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10291,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-01T09:00:00Z", "end_utc": "2012-02-01T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-02-01T13:00:00Z", "end_utc": "2012-02-01T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10292,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-01T06:00:00Z", "end_utc": "2012-02-01T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2012-02-01T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10293,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-01T07:00:00Z", "end_utc": "2012-02-01T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10294,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-01T08:00:00Z", "end_utc": "2012-02-01T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10296,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-03T07:00:00Z", "end_utc": "2012-02-03T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2012-02-03T11:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10297,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-03T08:00:00Z", "end_utc": "2012-02-03T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-02-03T12:00:00Z", "end_utc": "2012-02-03T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10298,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-03T09:00:00Z", "end_utc": "2012-02-03T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-02-03T09:00:00Z", "end_utc": "2012-02-03T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2012-02-03T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10299,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-03T06:00:00Z", "end_utc": "2012-02-03T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-02-03T10:00:00Z", "end_utc": "2012-02-03T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10300,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-03T07:00:00Z", "end_utc": "2012-02-03T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2012-02-03T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10301,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-03T08:00:00Z", "end_utc": "2012-02-03T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10304,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-06T08:00:00Z", "end_utc": "2012-02-06T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2012-02-06T12:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10305,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-06T09:00:00Z", "end_utc": "2012-02-06T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-02-06T13:00:00Z", "end_utc": "2012-02-06T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10306,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-06T06:00:00Z", "end_utc": "2012-02-06T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-02-06T09:00:00Z", "end_utc": "2012-02-06T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2012-02-06T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10307,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-06T07:00:00Z", "end_utc": "2012-02-06T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-02-06T11:00:00Z", "end_utc": "2012-02-06T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10308,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-06T08:00:00Z", "end_utc": "2012-02-06T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2012-02-06T10:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10309,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-06T09:00:00Z", "end_utc": "2012-02-06T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10310,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-06T06:00:00Z", "end_utc": "2012-02-06T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10312,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-08T09:00:00Z", "end_utc": "2012-02-08T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2012-02-08T13:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10313,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-08T06:00:00Z", "end_utc": "2012-02-08T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-02-08T10:00:00Z", "end_utc": "2012-02-08T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10314,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-08T07:00:00Z", "end_utc": "2012-02-08T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-02-08T09:00:00Z", "end_utc": "2012-02-08T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2012-02-08T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10315,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-08T08:00:00Z", "end_utc": "2012-02-08T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-02-08T12:00:00Z", "end_utc": "2012-02-08T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10316,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-08T09:00:00Z", "end_utc": "2012-02-08T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2012-02-08T11:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10317,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-08T06:00:00Z", "end_utc": "2012-02-08T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10320,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-10T06:00:00Z", "end_utc": "2012-02-10T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2012-02-10T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10321,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-10T07:00:00Z", "end_utc": "2012-02-10T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-02-10T11:00:00Z", "end_utc": "2012-02-10T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10322,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-10T08:00:00Z", "end_utc": "2012-02-10T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-02-10T09:00:00Z", "end_utc": "2012-02-10T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2012-02-10T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10323,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-10T09:00:00Z", "end_utc": "2012-02-10T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-02-10T13:00:00Z", "end_utc": "2012-02-10T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10324,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-10T06:00:00Z", "end_utc": "2012-02-10T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2012-02-10T12:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10325,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-10T07:00:00Z", "end_utc": "2012-02-10T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10326,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-10T08:00:00Z", "end_utc": "2012-02-10T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10328,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-14T07:00:00Z", "end_utc": "2012-02-14T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2012-02-14T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10329,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-14T08:00:00Z", "end_utc": "2012-02-14T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-02-14T12:00:00Z", "end_utc": "2012-02-14T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10330,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-14T09:00:00Z", "end_utc": "2012-02-14T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-02-14T09:00:00Z", "end_utc": "2012-02-14T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2012-02-14T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10331,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-14T06:00:00Z", "end_utc": "2012-02-14T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-02-14T10:00:00Z", "end_utc": "2012-02-14T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10332,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-14T07:00:00Z", "end_utc": "2012-02-14T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2012-02-14T13:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10333,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-14T08:00:00Z", "end_utc": "2012-02-14T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10336,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-16T08:00:00Z", "end_utc": "2012-02-16T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2012-02-16T10:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10337,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-16T09:00:00Z", "end_utc": "2012-02-16T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-02-16T13:00:00Z", "end_utc": "2012-02-16T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10338,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-16T06:00:00Z", "end_utc": "2012-02-16T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-02-16T09:00:00Z", "end_utc": "2012-02-16T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2012-02-16T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10339,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-16T07:00:00Z", "end_utc": "2012-02-16T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-02-16T11:00:00Z", "end_utc": "2012-02-16T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10340,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-16T08:00:00Z", "end_utc": "2012-02-16T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2012-02-16T14:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10341,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-16T09:00:00Z", "end_utc": "2012-02-16T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10342,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-16T06:00:00Z", "end_utc": "2012-02-16T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10344,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-20T09:00:00Z", "end_utc": "2012-02-20T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2012-02-20T11:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10345,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-20T06:00:00Z", "end_utc": "2012-02-20T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-02-20T10:00:00Z", "end_utc": "2012-02-20T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10346,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-20T07:00:00Z", "end_utc": "2012-02-20T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-02-20T09:00:00Z", "end_utc": "2012-02-20T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2012-02-20T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10347,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-20T08:00:00Z", "end_utc": "2012-02-20T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-02-20T12:00:00Z", "end_utc": "2012-02-20T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10348,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-20T09:00:00Z", "end_utc": "2012-02-20T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2012-02-20T15:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10349,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-20T06:00:00Z", "end_utc": "2012-02-20T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10352,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-22T06:00:00Z", "end_utc": "2012-02-22T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2012-02-22T12:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10353,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-22T07:00:00Z", "end_utc": "2012-02-22T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-02-22T11:00:00Z", "end_utc": "2012-02-22T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10354,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-22T08:00:00Z", "end_utc": "2012-02-22T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-02-22T09:00:00Z", "end_utc": "2012-02-22T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2012-02-22T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10355,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-22T09:00:00Z", "end_utc": "2012-02-22T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-02-22T13:00:00Z", "end_utc": "2012-02-22T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10356,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-22T06:00:00Z", "end_utc": "2012-02-22T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2012-02-22T10:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10357,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-22T07:00:00Z", "end_utc": "2012-02-22T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10358,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-22T08:00:00Z", "end_utc": "2012-02-22T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10360,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-24T07:00:00Z", "end_utc": "2012-02-24T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2012-02-24T13:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10361,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-24T08:00:00Z", "end_utc": "2012-02-24T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-02-24T12:00:00Z", "end_utc": "2012-02-24T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10362,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-24T09:00:00Z", "end_utc": "2012-02-24T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-02-24T09:00:00Z", "end_utc": "2012-02-24T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2012-02-24T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10363,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-24T06:00:00Z", "end_utc": "2012-02-24T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-02-24T10:00:00Z", "end_utc": "2012-02-24T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10364,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-24T07:00:00Z", "end_utc": "2012-02-24T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2012-02-24T11:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10365,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-24T08:00:00Z", "end_utc": "2012-02-24T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10368,
+      "sample_cases": 3000,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-28T08:00:00Z", "end_utc": "2012-02-28T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2012-02-28T14:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10369,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-02-28T09:00:00Z", "end_utc": "2012-02-28T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 34, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-02-28T13:00:00Z", "end_utc": "2012-02-28T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10370,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-28T06:00:00Z", "end_utc": "2012-02-28T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-02-28T09:00:00Z", "end_utc": "2012-02-28T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2012-02-28T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10371,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-28T07:00:00Z", "end_utc": "2012-02-28T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-02-28T11:00:00Z", "end_utc": "2012-02-28T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10372,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-02-28T08:00:00Z", "end_utc": "2012-02-28T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 65},
+          "target": {"cutoff_utc": "2012-02-28T12:30:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10373,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-28T09:00:00Z", "end_utc": "2012-02-28T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10374,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-02-28T06:00:00Z", "end_utc": "2012-02-28T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10376,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-01T09:00:00Z", "end_utc": "2012-03-01T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2012-03-01T15:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10377,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-01T06:00:00Z", "end_utc": "2012-03-01T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 14, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-03-01T10:00:00Z", "end_utc": "2012-03-01T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10378,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-03-01T07:00:00Z", "end_utc": "2012-03-01T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-03-01T09:00:00Z", "end_utc": "2012-03-01T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2012-03-01T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10379,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-01T08:00:00Z", "end_utc": "2012-03-01T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-03-01T12:00:00Z", "end_utc": "2012-03-01T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10380,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-01T09:00:00Z", "end_utc": "2012-03-01T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 85},
+          "target": {"cutoff_utc": "2012-03-01T13:45:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10381,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-03-01T06:00:00Z", "end_utc": "2012-03-01T22:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10384,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-05T06:00:00Z", "end_utc": "2012-03-05T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 35},
+          "target": {"cutoff_utc": "2012-03-05T10:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10385,
+      "sample_cases": 3600,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-03-05T07:00:00Z", "end_utc": "2012-03-05T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 18, "min_events": 12, "jitter_seconds": 25},
+          "target": {"start_utc": "2012-03-05T11:00:00Z", "end_utc": "2012-03-05T15:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10386,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-05T08:00:00Z", "end_utc": "2012-03-05T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 40},
+          "target": {"start_utc": "2012-03-05T09:00:00Z", "end_utc": "2012-03-05T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 145},
+          "target": {"cutoff_utc": "2012-03-05T14:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10387,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-03-05T09:00:00Z", "end_utc": "2012-03-05T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-03-05T13:00:00Z", "end_utc": "2012-03-05T17:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10388,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-05T06:00:00Z", "end_utc": "2012-03-05T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 100},
+          "target": {"cutoff_utc": "2012-03-05T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10389,
+      "sample_cases": 3000,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-03-05T07:00:00Z", "end_utc": "2012-03-05T21:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10390,
+      "sample_cases": 2400,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-03-05T08:00:00Z", "end_utc": "2012-03-05T20:00:00Z"},
+      "recipe": []
+    },
+    {
+      "seed": 10392,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-09T07:00:00Z", "end_utc": "2012-03-09T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 50},
+          "target": {"cutoff_utc": "2012-03-09T11:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10393,
+      "sample_cases": 2400,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-09T08:00:00Z", "end_utc": "2012-03-09T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 22, "min_events": 12, "jitter_seconds": 55},
+          "target": {"start_utc": "2012-03-09T12:00:00Z", "end_utc": "2012-03-09T16:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10394,
+      "sample_cases": 3600,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-09T09:00:00Z", "end_utc": "2012-03-09T20:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 26, "min_events": 12, "jitter_seconds": 8},
+          "target": {"start_utc": "2012-03-09T09:00:00Z", "end_utc": "2012-03-09T13:00:00Z"}
+        },
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 170},
+          "target": {"cutoff_utc": "2012-03-09T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10395,
+      "sample_cases": 3000,
+      "role": "both",
+      "view": {"mode": "time_window", "start_utc": "2012-03-09T06:00:00Z", "end_utc": "2012-03-09T22:00:00Z"},
+      "recipe": [
+        {
+          "preset": "batch_small",
+          "parameters": {"num_events": 30, "min_events": 12, "jitter_seconds": 15},
+          "target": {"start_utc": "2012-03-09T10:00:00Z", "end_utc": "2012-03-09T14:00:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10396,
+      "sample_cases": 2400,
+      "role": "modified",
+      "view": {"mode": "time_window", "start_utc": "2012-03-09T07:00:00Z", "end_utc": "2012-03-09T21:00:00Z"},
+      "recipe": [
+        {
+          "preset": "gap_medium",
+          "parameters": {"duration_minutes": 120},
+          "target": {"cutoff_utc": "2012-03-09T15:15:00Z"}
+        }
+      ]
+    },
+    {
+      "seed": 10397,
+      "sample_cases": 3600,
+      "role": "baseline",
+      "view": {"mode": "time_window", "start_utc": "2012-03-09T08:00:00Z", "end_utc": "2012-03-09T20:00:00Z"},
+      "recipe": []
+    }
+  ]
+}

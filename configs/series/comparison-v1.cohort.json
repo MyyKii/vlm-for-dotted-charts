@@ -1,0 +1,8 @@
+{
+  "target_train_charts": 500,
+  "split_groups": {
+    "bpic2012": "train",
+    "bpic2013": "validation",
+    "bpic2020": "test"
+  }
+}

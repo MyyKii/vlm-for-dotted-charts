@@ -92,7 +92,7 @@ PM4Py processes event logs and provides a Dotted Chart reference. Phase 3 uses
 Matplotlib Agg to measure the transform on the same canvas used for PNG export.
 The renderer loads a saved Phase-2 variant and verifies its selected baseline
 against the Phase-1 Parquet and recorded selection. One implementation serves
-both `notebooks/review_charts.ipynb` and explicit PNG export. Phase 4 uses the
+in-memory inspection and explicit PNG export. Phase 4 uses the
 exported geometry to verify pattern visibility and define canonical pixel boxes.
 
 ### 1.4 Why Modular Data Synthesis?
@@ -249,7 +249,7 @@ All artifacts remain reproducible and linked through stable identifiers. The com
 #### Separation of Responsibilities
 
 - **Phase 2:** Event-log transformation and injection ground truth only.
-- **Phase 3:** Dotted Chart rendering, coordinate mapping, and interactive inspection using `notebooks/review_charts.ipynb`.
+- **Phase 3:** Dotted Chart rendering, coordinate mapping, and in-memory inspection via the Python API.
 - **Phase 4:** Verified visual labels, visibility assessment, bounding boxes, and validation of negative and hard-negative examples.
 - **Phase 5:** Generation of validated VLM training samples.
 

@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -19,6 +19,42 @@ TARGET_POLICY_VERSION = "confirmed-boxes-v1"
 SPLITS = ("train", "validation", "selection", "test")
 LABELS = ("temporal_gap", "batching")
 VISIBILITIES = ("visible", "partial", "ambiguous", "not_visible")
+
+
+def split_targets(train_charts: int) -> dict[Split, int]:
+    """Plan 80/10/10 chart counts from the requested training count."""
+    if type(train_charts) is not int or train_charts < 1:
+        raise ValueError("target_train_charts must be a positive integer")
+    held_out = (train_charts + 2) // 4
+    return {"train": train_charts, "validation": (held_out + 1) // 2, "test": held_out // 2}
+
+
+def split_overview(
+    rows: Iterable[tuple[Split, bool, bool]], target_train_charts: int | None = None
+) -> str:
+    """Show target, present, reviewed, and fully resolved chart counts per split."""
+    targets = {} if target_train_charts is None else split_targets(target_train_charts)
+    counts = {split: [0, 0, 0] for split in SPLITS}
+    for split, reviewed, usable in rows:
+        count = counts[split]
+        count[0] += 1
+        count[1] += reviewed
+        count[2] += usable
+    return "\n".join(
+        [
+            f"{'Split':<12} {'Target':>8} {'Present':>8} {'Reviewed':>8} {'Usable':>8}",
+            *(
+                f"{split:<12} {targets.get(split, '-'):>8} {present:>8} {reviewed:>8} {usable:>8}"
+                for split, (present, reviewed, usable) in counts.items()
+                if present or split in targets
+            ),
+        ]
+    )
+
+
+def instance_is_unresolved(visibility: str, box: Sequence[float] | None) -> bool:
+    """Check whether this annotation leaves an uncertain target."""
+    return visibility == "ambiguous" or (visibility == "partial" and box is None)
 
 
 def checked_box(value: object, size: Size, field: str = "bbox_xyxy") -> Box:
@@ -73,8 +109,7 @@ class Sample:
         return tuple(
             item
             for item in self.instances
-            if item.visibility == "ambiguous"
-            or (item.visibility == "partial" and item.bbox_xyxy is None)
+            if instance_is_unresolved(item.visibility, item.bbox_xyxy)
         )
 
     def load_image(self) -> Image.Image:
@@ -90,6 +125,7 @@ class ChartDataset:
     annotation_policy_version: str
     manifest_sha256: str
     samples: tuple[Sample, ...]
+    target_train_charts: int | None = None
 
     def select(
         self,
@@ -131,6 +167,26 @@ def _object(value: object, field: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"{field} must be a JSON object")
     return value
+
+
+def _read_split_groups(value: object) -> dict[str, Split]:
+    groups = _object(value, "split_groups")
+    for group, split in groups.items():
+        if not group.strip() or split not in SPLITS:
+            raise ValueError(f"Invalid split assignment for {group!r}")
+    return groups
+
+
+def read_cohort_plan(path: Path) -> tuple[dict[str, Split], int]:
+    """Read the chart target and group assignments shared by generation and review."""
+    plan = _object(json.loads(path.read_bytes()), "cohort plan")
+    groups = _read_split_groups(plan.get("split_groups"))
+    target = plan.get("target_train_charts")
+    if not split_targets(target).keys() <= set(groups.values()):
+        raise ValueError(
+            "A cohort plan needs separate source groups for train, validation, and test"
+        )
+    return groups, target
 
 
 def _resolve_dataset_file(root: Path, value: object, field: str) -> Path:
@@ -244,10 +300,8 @@ def validate_sample(
     return sample, pixels, fingerprints
 
 
-def load_dataset(path: Path | str, *, root: Path | str = ".") -> ChartDataset:
-    """Validate dataset v2, bound PNGs, and process/image split isolation."""
-    root = Path(root).resolve()
-    data = Path(path).read_bytes()
+def parse_manifest(data: bytes) -> dict:
+    """Validate the dataset v2 header before checking individual sample files."""
     manifest = _object(json.loads(data), "dataset manifest")
     schema = manifest.get("schema_version")
     if type(schema) is int and schema == 1:
@@ -257,21 +311,29 @@ def load_dataset(path: Path | str, *, root: Path | str = ".") -> ChartDataset:
         )
     if type(schema) is not int or schema != DATASET_SCHEMA_VERSION:
         raise ValueError("Unsupported dataset schema_version")
-    version = validate_id(manifest.get("dataset_version"), "dataset_version")
-    policy = validate_id(manifest.get("annotation_policy_version"), "annotation_policy_version")
-    groups = _object(manifest.get("split_groups"), "split_groups")
-    for group, split in groups.items():
-        if not group.strip() or split not in SPLITS:
-            raise ValueError(f"Invalid split assignment for {group!r}")
-    hash_pixels = len(set(groups.values())) > 1
-    records = manifest.get("samples")
-    if not isinstance(records, list) or not records:
+    validate_id(manifest.get("dataset_version"), "dataset_version")
+    validate_id(manifest.get("annotation_policy_version"), "annotation_policy_version")
+    _read_split_groups(manifest.get("split_groups"))
+    target = manifest.get("target_train_charts")
+    if target is not None:
+        split_targets(target)
+    if not isinstance(manifest.get("samples"), list) or not manifest["samples"]:
         raise ValueError("samples must be a nonempty list")
+    return manifest
+
+
+def load_dataset(path: Path | str, *, root: Path | str = ".") -> ChartDataset:
+    """Validate dataset v2, bound PNGs, and process/image split isolation."""
+    root = Path(root).resolve()
+    data = Path(path).read_bytes()
+    manifest = parse_manifest(data)
+    groups = manifest["split_groups"]
+    hash_pixels = len(set(groups.values())) > 1
 
     samples = []
     sample_ids, chart_ids = set(), set()
     images, source_splits = {}, {}
-    for row in records:
+    for row in manifest["samples"]:
         sample, pixels, fingerprints = validate_sample(row, root, groups, hash_pixels=hash_pixels)
         if sample.sample_id in sample_ids or sample.chart_id in chart_ids:
             raise ValueError(f"Duplicate sample_id or chart_id for {sample.sample_id}")
@@ -283,4 +345,11 @@ def load_dataset(path: Path | str, *, root: Path | str = ".") -> ChartDataset:
         sample_ids.add(sample.sample_id)
         chart_ids.add(sample.chart_id)
         samples.append(sample)
-    return ChartDataset(root, version, policy, hashlib.sha256(data).hexdigest(), tuple(samples))
+    return ChartDataset(
+        root,
+        manifest["dataset_version"],
+        manifest["annotation_policy_version"],
+        hashlib.sha256(data).hexdigest(),
+        tuple(samples),
+        manifest.get("target_train_charts"),
+    )

@@ -1,8 +1,8 @@
 """Build review drafts and atomically publish reviewed chart annotations."""
 
 import json
-from collections.abc import Sequence
-from contextlib import suppress
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import asdict
 from functools import lru_cache, partial
 from pathlib import Path
@@ -25,6 +25,20 @@ def review_summary(sample: dataset.Sample) -> str:
     )
 
 
+def review_overview(progress: dict) -> str:
+    """Summarize saved progress without opening all the cohort's images."""
+    groups = progress["split_groups"]
+    counts = []
+    for row in progress["samples"]:
+        reviewed = row["review_status"] == "verified"
+        resolved = reviewed and not any(
+            dataset.instance_is_unresolved(item["visibility"], item.get("bbox_xyxy"))
+            for item in row["instances"]
+        )
+        counts.append((groups[row["split_group_id"]], reviewed, resolved))
+    return dataset.split_overview(counts, progress.get("target_train_charts"))
+
+
 def draft_dataset(
     chart_dirs: Sequence[Path],
     split_groups: dict[str, dataset.Split],
@@ -33,6 +47,7 @@ def draft_dataset(
     dataset_version: str,
     annotation_policy_version: str,
     include_proposals: bool = False,
+    target_train_charts: int | None = None,
 ) -> dict:
     """Reference renderer exports as pending review, optionally with draft proposals."""
     root = Path(root).resolve()
@@ -62,13 +77,17 @@ def draft_dataset(
             dataset.validate_sample(sample, root, split_groups, rendering=rendering)
             sample["proposals"] = chart_proposals(rendering, load_inputs)
         samples.append(sample)
-    return {
+    manifest = {
         "schema_version": dataset.DATASET_SCHEMA_VERSION,
         "dataset_version": dataset_version,
         "annotation_policy_version": annotation_policy_version,
         "split_groups": split_groups,
         "samples": samples,
     }
+    if target_train_charts is not None:
+        dataset.split_targets(target_train_charts)
+        manifest["target_train_charts"] = target_train_charts
+    return manifest
 
 
 def open_or_create_draft(
@@ -78,6 +97,7 @@ def open_or_create_draft(
     *,
     root: Path | str = ".",
     annotation_policy_version: str,
+    target_train_charts: int | None = None,
 ) -> dict:
     """Open the saved review draft, or publish a complete new draft exclusively."""
     if not path.exists():
@@ -90,6 +110,7 @@ def open_or_create_draft(
             dataset_version=path.parent.name,
             annotation_policy_version=annotation_policy_version,
             include_proposals=True,
+            target_train_charts=target_train_charts,
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".draft-", dir=path.parent) as directory:
@@ -142,6 +163,94 @@ def _pending_manifest(manifest: dict) -> dict:
     }
 
 
+def read_review_progress(path: Path, draft: dict) -> dict:
+    """Read published progress and check that it belongs to the open draft."""
+    manifest = dataset.parse_manifest(path.read_bytes())
+    draft_rows, published_rows = draft["samples"], manifest["samples"]
+    editable = {"review_status", "instances"}
+    if (
+        manifest | {"samples": None} != draft | {"samples": None}
+        or len(published_rows) != len(draft_rows)
+        or any(
+            {key: row[key] for key in row.keys() - editable}
+            != {key: draft_row[key] for key in draft_row.keys() - editable - {"proposals"}}
+            for row, draft_row in zip(published_rows, draft_rows, strict=True)
+        )
+    ):
+        raise ValueError("The published dataset must refer to the same draft cohort")
+    return manifest
+
+
+@contextmanager
+def _review_lock(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_name(f".{path.name}.lock")
+    lock.touch(exist_ok=False)
+    try:
+        yield
+    finally:
+        lock.unlink()
+
+
+def _publish_review_manifest(path: Path, manifest: dict, root: Path, *, validate: bool) -> None:
+    with TemporaryDirectory(prefix=".review-", dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        staged.write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+        if validate:
+            dataset.load_dataset(staged, root=root)
+        staged.replace(path)
+
+
+def carry_forward_reviews(
+    path: Path, draft: dict, previous_dataset: Path, *, root: Path | str = "."
+) -> dict:
+    """Seed a new version with compatible reviews, or reopen already published progress."""
+    with _review_lock(path):
+        if path.exists():
+            return read_review_progress(path, draft)
+        previous = dataset.parse_manifest(previous_dataset.read_bytes())
+        if previous["dataset_version"] == draft["dataset_version"]:
+            raise ValueError("Carrying forward reviews requires a new dataset_version")
+        manifest = _pending_manifest(draft)
+        if previous["annotation_policy_version"] == draft["annotation_policy_version"]:
+            old_rows = {}
+            for row in previous["samples"]:
+                if not isinstance(row, dict):
+                    raise ValueError("Previous dataset samples must be objects")
+                sample_id = dataset.validate_id(row.get("sample_id"), "previous sample_id")
+                if sample_id in old_rows:
+                    raise ValueError(f"Duplicate previous sample_id {sample_id!r}")
+                old_rows[sample_id] = row
+            for row in manifest["samples"]:
+                old = old_rows.get(row["sample_id"])
+                group = row["split_group_id"]
+                if (
+                    old is not None
+                    and old.get("review_status") == "verified"
+                    and old.get("image_sha256") == row["image_sha256"]
+                    and old.get("split_group_id") == group
+                    and previous["split_groups"].get(group) == manifest["split_groups"][group]
+                ):
+                    instances = old.get("instances")
+                    if not isinstance(instances, list) or not all(
+                        isinstance(item, dict) for item in instances
+                    ):
+                        raise ValueError(f"Invalid previous instances for {row['sample_id']}")
+                    row["instances"] = [
+                        {
+                            field: item.get(field)
+                            for field in ("instance_id", "label", "visibility", "bbox_xyxy")
+                        }
+                        for item in instances
+                    ]
+                    row["review_status"] = "verified"
+        _publish_review_manifest(path, manifest, Path(root).resolve(), validate=True)
+        return manifest
+
+
 def save_review(
     path: Path | str,
     draft: dict,
@@ -161,35 +270,9 @@ def save_review(
     sample, _, _ = dataset.validate_sample(reviewed, root, draft["split_groups"])
     reviewed["instances"] = [asdict(item) for item in sample.instances]
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock = path.with_name(f".{path.name}.lock")
-    lock.touch(exist_ok=False)
-    try:
+    with _review_lock(path):
         exists = path.exists()
-        manifest = json.loads(path.read_bytes()) if exists else _pending_manifest(draft)
-        if exists:
-            draft_rows, published_rows = draft["samples"], manifest["samples"]
-            editable = {"review_status", "instances"}
-            if (
-                manifest | {"samples": None} != draft | {"samples": None}
-                or len(published_rows) != len(draft_rows)
-                or any(
-                    {key: row[key] for key in row.keys() - editable}
-                    != {key: draft_row[key] for key in draft_row.keys() - editable - {"proposals"}}
-                    for row, draft_row in zip(published_rows, draft_rows, strict=True)
-                )
-            ):
-                raise ValueError("The published dataset must refer to the same draft cohort")
+        manifest = read_review_progress(path, draft) if exists else _pending_manifest(draft)
         manifest["samples"][index] = reviewed
-        with TemporaryDirectory(prefix=".review-", dir=path.parent) as directory:
-            staged = Path(directory) / path.name
-            staged.write_text(
-                json.dumps(manifest, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
-                encoding="utf-8",
-            )
-            if not exists:
-                dataset.load_dataset(staged, root=root)
-            staged.replace(path)
-    finally:
-        lock.unlink()
+        _publish_review_manifest(path, manifest, root, validate=not exists)
     return sample

@@ -33,25 +33,22 @@ log, recorded as `modified_fallback`. When the Parquet is missing, fallback
 applies before sidecar validation. With both files present, the loader checks
 their recorded digests and verifies the selected baseline fingerprint.
 
-## Select and inspect views in Jupyter
+## Inspect a variant in memory
 
-With the project environment active, install the optional notebook tools and
-open the notebook from the repository root.
+Use the Python API to inspect a Phase-2 variant before exporting it. In Jupyter,
+display each panel from the same canvas used for PNG export.
 
-```bash
-python -m pip install --group notebook
-jupyter lab notebooks/review_charts.ipynb
+```python
+from IPython.display import Image, display
+
+from rendering.renderer import render_charts
+from rendering.views import load_chart_inputs
+
+inputs = load_chart_inputs("data/processed/injected/bpic2012/<variant_id>")
+role = "both" if inputs.baseline is not None else "modified"
+for chart in render_charts(inputs, role=role, show_candidate_regions=True).values():
+    display(Image(data=chart.png_bytes()))
 ```
-
-In VS Code, select the same project environment as the notebook kernel. The
-`%matplotlib widget` cell in **Review saved charts** uses the widget backend.
-
-In the notebook, choose a discovered variant or set `variant_path`. Run the
-load cell only when switching variants. Edit the `ViewSpec` and `RenderStyle`
-settings, then run the view and display cells. The notebook displays the same
-Agg canvas used by the API and supports baseline/modified panels side by side.
-When the source is missing, it reports the fallback and displays the modified
-chart. Routine inspection keeps all images in memory.
 
 | `ViewSpec.mode` | Scope and options |
 | --- | --- |
@@ -69,12 +66,12 @@ Phase-2 variant starts with fewer complete cases. Use full-log variants as
 the basis for realistic workload density, including all matching events in
 time-window views.
 
-Filters preserve case order from the complete reference log. The notebook shows
-selected counts, blank panels, and crowding diagnostics. Set
+Filters preserve case order from the complete reference log. Each rendered chart
+provides selected counts and diagnostics for blank or crowded panels. Set
 `show_candidate_regions=True` to project Phase-2 regions onto the modified
 panel, including an empty Temporal Gap. Region overlays intersect the displayed
 case rows and UTC axis. A region with `case_scope` set to `all` refers to all
-cases of the saved variant. The cells list injection IDs and change counts.
+cases of the saved variant. Injection IDs and change counts are in the variant manifest.
 Phase 4 verifies visible labels and boxes.
 
 ## Chart settings and density
@@ -127,8 +124,8 @@ for view, style in configurations:
     print(view.mode, {role: chart.counts for role, chart in charts.items()})
 ```
 
-To inspect Batching, open a saved `batch_*` variant in the notebook and choose
-the relevant candidate. The same focused configuration accepts a batch instant
+To inspect Batching, load a saved `batch_*` variant and focus on the relevant
+candidate. The same focused configuration accepts a batch instant
 or interval. A narrower time window can improve horizontal readability while
 preserving every matching event.
 
@@ -165,10 +162,9 @@ The CLI accepts `--role baseline`, `--role modified`, or `--role both` (default)
 Use repeated `--case-id` and `--activity` flags for filters, and `--start-utc`
 and `--end-utc` for time-window mode. `--output-root` overrides the default
 `data/generated/charts` and `--source-root` anchors relative Phase-1 paths.
-Run `python scripts/render_charts.py --help` for all style options. To export
-from the notebook, set `export_role` and run the final cell. Both entry points
-call `rendering.export.export_charts()`, which draws a clean image separately
-from any inspection overlays.
+Run `python scripts/render_charts.py --help` for all style options. The CLI calls
+`rendering.export.export_charts()`, which you can also use from Python. Export
+draws a clean image separately from any inspection overlays.
 
 Each export creates `chart.png` and `rendering.json` under
 `data/generated/charts/<dataset_id>/<variant_id>/<chart_id>/`. Existing chart
@@ -218,17 +214,19 @@ in time for displayed cases and raises for an unmapped case ID.
 the same case and time can differ in inclusion when activities are filtered.
 Phase 4 assesses perceptual visibility and determines final bounding boxes.
 
-Open **Review saved charts** in [the review notebook](../notebooks/review_charts.ipynb).
-Run the draft cell to create or reopen the draft, then open a chart. Select a
+Open [the review notebook](../notebooks/review_charts.ipynb) in the project
+environment with the optional `notebook` dependency group installed. Run the
+two cells to open the cohort and start the widget editor. Select a
 numbered box to see its outline and proposal flags on the original PNG. Check
 its class and visibility, then draw, move, or resize the box as needed.
 Click the square toolbar icon and drag to zoom. Click it again to edit with the
 whole box in view. **Home** restores the full chart. For a missed pattern,
 choose **Add visible pattern**, select a class, and draw its box.
 
-Inspect the full chart, check **Whole chart reviewed**, and click **Save review**.
-Saving writes the reviewed instances in original pixel coordinates to
-`dataset.json` beside `draft.json` and displays eligibility. Saves replace the
+Inspect the full chart and click **Save and next**. Use **Confirm negative and
+next** when there are no target patterns and all proposals have been rejected.
+Both actions write the reviewed instances in original pixel coordinates to
+`dataset.json` beside `draft.json` and display eligibility. Saves replace the
 file atomically and preserve the draft's sample order, image identities, and
 other fixed metadata. Keep `draft.json` for the original proposals.
 See the [experiment guide](dotted_chart_experiments.md#draft-and-review-a-manifest)

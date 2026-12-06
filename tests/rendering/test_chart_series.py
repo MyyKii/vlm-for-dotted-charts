@@ -1,11 +1,28 @@
 import json
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "generate_chart_series.py"
+
+
+def test_comparison_training_plan_budgets_500_new_exports():
+    plan_path = SCRIPT.parents[1] / "configs" / "series" / "comparison-v1-train.json"
+    plan = json.loads(plan_path.read_bytes())
+    jobs = plan["jobs"]
+    assert plan["input"] == "data/processed/BPI_Challenge_2012.parquet"
+    assert len({job["seed"] for job in jobs}) == len(jobs)
+    assert Counter(job["role"] for job in jobs) == {"both": 175, "modified": 75, "baseline": 75}
+    assert Counter(tuple(item["preset"] for item in job["recipe"]) for job in jobs) == {
+        ("gap_medium",): 100,
+        ("batch_small",): 100,
+        ("batch_small", "gap_medium"): 50,
+        (): 75,
+    }
+    assert sum(1 + (job["role"] == "both") for job in jobs) == 500
 
 
 @pytest.fixture
@@ -74,3 +91,61 @@ def test_invalid_later_job_fails_before_writing(series_plan, tmp_path):
     assert result.returncode == 1
     assert "Job 2: Choose exactly one of recipe or recipe_file" in result.stderr
     assert not (tmp_path / "variants").exists()
+
+
+def test_cohort_counts_both_roles_and_reports_shortfalls(series_plan, tmp_path):
+    cohort = tmp_path / "cohort.json"
+    cohort.write_text(
+        json.dumps(
+            {
+                "target_train_charts": 500,
+                "split_groups": {
+                    "fixture-family": "train",
+                    "other": "validation",
+                    "held-out": "test",
+                },
+            }
+        )
+    )
+    result = _run_plan(tmp_path, series_plan, "--cohort", str(cohort), "--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert "fixture-family (train): 3 planned" in result.stdout
+    assert "train: 3 planned / 500 target (-497)" in result.stdout
+    assert "validation: 0 planned / 63 target (-63)" in result.stdout
+    assert "test: 0 planned / 62 target (-62)" in result.stdout
+    assert not (tmp_path / "variants").exists() and not (tmp_path / "charts").exists()
+
+    cohort.write_text(
+        json.dumps({"target_train_charts": 500, "split_groups": {"fixture-family": "train"}})
+    )
+    result = _run_plan(tmp_path, series_plan, "--cohort", str(cohort), "--dry-run")
+    assert result.returncode == 1
+    assert "separate source groups" in result.stderr
+
+
+def test_cross_split_source_in_later_plan_stops_generation(series_plan, source_path, tmp_path):
+    other_source = source_path.with_name("duplicate.parquet")
+    other_source.write_bytes(source_path.read_bytes())
+    provenance = json.loads(source_path.with_suffix(".json").read_bytes())
+    other_source.with_suffix(".json").write_text(
+        json.dumps(provenance | {"split_group_id": "other", "processed_file": other_source.name})
+    )
+    second = tmp_path / "second.json"
+    second.write_text(json.dumps(series_plan | {"input": str(other_source)}))
+    cohort = tmp_path / "cohort.json"
+    cohort.write_text(
+        json.dumps(
+            {
+                "target_train_charts": 5000,
+                "split_groups": {
+                    "fixture-family": "train",
+                    "other": "validation",
+                    "held-out": "test",
+                },
+            }
+        )
+    )
+    result = _run_plan(tmp_path, series_plan, "--config", str(second), "--cohort", str(cohort))
+    assert result.returncode == 1
+    assert "Shared source crosses splits" in result.stderr
+    assert not (tmp_path / "variants").exists() and not (tmp_path / "charts").exists()

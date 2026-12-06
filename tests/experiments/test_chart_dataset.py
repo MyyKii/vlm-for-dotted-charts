@@ -5,9 +5,83 @@ import pytest
 from PIL import Image
 
 from rendering.overlays import draw_boxes
-from rendering.review import draft_dataset
-from training.dataset import TARGET_POLICY_VERSION, load_dataset
+from rendering.review import carry_forward_reviews, draft_dataset, review_overview, save_review
+from training.dataset import TARGET_POLICY_VERSION, load_dataset, split_targets
 from training.runs import RunConfig, evaluate_run
+
+
+def test_expand_cohort_carries_only_bound_reviews(chart, dataset_file, visible_instances, tmp_path):
+    rows = [
+        chart(1, instances=[visible_instances[0] | {"evidence": "legacy"}]),
+        chart(2, instances=[visible_instances[1] | {"visibility": "ambiguous"}]),
+        chart(3),
+        chart(4),
+        chart(5, group="validation-source"),
+        chart(6, group="test-source", status="pending"),
+        chart(7),
+    ]
+    previous_groups = {
+        "demo": "train",
+        "validation-source": "train",
+        "test-source": "test",
+        "old-source": "train",
+    }
+    previous = dataset_file(
+        [
+            *rows[:3],
+            rows[3] | {"image_sha256": "0" * 64},
+            *rows[4:6],
+            rows[6] | {"split_group_id": "old-source"},
+        ],
+        previous_groups,
+    )
+    previous_bytes = previous.read_bytes()
+    draft = json.loads(previous_bytes) | {
+        "dataset_version": "test-v2",
+        "target_train_charts": 5000,
+        "split_groups": previous_groups | {"validation-source": "validation"},
+        "samples": [
+            (row | {"review_status": "pending", "instances": [], "proposals": []})
+            for row in [*rows, chart(8)]
+        ],
+    }
+    output = tmp_path / "test-v2" / "dataset.json"
+    progress = carry_forward_reviews(output, draft, previous, root=tmp_path)
+    assert previous.read_bytes() == previous_bytes
+    assert [row["review_status"] for row in progress["samples"]] == ["verified"] * 3 + [
+        "pending"
+    ] * 5
+    assert progress["samples"][0]["instances"] == [visible_instances[0]]
+    assert not any("proposals" in row for row in progress["samples"])
+    assert all(row["review_status"] == "pending" for row in draft["samples"])
+    assert split_targets(5000) == {"train": 5000, "validation": 625, "test": 625}
+    assert [line.split() for line in review_overview(progress).splitlines()[1:]] == [
+        ["train", "5000", "6", "3", "2"],
+        ["validation", "625", "1", "0", "0"],
+        ["test", "625", "1", "0", "0"],
+    ]
+    extended = load_dataset(output, root=tmp_path)
+    assert len(extended.select("train")) == 2
+    assert len(extended.select("train", allow_unresolved=True)) == 3
+    assert extended.target_train_charts == 5000
+
+    save_review(output, draft, "chart_8", [], whole_chart_reviewed=True, root=tmp_path)
+    after_edit = output.read_bytes()
+    carry_forward_reviews(output, draft, previous, root=tmp_path)
+    assert output.read_bytes() == after_edit
+
+    changed_policy = draft | {"dataset_version": "test-v3", "annotation_policy_version": "v2"}
+    progress = carry_forward_reviews(
+        tmp_path / "test-v3" / "dataset.json", changed_policy, previous, root=tmp_path
+    )
+    assert all(row["review_status"] == "pending" for row in progress["samples"])
+
+    unmoved = tmp_path / "same-version" / "dataset.json"
+    with pytest.raises(ValueError, match="requires a new dataset_version"):
+        carry_forward_reviews(
+            unmoved, draft | {"dataset_version": "test-v1"}, previous, root=tmp_path
+        )
+    assert not unmoved.exists()
 
 
 def test_eligibility_and_overlay(chart, dataset_file, visible_instances, tmp_path):
