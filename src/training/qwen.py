@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import torch
 from PIL import Image
 
-from training.dataset import LABELS, Box, Sample, checked_box
+from training.dataset import Box, Sample, Size, checked_box
 from training.image_space import ImageTransform
 from training.predictions import Detection, parse_detections
 
@@ -50,39 +50,20 @@ def task_prompt(explanations: bool = False) -> str:
     )
 
 
-def user_messages(image: Image.Image, explanations: bool = False) -> list[dict]:
-    """Use only the image and fixed task prompt in the user turn."""
-    return [
-        {
-            "role": "user",
-            "content": [
-                {"type": "image", "image": image},
-                {"type": "text", "text": task_prompt(explanations)},
-            ],
-        }
-    ]
-
-
-def normalized_box(box: Box, transform: ImageTransform) -> list[int]:
-    """Convert a retained original box to integer coordinates on the 0–1000 grid."""
-    mapped = transform.to_input(box)
-    if mapped is None:
-        raise ValueError("Target box falls outside the input view")
-    width, height = transform.input_size
-    x1, y1, x2, y2 = [
-        round(1000 * p / size) for p, size in zip(mapped, (width, height) * 2, strict=True)
-    ]
+def normalize_box(box: Box, size: Size) -> list[int]:
+    """Normalize a box in the caller's image coordinate space to the 0–1000 grid."""
+    x1, y1, x2, y2 = [round(1000 * p / edge) for p, edge in zip(box, size * 2, strict=True)]
     # Keep narrow positive-area targets on the integer grounding grid.
-    return [min(x1, 999), min(y1, 999), max(min(x1, 999) + 1, x2), max(min(y1, 999) + 1, y2)]
+    x1, y1 = min(x1, 999), min(y1, 999)
+    return [x1, y1, max(x1 + 1, x2), max(y1 + 1, y2)]
 
 
-def answer_json(sample: Sample) -> str:
+def build_target_json(sample: Sample) -> str:
     """Serialize confirmed targets from a fully resolved review in the original framing."""
-    if not sample.eligible:
+    if not sample.is_resolved:
         raise ValueError(f"Sample {sample.sample_id} is ineligible for training targets")
-    transform = ImageTransform.resize(sample.size, sample.size)
     patterns = [
-        {"label": item.label, "bbox_2d": normalized_box(item.bbox_xyxy, transform)}
+        {"label": item.label, "bbox_2d": normalize_box(item.bbox_xyxy, sample.size)}
         for item in sample.targets
     ]
     return json.dumps({"patterns": patterns}, ensure_ascii=False, separators=(",", ":"))
@@ -98,13 +79,14 @@ def parse_qwen(text: str, transform: ImageTransform) -> tuple[Detection, ...]:
         raise ValueError("Qwen response is not valid JSON") from error
     if not isinstance(result, dict) or not isinstance(result.get("patterns"), list):
         raise ValueError("Qwen response requires a patterns list")
-    width, height = transform.input_size
     mapped = []
     for item in result["patterns"]:
-        if not isinstance(item, dict) or item.get("label") not in LABELS:
-            raise ValueError("Each Qwen pattern requires a supported label")
+        if not isinstance(item, dict):
+            raise ValueError("Each Qwen pattern must be a JSON object")
         box = checked_box(item.get("bbox_2d"), (1000, 1000), "bbox_2d")
-        input_box = tuple(p * size / 1000 for p, size in zip(box, (width, height) * 2, strict=True))
+        input_box = tuple(
+            p * edge / 1000 for p, edge in zip(box, transform.input_size * 2, strict=True)
+        )
         original = transform.to_original(input_box)
         if original is None:
             raise ValueError("Qwen box falls outside the retained image")
@@ -119,8 +101,12 @@ def prepare_qwen(
     minimum = processor.image_processor.size["shortest_edge"]
     if minimum > config.max_pixels:
         raise ValueError("Qwen max_pixels is below the checkpoint processor minimum")
+    content = [
+        {"type": "image", "image": image},
+        {"type": "text", "text": task_prompt(config.explanations)},
+    ]
     inputs = processor.apply_chat_template(
-        user_messages(image, config.explanations),
+        [{"role": "user", "content": content}],
         tokenize=True,
         add_generation_prompt=True,
         enable_thinking=False,
@@ -148,28 +134,28 @@ def load_qwen_assets(
             f"The Qwen adapter requires base {adapter_config.base_model_name_or_path!r}"
         )
     local = Path(config.model_id).is_dir()
-    stored = adapter_config.revision if adapter_config is not None else None
-    requested = config.revision if config.revision is not None else stored
-    if local and stored is not None:
-        raise ValueError(f"The Qwen adapter requires Hub commit {stored} for {config.model_id!r}")
+    adapter_revision = adapter_config.revision if adapter_config is not None else None
+    requested = config.revision if config.revision is not None else adapter_revision
+    if local and adapter_revision is not None:
+        raise ValueError(
+            f"The Qwen adapter requires Hub commit {adapter_revision} for {config.model_id!r}"
+        )
     revision = None
     if not local:
         if adapter_config is not None and (
-            not isinstance(stored, str) or re.fullmatch(r"[a-f0-9]{40}", stored) is None
+            not isinstance(adapter_revision, str)
+            or re.fullmatch(r"[a-f0-9]{40}", adapter_revision) is None
         ):
             raise ValueError("The Qwen adapter must record a full base commit SHA")
         revision = resolve_revision(config.model_id, revision=requested).resolved
-        if adapter_config is not None and revision != stored:
+        if adapter_config is not None and revision != adapter_revision:
             raise ValueError(
                 f"Qwen base revision {requested!r} resolves to {revision}, "
-                f"but the adapter requires {stored}"
+                f"but the adapter requires {adapter_revision}"
             )
-    model = AutoModelForImageTextToText.from_pretrained(
-        config.model_id, revision=revision, local_files_only=local, **model_options
-    )
-    processor = AutoProcessor.from_pretrained(
-        config.model_id, revision=revision, local_files_only=local
-    )
+    source = {"revision": revision, "local_files_only": local}
+    model = AutoModelForImageTextToText.from_pretrained(config.model_id, **source, **model_options)
+    processor = AutoProcessor.from_pretrained(config.model_id, **source)
     return model, processor, revision
 
 

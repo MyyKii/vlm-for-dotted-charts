@@ -7,10 +7,11 @@ import pytest
 import torch
 from PIL import Image
 
-from scripts.chart_experiment import main
-from training.dataset import TARGET_POLICY_VERSION, load_dataset, prepare_review, save_review
-from training.qwen import QwenConfig, answer_json
-from training.qwen_lora import supervised_inputs
+from rendering.review import prepare_review, save_review
+from scripts.run_chart_experiment import main
+from training.dataset import TARGET_POLICY_VERSION, load_dataset
+from training.qwen import QwenConfig, build_target_json
+from training.qwen_lora import prepare_training_inputs
 from training.runs import RunConfig, evaluate_run, predict, train
 from training.tracking import log_run
 
@@ -67,21 +68,21 @@ def test_offline_smoke_through_regular_commands(
     dataset = load_dataset(manifest, root=tmp_path)
     samples = dataset.select("train", allow_unresolved=True)
     partial, negative, positive, _ = dataset.select("selection")
-    answer = answer_json(partial)
+    answer = build_target_json(partial)
     assert json.loads(answer) == {
         "patterns": [{"label": "temporal_gap", "bbox_2d": [172, 125, 250, 844]}]
     }
-    assert answer_json(negative) == '{"patterns":[]}'
+    assert build_target_json(negative) == '{"patterns":[]}'
     with pytest.raises(ValueError, match="ineligible"):
-        answer_json(samples[0])
+        build_target_json(samples[0])
     with partial.load_image() as image:
-        inputs, _ = supervised_inputs(
+        inputs, _ = prepare_training_inputs(
             tiny_qwen_processor, image, partial, QwenConfig(max_pixels=2048)
         )
     tokenizer = tiny_qwen_processor.tokenizer
     expected_ids = tokenizer(answer, add_special_tokens=False).input_ids
     assert inputs["labels"][0, 1:].tolist() == [*expected_ids, tokenizer.eos_token_id]
-    fixture_answers = iter([answer, answer, answer_json(positive), "invalid reply"])
+    fixture_answers = iter([answer, answer, build_target_json(positive), "invalid reply"])
 
     class FixtureGenerator:
         def to(self, device):
@@ -133,7 +134,7 @@ def test_offline_smoke_through_regular_commands(
     )
     assert "chart_17 (selection) · Review saved · eligible for evaluation" in validation
     assert "chart_19 (selection) · Review saved · unresolved for evaluation" in validation
-    patch_features = DinoDetector.patch_features
+    extract_features = DinoDetector.extract_features
     loss_from_features = DinoDetector.loss_from_features
     encoder_batches = []
     train_targets = []
@@ -141,7 +142,7 @@ def test_offline_smoke_through_regular_commands(
 
     def observe_encoder(model, pixels):
         encoder_batches.append(len(pixels))
-        return patch_features(model, pixels)
+        return extract_features(model, pixels)
 
     def observe_targets(model, features, transforms, targets, unresolved):
         train_targets.extend(targets)
@@ -149,7 +150,7 @@ def test_offline_smoke_through_regular_commands(
         return loss_from_features(model, features, transforms, targets, unresolved)
 
     with monkeypatch.context() as observe:
-        observe.setattr(DinoDetector, "patch_features", observe_encoder)
+        observe.setattr(DinoDetector, "extract_features", observe_encoder)
         observe.setattr(DinoDetector, "loss_from_features", observe_targets)
         run(
             "train",
@@ -191,6 +192,10 @@ def test_offline_smoke_through_regular_commands(
         assert result["target_policy_version"] == TARGET_POLICY_VERSION
         if kind == "qwen":
             assert result["effective_model"]["revision"] == "a" * 40
+            invalid = result["samples"][-1]
+            assert invalid["status"] == "invalid" and invalid["predictions"] == []
+            assert invalid["raw_output"] == "invalid reply"
+            assert invalid["transform"] == result["samples"][0]["transform"]
         else:
             assert result["effective_model"]["backbone_dtype"] == "float32"
             assert result["hardware"]["device"] == "cpu"
@@ -213,6 +218,17 @@ def test_experiment_cli_actions(capsys):
         main(["--help"])
     assert result.value.code == 0
     assert "{validate,train,predict,evaluate}" in capsys.readouterr().out
+
+
+def test_occupied_run_output_fails_before_loading_inputs(tmp_path, monkeypatch):
+    config = RunConfig("missing.json", steps=1)
+    monkeypatch.setattr(RunConfig, "load", lambda _: pytest.fail("Loaded the dataset"))
+    with pytest.raises(FileExistsError, match="Run output already exists"):
+        train(config, tmp_path)
+    with pytest.raises(FileExistsError, match="Run output already exists"):
+        predict(config, tmp_path)
+    with pytest.raises(FileExistsError, match="Run output already exists"):
+        evaluate_run(config, tmp_path / "nonexistent.json", tmp_path)
 
 
 def test_error_overlays_use_validated_predictions_and_stop_at_limit(
@@ -388,15 +404,21 @@ def test_selection_comparison_records_each_run_in_local_mlflow(
         split="train",
         steps=1,
         learning_rate=0.002,
+        gradient_accumulation_steps=2,
         model_options={"model_id": str(tiny_dino), "width_px": 64, "height_px": 32},
     )
     trained = train(training, tmp_path / "trained")
     saved = client.get_run(trained["mlflow_run_id"])
     run_ids.append(saved.info.run_id)
+    train_record = json.loads((tmp_path / "trained" / "run.json").read_text())
     assert saved.data.params["steps"] == "1" and saved.data.params["learning_rate"] == "0.002"
-    assert saved.data.params["effective_batch_size"] == "1"
+    assert saved.data.params["gradient_accumulation_steps"] == "2"
+    assert train_record["effective_batch_size"] == 2
+    for field in ("microbatch_size", "world_size", "effective_batch_size"):
+        assert saved.data.params[field] == str(train_record[field])
+    for field in ("seconds", "charts_per_second"):
+        assert saved.data.metrics[field] == train_record[field]
     assert saved.data.metrics["train_loss_last"] == trained["losses"][-1]
-    assert saved.data.metrics["charts_per_second"] == trained["charts_per_second"]
     predicted = predict(
         replace(training, checkpoint=str(tmp_path / "trained/head.pt")), tmp_path / "predicted"
     )

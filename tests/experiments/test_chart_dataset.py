@@ -5,7 +5,8 @@ import pytest
 from PIL import Image
 
 from rendering.overlays import draw_boxes
-from training.dataset import TARGET_POLICY_VERSION, draft_dataset, load_dataset
+from rendering.review import draft_dataset
+from training.dataset import TARGET_POLICY_VERSION, load_dataset
 from training.runs import RunConfig, evaluate_run
 
 
@@ -228,7 +229,7 @@ def test_draft_references_existing_files_and_remains_pending(chart, tmp_path):
         sample.image_sha256
         == json.loads((directory / "rendering.json").read_text())["image_sha256"]
     )
-    assert sample.review_status == "pending" and not sample.eligible
+    assert sample.review_status == "pending" and not sample.is_resolved
 
 
 def test_source_group_can_use_the_renderer_label(chart, dataset_file, tmp_path):

@@ -253,7 +253,7 @@ for the reusable module interfaces and current limitations.
 ## Dotted Chart Detection Experiments
 
 The DINOv3 and Qwen workflows share one reviewed chart manifest and one
-pixel-space evaluator for Temporal Gap and Batching. `scripts/chart_experiment.py`
+pixel-space evaluator for Temporal Gap and Batching. `scripts/run_chart_experiment.py`
 validates datasets, trains a detection head or Qwen adapter, runs inference,
 and scores saved predictions. See the [experiment guide](docs/dotted_chart_experiments.md)
 for the smoke test, model comparison, and held-out workflow.

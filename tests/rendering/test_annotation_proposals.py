@@ -8,14 +8,14 @@ from rendering.export import export_charts
 from rendering.geometry import PixelGeometry, data_to_pixel
 from rendering.overlays import draw_boxes
 from rendering.renderer import RenderStyle
-from rendering.views import ViewSpec, load_chart_inputs
-from training.dataset import (
+from rendering.review import (
     draft_dataset,
-    load_dataset,
     open_or_create_draft,
     prepare_review,
     save_review,
 )
+from rendering.views import ViewSpec, load_chart_inputs
+from training.dataset import load_dataset
 
 STYLE = RenderStyle(700, 420, 144, marker_size=36, alpha=1, palette="tab10")
 
@@ -135,7 +135,7 @@ def test_draft_guard_applies_to_proposals_and_empty_lists(gap_path, control_path
     assert [len(row["proposals"]) for row in draft["samples"]] == [1, 0, 0]
     path = tmp_path / "draft.json"
     path.write_text(json.dumps(draft))
-    assert all(not sample.eligible for sample in load_dataset(path, root=tmp_path).samples)
+    assert all(not sample.is_resolved for sample in load_dataset(path, root=tmp_path).samples)
     for row in draft["samples"]:
         row["review_status"] = "verified"
         path.write_text(json.dumps(draft))
@@ -204,23 +204,23 @@ def test_review_publishes_instances_and_preserves_original_proposals(
     )
     assert save_review(
         path, draft, positive_id, review, whole_chart_reviewed=True, root=tmp_path
-    ).eligible
+    ).is_resolved
     _, negative = prepare_review(draft, negative_id, root=tmp_path)
     assert negative == []
     assert save_review(
         path, draft, negative_id, negative, whole_chart_reviewed=True, root=tmp_path
-    ).eligible
+    ).is_resolved
     box = (100.0, 110.0, 130.0, 170.0)
     unboxed[0]["bbox_xyxy"] = box
     assert save_review(
         path, draft, ambiguous_id, unboxed, whole_chart_reviewed=True, root=tmp_path
-    ).eligible
+    ).is_resolved
     (reopened,) = load_dataset(path, root=tmp_path).select("train", [ambiguous_id])
     assert reopened.targets[0].bbox_xyxy == box
     unboxed[0]["visibility"] = "ambiguous"
     assert not save_review(
         path, draft, ambiguous_id, unboxed, whole_chart_reviewed=True, root=tmp_path
-    ).eligible
+    ).is_resolved
 
     published = load_dataset(path, root=tmp_path)
     positive, negative = published.select("train")
@@ -236,13 +236,13 @@ def test_review_publishes_instances_and_preserves_original_proposals(
     assert json.dumps(draft).encode() == original_draft
 
     original = path.read_bytes()
-    with pytest.raises(ValueError, match="same draft cohort"):
-        save_review(
-            path,
-            draft | {"dataset_version": "other"},
-            negative_id,
-            [],
-            whole_chart_reviewed=True,
-            root=tmp_path,
-        )
+    reordered = list(reversed(draft["samples"]))
+    extra_metadata = [reordered[-1] | {"unexpected": True}, *draft["samples"][1:]]
+    for changed in (
+        draft | {"dataset_version": "other"},
+        draft | {"samples": reordered},
+        draft | {"samples": extra_metadata},
+    ):
+        with pytest.raises(ValueError, match="same draft cohort"):
+            save_review(path, changed, negative_id, [], whole_chart_reviewed=True, root=tmp_path)
     assert path.read_bytes() == original

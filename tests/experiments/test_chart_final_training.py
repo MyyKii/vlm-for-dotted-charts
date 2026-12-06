@@ -8,7 +8,7 @@ import torch
 
 from training.dataset import load_dataset
 from training.qwen import QwenConfig, generate_qwen, load_qwen_assets, prepare_qwen
-from training.qwen_lora import QLoRAConfig, load_qlora, supervised_inputs
+from training.qwen_lora import QLoRAConfig, load_qlora, prepare_training_inputs
 from training.runs import RunConfig, train
 
 
@@ -33,7 +33,7 @@ def test_qwen_multimodal_training_and_generation_with_tiny_weights(
     device = torch.device("cpu")
     with sample.load_image() as image:
         prompt, _ = prepare_qwen(processor, image, settings)
-        inputs, transform = supervised_inputs(processor, image, sample, settings)
+        inputs, transform = prepare_training_inputs(processor, image, sample, settings)
     assert isinstance(prompt, BatchFeature) and isinstance(inputs, BatchFeature)
     assert transform.input_size == (64, 32)
     size = prompt["input_ids"].shape[1]
@@ -59,7 +59,7 @@ def test_qwen_multimodal_training_and_generation_with_tiny_weights(
     gradients = {name: p.grad.clone() for name, p in model.named_parameters() if p.requires_grad}
     model.zero_grad()
 
-    monkeypatch.setattr("training.runs._device", lambda _: device)
+    monkeypatch.setattr("training.runs._resolve_device", lambda _: device)
     monkeypatch.setattr("training.qwen_lora.load_qlora", lambda *args: (model, processor, {}))
     config = RunConfig(
         str(manifest),
@@ -175,6 +175,12 @@ def test_held_out_examples_cannot_enter_training_and_qlora_requires_cuda(tmp_pat
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("budget", [None, -1, True, 1.5, "1"])
+def test_dinov3_rejects_invalid_cache_budget(budget):
+    with pytest.raises(ValueError, match="dino_feature_cache_mib must be a nonnegative integer"):
+        RunConfig("fixture.json", dino_feature_cache_mib=budget)
+
+
 def test_dinov3_reuses_frozen_features_within_byte_budget(
     chart, dataset_file, visible_instances, tiny_dino, tmp_path, monkeypatch
 ):
@@ -187,32 +193,122 @@ def test_dinov3_reuses_frozen_features_within_byte_budget(
         steps=6,
         model_options={"model_id": str(tiny_dino), "width_px": 64, "height_px": 32},
     )
-    encode = DinoDetector.encode_image
+    encode = DinoDetector.extract_features
     sizes = []
 
-    def observe_encoding(model, image):
-        features, transform = encode(model, image)
-        sizes.append(features.untyped_storage().nbytes())
-        return features, transform
+    def observe_encoding(model, pixels):
+        features = encode(model, pixels)
+        sizes.append(features.numel() * features.element_size())
+        return features
 
-    monkeypatch.setattr(DinoDetector, "encode_image", observe_encoding)
-    monkeypatch.setattr("training.runs.DINO_FEATURE_CACHE_BYTES", 0)
-    baseline = train(config, tmp_path / "uncached")
+    monkeypatch.setattr(DinoDetector, "extract_features", observe_encoding)
+    assert config.dino_feature_cache_mib == 0
+    baseline = train(config, tmp_path / "default")
     assert len(sizes) == 6
+    assert baseline["feature_cache"]["bytes"] == baseline["feature_cache"]["hits"] == 0
     (chart_bytes,) = set(sizes)
 
     sizes.clear()
-    monkeypatch.setattr("training.runs.DINO_FEATURE_CACHE_BYTES", chart_bytes - 1)
-    too_small = train(config, tmp_path / "oversized-entry")
+    disabled = train(replace(config, dino_feature_cache_mib=0), tmp_path / "uncached")
     assert len(sizes) == 6
-    assert too_small["losses"] == pytest.approx(baseline["losses"])
+    assert disabled["feature_cache"] == baseline["feature_cache"]
+    assert disabled["losses"] == pytest.approx(baseline["losses"])
 
     sizes.clear()
-    monkeypatch.setattr("training.runs.DINO_FEATURE_CACHE_BYTES", chart_bytes)
-    cached = train(config, tmp_path / "single-entry")
-    assert len(sizes) == 4
+    cached = train(replace(config, dino_feature_cache_mib=1), tmp_path / "cached")
+    assert len(sizes) == 2
+    assert cached["feature_cache"]["encoder_forwards"] == 2
+    assert cached["feature_cache"]["bytes"] == 2 * chart_bytes <= 1024**2
     assert cached["losses"] == pytest.approx(baseline["losses"])
     assert cached["transforms"] == baseline["transforms"]
+
+
+def test_dinov3_cache_batches_misses_and_retains_independent_grids(
+    chart, dataset_file, visible_instances, tiny_dino, tmp_path, monkeypatch
+):
+    from training.dinov3 import DinoConfig, load_dino
+    from training.runs import _dino_batch_loss
+
+    path = dataset_file([chart(1, instances=visible_instances), chart(2, size=(128, 128))])
+    samples = list(load_dataset(path, root=tmp_path).select("train"))
+    device = torch.device("cpu")
+    model = load_dino(DinoConfig(model_id=str(tiny_dino), width_px=64, height_px=32), device)
+    stats = dict.fromkeys(("bytes", "hits", "misses", "encoder_forwards", "encoder_charts"), 0)
+    cache, transforms = {}, {}
+    byte_budget = 32 * 2 * 4 * 4
+    produced = []
+    extract = model.extract_features
+
+    def observe(pixel_values):
+        grids = extract(pixel_values)
+        produced.append(grids)
+        return grids
+
+    monkeypatch.setattr(model, "extract_features", observe)
+    kwargs = dict(
+        model=model,
+        device=device,
+        transforms=transforms,
+        cache=cache,
+        cache_budget=byte_budget,
+        cache_stats=stats,
+    )
+    _dino_batch_loss(
+        samples, **(kwargs | {"cache_budget": byte_budget - 1, "cache_stats": stats.copy()})
+    )
+    assert not cache
+    produced.clear()
+    initial = _dino_batch_loss(samples, **kwargs)
+    (grid, transform) = cache[samples[0].image_sha256]
+    assert transform == transforms[samples[0].sample_id]
+    assert grid.untyped_storage().nbytes() == byte_budget and grid.dtype == produced[0].dtype
+    assert grid.untyped_storage().data_ptr() != produced[0].untyped_storage().data_ptr()
+    torch.testing.assert_close(grid, produced[0][0])
+
+    initial.backward()
+    gradients = [p.grad.clone() for p in model.head.parameters()]
+    model.zero_grad()
+    transforms.clear()
+    mixed = _dino_batch_loss(samples[::-1], **kwargs)
+    assert list(transforms) == [sample.sample_id for sample in samples[::-1]]
+    torch.testing.assert_close(mixed, initial)
+    mixed.backward()
+    for parameter, gradient in zip(model.head.parameters(), gradients, strict=True):
+        torch.testing.assert_close(parameter.grad, gradient)
+    assert [len(grids) for grids in produced] == [2, 1]
+    assert stats == {
+        "bytes": byte_budget,
+        "hits": 1,
+        "misses": 3,
+        "encoder_forwards": 2,
+        "encoder_charts": 3,
+    }
+
+    model.eval()
+    kwargs["cache_budget"] *= 2
+    with torch.inference_mode():
+        validation = _dino_batch_loss(samples, **kwargs)
+    torch.testing.assert_close(validation, initial)
+    assert len(cache) == 1 and stats["hits"] == 2 and stats["bytes"] == byte_budget
+
+
+@pytest.mark.parametrize(
+    ("invalid_loss", "message"),
+    [(True, "Nonfinite training loss"), (False, "nonfinite gradients")],
+)
+def test_optimizer_rejects_nonfinite_training(invalid_loss, message):
+    from training.runs import _train_steps
+
+    model = torch.nn.Linear(1, 1, bias=False)
+    if not invalid_loss:
+        model.weight.register_hook(lambda gradient: torch.full_like(gradient, float("nan")))
+
+    def batch_loss(batch):
+        prediction = model(torch.ones(1, 1)).sum()
+        return prediction * float("nan") if invalid_loss else prediction
+
+    with pytest.raises(ValueError, match=message):
+        _train_steps(model, iter([[]]), batch_loss, RunConfig("fixture.json", steps=1), 1)
 
 
 def test_nonfinite_validation_leaves_output_available_for_retry(
@@ -229,6 +325,7 @@ def test_nonfinite_validation_leaves_output_available_for_retry(
         root=str(tmp_path),
         steps=1,
         microbatch_size=2,
+        dino_feature_cache_mib=1,
         validation_ids=["chart_3", "chart_4", "chart_5"],
         model_options={"model_id": str(tiny_dino), "width_px": 64, "height_px": 32},
     )
@@ -259,6 +356,15 @@ def test_nonfinite_validation_leaves_output_available_for_retry(
     result = train(config, output)
     assert [count for count, _ in validation] == [2, 1]
     assert result["validation_loss"] == pytest.approx(sum(n * loss for n, loss in validation) / 3)
+    stats = result["feature_cache"]
+    training_stats = {
+        "hits": 0,
+        "misses": 2,
+        "bytes": 2 * 32 * 2 * 4 * 4,
+        "encoder_forwards": 1,
+        "encoder_charts": 2,
+    }
+    assert stats == training_stats | {"per_rank": [training_stats]}
     assert (output / "head.pt").is_file()
 
 

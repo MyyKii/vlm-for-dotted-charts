@@ -7,7 +7,7 @@ scripts/
 ├── prepare_event_log.py    Standardize source logs and save Parquet with provenance
 ├── inject_patterns.py      Create controlled variants and record candidate regions
 ├── render_charts.py        Export clean chart.png and rendering.json pairs
-└── chart_experiment.py    Validate datasets, train models, predict, and evaluate
+└── run_chart_experiment.py    Validate datasets, train models, predict, and evaluate
 src/
 ├── data/
 │   ├── event_logs/         Load, validate, and store event logs
@@ -206,7 +206,10 @@ decoded RGB images, including differently encoded copies. A schema v1
 manifest needs a new draft and review against the bound PNGs. Generate fresh
 predictions for the new manifest.
 
-`ChartDataset.select()` returns verified, fully resolved samples in manifest
+`rendering.review` builds drafts, prepares proposals, and publishes reviews.
+`training.dataset.load_dataset()` validates the resulting manifest for all
+consumers. `ChartDataset.select()` returns fully resolved (`Sample.is_resolved`)
+samples in manifest
 order or the exact order of the supplied `sample_ids`. A `Sample` provides
 `load_image()` for RGB pixels and `targets` for confirmed labels and boxes.
 Use `partial` with a box when the class is certain and the box covers the
@@ -254,6 +257,7 @@ the saved `predictions.json`.
 | `steps` | Positive number of optimizer updates. Required for `train`, which uses `split: "train"`. |
 | `learning_rate`, `gradient_accumulation_steps` | AdamW learning rate and microbatches per update. Defaults are `0.001` and `1`. |
 | `microbatch_size` | Charts per device in each training forward pass. Defaults to `1`. Qwen training uses `1`. |
+| `dino_feature_cache_mib` | DINOv3 feature tensor budget in MiB of host RAM per rank. The default `0` disables the cache. Use a positive integer to enable it for CPU or GPU training. |
 | `distributed` | Enable DINOv3 distributed training under `torchrun`. Defaults to `false`. |
 | `validation_ids` | Optional list of eligible validation samples for one final mean-loss calculation after training. |
 | `overlay_limit` | Maximum number of error images written by evaluation. The default is `16`. Set `0` to skip them. |
@@ -282,8 +286,8 @@ or add your reviewed smoke subset.
 ```
 
 ```bash
-python scripts/chart_experiment.py validate --config dino-train.json
-python scripts/chart_experiment.py train --config dino-train.json --output outputs/dino-head
+python scripts/run_chart_experiment.py validate --config dino-train.json
+python scripts/run_chart_experiment.py train --config dino-train.json --output outputs/dino-head
 ```
 
 Save the prediction config as `dino-predict.json`. For a comparison run,
@@ -301,10 +305,10 @@ set `split` to `selection` and use the same chart IDs as Qwen.
 ```
 
 ```bash
-python scripts/chart_experiment.py predict --config dino-predict.json \
+python scripts/run_chart_experiment.py predict --config dino-predict.json \
   --output outputs/dino-predictions
 
-python scripts/chart_experiment.py evaluate --config dino-predict.json \
+python scripts/run_chart_experiment.py evaluate --config dino-predict.json \
   --predictions outputs/dino-predictions/predictions.json --output outputs/dino-scores
 ```
 
@@ -365,7 +369,7 @@ four charts for this example. The Hub checkpoint requires approved access.
 ```
 
 ```bash
-CUDA_VISIBLE_DEVICES=2 python scripts/chart_experiment.py train \
+CUDA_VISIBLE_DEVICES=2 python scripts/run_chart_experiment.py train \
   --config dino-vitl-smoke.json --output outputs/dino-vitl-smoke
 ```
 
@@ -388,7 +392,7 @@ allocation, use the following command. [PyTorch torchrun](https://docs.pytorch.o
 
 ```bash
 CUDA_VISIBLE_DEVICES=2,3 torchrun --standalone --nproc-per-node=2 \
-  scripts/chart_experiment.py train --config dino-ddp.json --output outputs/dino-ddp
+  scripts/run_chart_experiment.py train --config dino-ddp.json --output outputs/dino-ddp
 ```
 
 Under Slurm, request the GPUs for the task and launch `torchrun` inside the
@@ -396,10 +400,13 @@ allocation. For multiple nodes, let the cluster launcher supply the node
 count and rendezvous settings. Use `"device": "cpu"` with the same
 single-node `torchrun` command for a local Gloo check.
 
-The effective batch size is `microbatch_size × gradient_accumulation_steps ×
-world_size`. Each seeded shuffle drops an incomplete global microbatch.
-Select at least `microbatch_size × world_size` verified training charts. Rank zero runs
-final validation, writes `head.pt` and `run.json`, and logs to MLflow. Use
+The global microbatch contains `microbatch_size × world_size` charts. Select
+at least that many verified training charts. Each seeded shuffle drops an
+incomplete global microbatch. Multiplying the global microbatch size by
+`gradient_accumulation_steps` gives the effective batch size per optimizer
+step. Each rank processes its slice and reports training statistics. Rank zero
+merges the transforms, unwraps the head, runs final validation, writes
+`head.pt` and `run.json`, and logs to MLflow. Use
 `outputs/dino-ddp/head.pt` with the regular single-device `predict` command.
 
 ### Run Qwen zero-shot
@@ -418,10 +425,10 @@ to load the configured checkpoint. The example uses CUDA.
 ```
 
 ```bash
-python scripts/chart_experiment.py predict --config qwen-zero-shot.json \
+python scripts/run_chart_experiment.py predict --config qwen-zero-shot.json \
   --output outputs/qwen-zero-shot
 
-python scripts/chart_experiment.py evaluate --config qwen-zero-shot.json \
+python scripts/run_chart_experiment.py evaluate --config qwen-zero-shot.json \
   --predictions outputs/qwen-zero-shot/predictions.json --output outputs/qwen-zero-shot-scores
 ```
 
@@ -458,7 +465,7 @@ image size, and peak VRAM before increasing the budget.
 ```
 
 ```bash
-python scripts/chart_experiment.py train --config qwen-train.json --output outputs/qwen-qlora
+python scripts/run_chart_experiment.py train --config qwen-train.json --output outputs/qwen-qlora
 ```
 
 To score the result, save the zero-shot configuration above as
@@ -467,10 +474,10 @@ Use the same base model and image settings as training. Then run the same
 prediction and evaluation actions with the adapter config.
 
 ```bash
-python scripts/chart_experiment.py predict --config qwen-adapter.json \
+python scripts/run_chart_experiment.py predict --config qwen-adapter.json \
   --output outputs/qwen-adapter-predictions
 
-python scripts/chart_experiment.py evaluate --config qwen-adapter.json \
+python scripts/run_chart_experiment.py evaluate --config qwen-adapter.json \
   --predictions outputs/qwen-adapter-predictions/predictions.json \
   --output outputs/qwen-adapter-scores
 ```
@@ -503,15 +510,18 @@ created, so the same output path can be retried.
 input dimensions, and the content rectangle inside any padding. `to_input()`
 maps original boxes into the raster used by the model. `to_original()` clips
 against the content rectangle and maps the surviving boxes back. Prediction
-artifacts and evaluation always use original PNG pixels.
+artifacts and evaluation always use original PNG pixels. Applying a transform
+returns an independently owned image, including an identity transform.
 
 ### DINOv3 detection head
 
-`DinoDetector.prepare()` keeps the aspect ratio with white padding and
-normalizes the RGB tensor. `patch_features()` runs the frozen encoder in
+`DinoDetector.preprocess_image()` keeps the aspect ratio with white padding and
+normalizes the RGB tensor. `extract_features()` runs the frozen encoder in
 evaluation mode and removes the CLS and register tokens. At the default
-resolution, the ViT-B/16 spatial grid is `32 × 64`. `encode_image()` returns
-that grid and its image transform. `loss_from_features()` trains the head
+resolution, the ViT-B/16 spatial grid is `32 × 64`. The same batch path
+prepares one or more charts and passes each transform to `loss_from_features()`.
+The runner records image transformations by sample ID, including across ranks.
+The loss trains the head
 using a class score, center offsets, and log box dimensions per patch slot.
 It assigns nearby free slots for confirmed same-class boxes. For an ambiguous
 box, it omits negative focal-loss targets of that class on patches that
@@ -521,10 +531,18 @@ still contribute to focal loss and smooth L1 box regression. Focal loss is
 normalized by the number of confirmed assignments, with a minimum divisor
 of one.
 
-For one-chart CPU microbatches, `train()` caches frozen feature tensors when
-the training budget can revisit a PNG hash. It stores the tensors and their
-transforms by image hash as it encounters them. The run-local budget is
-`64 MiB` of tensor storage. Each run starts empty. `DinoDetector.predict()`
+The 20-step pilot config uses `dino_feature_cache_mib: 0` and passes fresh features
+directly to the head. Set `"dino_feature_cache_mib": 64` in older CPU configs
+to retain the previous automatic budget. A budget of `1024` with two DDP
+ranks allows up to 2 GiB of feature tensors in host RAM. The cache stores
+independent CPU tensors in the encoder's original precision and their
+transforms by image hash. Each run starts empty. Cache misses share one
+encoder pass per batch. Final validation can reuse entries. Only training
+adds them. The `feature_cache` record contains training-only hits, misses,
+tensor bytes, encoder forwards, and encoder chart visits, with totals and
+per-rank counts. These numbers share the scope of `training_seconds` and
+`charts_per_second`.
+`DinoDetector.predict()`
 runs the detector and `decode()` applies the score threshold and per-class
 non-maximum suppression before returning boxes in original pixels.
 [CPU cache profile](change_logs/2026-12-04T09-41-04Z_cache-repeated-dinov3-features.md)
@@ -538,13 +556,13 @@ device. `generate_qwen()` decodes the assistant continuation. `parse_qwen()`
 validates its `patterns` list and maps each `bbox_2d` from the `0–1000` input
 grid back to original pixels. A verified negative has the target
 `{"patterns": []}`. For a box `[720, 120, 840, 1080]` on a `2400 × 1200`
-PNG, `answer_json()` generates `bbox_2d: [300, 100, 350, 900]` for the full
+PNG, `build_target_json()` generates `bbox_2d: [300, 100, 350, 900]` for the full
 image framing.
 
 `load_qlora()` loads the base in double-quantized NF4 and trains LoRA on the
 requested language projections, defaulting to `q_proj` and `v_proj` with
 rank `8` and alpha `16`. Compute precision is bfloat16 if CUDA reports
-support and float16 otherwise. `supervised_inputs()` appends the answer
+support and float16 otherwise. `prepare_training_inputs()` appends the answer
 tokens and EOS to the full prompt and image inputs. The language-model head
 projects the answer suffix plus the preceding prompt position, which predicts
 the first answer token. The training loss supervises the assistant answer
@@ -561,13 +579,18 @@ through EOS. The training artifact is a PEFT `adapter/` directory.
 | `predict` | `run.json` and `predictions.json` with the ordered sample IDs, transforms, elapsed times, and detections. Qwen rows retain the generated reply for inspection. |
 | `evaluate` | `metrics.json`, `run.json`, and up to `overlay_limit` original-size error overlays in `errors/`. Ground truth is green and predictions are red. |
 
+Use a new output directory for each run. Train, predict, and evaluate check
+the output path before validating the manifest.
+
 `evaluate_run()` requires the same dataset version, annotation policy, manifest
 checksum, split, ordered sample IDs, and target policy as the prediction run.
 The run identity records `target_policy_version: "confirmed-boxes-v1"` for
 confirmed visible and localized partial targets. Regenerate predictions that
 predate this field. Evaluation takes model
 settings, device, checkpoint, and seed from the saved predictions. Overlays
-for invalid replies show the ground truth. `metrics.evaluate()` reports
+for invalid replies show the ground truth. Invalid Qwen replies keep their
+raw text and image transform in `predictions.json` for diagnosis.
+`metrics.evaluate()` reports
 per-class precision, recall and F1 for chart presence and instance
 localization. The primary localization result is `instance_level` at
 IoU ≥ 0.5. The same saved predictions also produce `instance_level_iou_75`
@@ -584,8 +607,11 @@ and scalars and stores the run record with references to local artifacts.
 For training, check `effective_model.backbone_dtype`, `effective_batch_size`,
 `training_seconds`, and `charts_per_second` in `run.json`. Throughput counts
 all training chart visits and uses the slowest rank's training time in DDP.
+MLflow takes the batch sizes, rank count, elapsed time, and throughput from
+the same record.
 The `hardware.per_rank` entries identify each worker's device and its peak
-PyTorch CUDA allocation in bytes. A tracking failure leaves local results
+PyTorch CUDA allocation in bytes. Rank zero's peak includes final validation
+when configured. A tracking failure leaves local results
 and adds `tracking_error` to the run record.
 
 Use `validation` to tune the experiment settings. Compare DINOv3 and zero-shot

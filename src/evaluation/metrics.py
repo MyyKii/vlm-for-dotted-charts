@@ -55,16 +55,13 @@ class _Counts:
         self.fn += targets - matches
 
     def metrics(self) -> dict:
-        precision = self.tp / (self.tp + self.fp) if self.tp + self.fp else 0.0
-        recall = self.tp / (self.tp + self.fn) if self.tp + self.fn else 0.0
-        denominator = 2 * self.tp + self.fp + self.fn
         return {
             "tp": self.tp,
             "fp": self.fp,
             "fn": self.fn,
-            "precision": precision,
-            "recall": recall,
-            "f1": 2 * self.tp / denominator if denominator else 0.0,
+            "precision": self.tp / max(1, self.tp + self.fp),
+            "recall": self.tp / max(1, self.tp + self.fn),
+            "f1": 2 * self.tp / max(1, 2 * self.tp + self.fp + self.fn),
         }
 
 
@@ -83,17 +80,17 @@ def predictions_for_sample(row: dict, sample: Sample) -> tuple[tuple[Detection, 
 
 def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
     """Score one complete prediction set against the same eligible sample IDs."""
-    samples_by_id = {sample.sample_id: sample for sample in samples}
-    if not samples or len(samples_by_id) != len(samples) or any(not s.eligible for s in samples):
+    sample_ids = {sample.sample_id for sample in samples}
+    if not samples or len(sample_ids) != len(samples) or any(not s.is_resolved for s in samples):
         raise ValueError("Evaluation requires unique eligible samples")
     by_id = {}
     for row in rows:
         sample_id = row.get("sample_id") if isinstance(row, dict) else None
-        if not isinstance(sample_id, str) or sample_id not in samples_by_id or sample_id in by_id:
+        if not isinstance(sample_id, str) or sample_id not in sample_ids or sample_id in by_id:
             raise ValueError(f"Unknown or duplicate prediction sample_id {sample_id!r}")
         by_id[sample_id] = row
-    if set(by_id) != samples_by_id.keys():
-        raise ValueError(f"Missing predictions for {sorted(samples_by_id.keys() - by_id.keys())}")
+    if missing := sample_ids - by_id.keys():
+        raise ValueError(f"Missing predictions for {sorted(missing)}")
 
     chart = {label: _Counts() for label in LABELS}
     instance = {label: _Counts() for label in LABELS}
@@ -107,9 +104,9 @@ def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
         if error is not None:
             invalid_outputs.append({"sample_id": sample.sample_id, "error": error})
         targets = sample.targets
-        if not targets:
-            negative_count += 1
-            negative_charts_with_fp += bool(detections)
+        is_negative = not targets
+        negative_count += is_negative
+        negative_charts_with_fp += is_negative and bool(detections)
         matches = []
         for label in LABELS:
             truth = [item for item in targets if item.label == label]
@@ -125,7 +122,7 @@ def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
             strict_instance[label].update(
                 len(_assign(overlaps, STRICT_IOU_THRESHOLD)), len(truth), len(found)
             )
-            if not targets:
+            if is_negative:
                 negative_fp[label] += len(found)
             matches.extend(
                 {

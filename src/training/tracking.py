@@ -34,37 +34,23 @@ def log_run(uri: str | None, experiment: str, record: dict, metrics: dict[str, f
         run_id = client.create_run(
             experiment_id, tags=tags, run_name=f"{family}-{action}"
         ).info.run_id
-        params = {
-            name: record[name]
-            for name in (
-                "dataset_version",
-                "dataset_sha256",
-                "split",
-                "annotation_policy_version",
-                "target_policy_version",
-            )
-        }
-        config = record["config"]
-        params.update({name: config[name] for name in ("seed", "device", "checkpoint")})
+        run_fields = (
+            "dataset_version",
+            "dataset_sha256",
+            "split",
+            "annotation_policy_version",
+            "target_policy_version",
+        )
+        config_fields = ("seed", "device", "checkpoint")
         if action == "train":
-            params.update(
-                {
-                    name: config[name]
-                    for name in ("steps", "learning_rate", "gradient_accumulation_steps")
-                }
-            )
-            params.update(
-                {
-                    name: record[name]
-                    for name in ("microbatch_size", "world_size", "effective_batch_size")
-                }
-            )
+            run_fields += ("microbatch_size", "world_size", "effective_batch_size")
+            config_fields += ("steps", "learning_rate", "gradient_accumulation_steps")
+        params = {name: record[name] for name in run_fields}
+        params.update((name, record["config"][name]) for name in config_fields)
         params.update(
-            {
-                key: value
-                for key, value in record["effective_model"].items()
-                if key != "prompt" and isinstance(value, (str, int, float, bool))
-            }
+            (key, value)
+            for key, value in record["effective_model"].items()
+            if key != "prompt" and isinstance(value, (str, int, float, bool))
         )
         peak = record.get("hardware", {}).get("peak_vram_bytes")
         if peak is not None:

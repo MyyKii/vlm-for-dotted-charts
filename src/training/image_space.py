@@ -50,13 +50,14 @@ class ImageTransform:
         if image.size != self.original_size:
             raise ValueError("Image dimensions differ from the transform")
         x1, y1, x2, y2 = self.content_xyxy
-        result = (
-            image.convert("RGB")
-            .crop(self.crop_xyxy)
-            .resize((x2 - x1, y2 - y1), Image.Resampling.BICUBIC)
-        )
+        content_size = (x2 - x1, y2 - y1)
+        result = image if image.mode == "RGB" else image.convert("RGB")
+        if self.crop_xyxy != (0, 0, *image.size):
+            result = result.crop(self.crop_xyxy)
+        if result.size != content_size:
+            result = result.resize(content_size, Image.Resampling.BICUBIC)
         if result.size == self.input_size:
-            return result
+            return result.copy() if result is image else result
         canvas = Image.new("RGB", self.input_size, "white")
         canvas.paste(result, (x1, y1))
         return canvas

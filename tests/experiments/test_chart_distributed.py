@@ -36,7 +36,7 @@ def test_torchrun_selects_cuda_by_local_rank(monkeypatch):
     }.items():
         monkeypatch.setenv(key, value)
     calls = []
-    monkeypatch.setattr("training.runs._device", torch.device)
+    monkeypatch.setattr("training.runs._resolve_device", torch.device)
     monkeypatch.setattr(torch.cuda, "set_device", lambda device: calls.append(device))
     monkeypatch.setattr(
         torch.distributed,
@@ -71,7 +71,9 @@ def test_two_torchrun_workers_match_single_device_and_publish_once(
     monkeypatch.setenv("MLFLOW_ENABLE_TELEMETRY", "false")
     monkeypatch.setenv("GLOO_SOCKET_IFNAME", "lo0" if sys.platform == "darwin" else "lo")
     options = ([], visible_instances[:1], visible_instances[1:], visible_instances)
-    samples = [chart(i, instances=options[i % 4]) for i in range(1, 6)]
+    samples = [
+        chart(i, size=(128 + 8 * i, 64 + 2 * i), instances=options[i % 4]) for i in range(1, 6)
+    ]
     samples.append(chart(6, group="validation", instances=visible_instances))
     manifest = dataset_file(samples, {"demo": "train", "validation": "validation"})
     uri = f"sqlite:///{tmp_path / 'tracking.db'}"
@@ -84,6 +86,7 @@ def test_two_torchrun_workers_match_single_device_and_publish_once(
         "root": str(tmp_path),
         "steps": 2,
         "gradient_accumulation_steps": 2,
+        "dino_feature_cache_mib": 1,
         "model_options": {"model_id": str(tiny_dino), "width_px": 64, "height_px": 32},
         "validation_ids": ["chart_6"],
     }
@@ -107,7 +110,7 @@ def test_two_torchrun_workers_match_single_device_and_publish_once(
             "torch.distributed.run",
             "--standalone",
             "--nproc-per-node=2",
-            "scripts/chart_experiment.py",
+            "scripts/run_chart_experiment.py",
             "train",
             "--config",
             str(config),
@@ -125,6 +128,11 @@ def test_two_torchrun_workers_match_single_device_and_publish_once(
     record = json.loads((output / "run.json").read_text())
     assert record["world_size"] == 2 and record["microbatch_size"] == 2
     assert record["effective_batch_size"] == 8
+    cache = record["feature_cache"]
+    assert cache["hits"] > 0 and cache["hits"] + cache["misses"] == 16
+    assert len(cache["per_rank"]) == 2
+    assert all(0 < worker["bytes"] <= 1024**2 for worker in cache["per_rank"])
+    assert all(worker["hits"] + worker["misses"] == 8 for worker in cache["per_rank"])
     assert record["charts_per_second"] * record["training_seconds"] == pytest.approx(16)
     assert [(item["rank"], item["device"]) for item in record["hardware"]["per_rank"]] == [
         (0, "cpu"),
@@ -136,7 +144,7 @@ def test_two_torchrun_workers_match_single_device_and_publish_once(
     reference = tmp_path / "single-device"
     settings = RunConfig(**shared, microbatch_size=4)
     single = train(settings, reference)
-    assert set(record["transforms"]) == set(single["transforms"])
+    assert record["transforms"] == json.loads((reference / "run.json").read_text())["transforms"]
     assert record["losses"] == pytest.approx(single["losses"])
     assert record["validation_loss"] == pytest.approx(single["validation_loss"])
     state = torch.load(output / "head.pt", weights_only=True)["state_dict"]

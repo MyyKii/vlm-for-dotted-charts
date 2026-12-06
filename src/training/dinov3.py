@@ -1,5 +1,6 @@
 """Frozen DINOv3 features and a compact spatial detection head."""
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import ceil, floor
@@ -60,7 +61,7 @@ def _check_backbone_dtype(name: str, device: torch.device) -> torch.dtype:
     return dtype
 
 
-def _grid(rows: int, columns: int, device: torch.device) -> Tensor:
+def _patch_centers(rows: int, columns: int, device: torch.device) -> Tensor:
     y = (torch.arange(rows, device=device, dtype=torch.float32) + 0.5) / rows
     x = (torch.arange(columns, device=device, dtype=torch.float32) + 0.5) / columns
     yy, xx = torch.meshgrid(y, x, indexing="ij")
@@ -93,16 +94,16 @@ class DinoDetector(nn.Module):
         with torch.no_grad():
             self.head[-1].bias.view(len(LABELS), 5)[:, 0].fill_(-4.6)
 
-    def prepare(self, image: Image.Image) -> tuple[Tensor, ImageTransform]:
+    def preprocess_image(self, image: Image.Image) -> tuple[Tensor, ImageTransform]:
         """Normalize one chart into a batched FP32 CPU tensor and its transform."""
         transform = ImageTransform.resize(
             image.size, (self.config.width_px, self.config.height_px), letterbox=True
         )
-        with transform.apply(image) as raster:
-            pixels = normalize(pil_to_tensor(raster).float().div_(255), self.mean, self.std)
+        with transform.apply(image) as prepared:
+            pixels = normalize(pil_to_tensor(prepared).float().div_(255), self.mean, self.std)
         return pixels.unsqueeze(0), transform
 
-    def patch_features(self, pixels: Tensor) -> Tensor:
+    def extract_features(self, pixels: Tensor) -> Tensor:
         """Return the patch grid [batch, channels, rows, columns] with the prefix removed."""
         rows, columns = pixels.shape[-2] // self.patch_size, pixels.shape[-1] // self.patch_size
         self.encoder.eval()
@@ -117,23 +118,12 @@ class DinoDetector(nn.Module):
         return tokens.transpose(1, 2).reshape(len(pixels), -1, rows, columns)
 
     def forward(self, pixels: Tensor) -> Tensor:
-        return self._scores(self.patch_features(pixels))
+        return self._head_outputs_from_features(self.extract_features(pixels))
 
-    def _scores(self, features: Tensor) -> Tensor:
-        scores = self.head(features.float())
-        batch, _, rows, columns = scores.shape
-        return scores.reshape(batch, len(LABELS), 5, rows, columns).permute(0, 1, 3, 4, 2)
-
-    def encode_image(self, image: Image.Image) -> tuple[Tensor, ImageTransform]:
-        """Return frozen patch features and their mapping to the original chart."""
-        pixels, transform = self.prepare(image)
-        return self.patch_features(pixels), transform
-
-    def loss(
-        self, image: Image.Image, targets: Sequence[Instance]
-    ) -> tuple[Tensor, ImageTransform]:
-        features, transform = self.encode_image(image)
-        return self.loss_from_features(features, (transform,), (targets,)), transform
+    def _head_outputs_from_features(self, features: Tensor) -> Tensor:
+        head_outputs = self.head(features.float())
+        batch, _, rows, columns = head_outputs.shape
+        return head_outputs.reshape(batch, len(LABELS), 5, rows, columns).permute(0, 1, 3, 4, 2)
 
     def loss_from_features(
         self,
@@ -143,34 +133,37 @@ class DinoDetector(nn.Module):
         unresolved: Sequence[Sequence[Instance]] | None = None,
     ) -> Tensor:
         """Average the per-chart losses for a batch of frozen patch grids."""
-        scores = self._scores(features)
-        grid = _grid(*scores.shape[2:4], scores.device)
+        head_outputs = self._head_outputs_from_features(features)
+        patch_centers = _patch_centers(*head_outputs.shape[2:4], head_outputs.device)
         if unresolved is None:
-            unresolved = ((),) * len(scores)
+            unresolved = ((),) * len(head_outputs)
         return torch.stack(
             [
-                self._chart_loss(chart, grid, transform, instances, ignored)
+                self._chart_loss(chart, patch_centers, transform, instances, ignored)
                 for chart, transform, instances, ignored in zip(
-                    scores, transforms, targets, unresolved, strict=True
+                    head_outputs, transforms, targets, unresolved, strict=True
                 )
             ]
         ).mean()
 
     @staticmethod
     def _chart_loss(
-        scores: Tensor,
-        grid: Tensor,
+        head_outputs: Tensor,
+        patch_centers: Tensor,
         transform: ImageTransform,
         targets: Sequence[Instance],
         unresolved: Sequence[Instance],
     ) -> Tensor:
-        rows, columns = scores.shape[1:3]
-        scores = scores.reshape(len(LABELS), -1, 5)
-        expected = torch.zeros_like(scores)
+        rows, columns = head_outputs.shape[1:3]
+        head_outputs = head_outputs.reshape(len(LABELS), -1, 5)
+        target_values = torch.zeros_like(head_outputs)
         width, height = transform.input_size
+        for label, count in Counter(item.label for item in targets).items():
+            if count > rows * columns:
+                raise ValueError(f"Input patch grid has too few targets for {label}")
         for item in targets:
             x1, y1, x2, y2 = transform.to_input(item.bbox_xyxy)
-            box = scores.new_tensor(
+            box = head_outputs.new_tensor(
                 [
                     (x1 + x2) / (2 * width),
                     (y1 + y2) / (2 * height),
@@ -178,54 +171,57 @@ class DinoDetector(nn.Module):
                     (y2 - y1) / height,
                 ]
             )
-            klass = LABELS.index(item.label)
-            occupied = expected[klass, :, 0].bool()
-            if occupied.all():
-                raise ValueError(f"Input patch grid has too few targets for {item.label}")
-            distance = (grid - box[:2]).square().sum(dim=-1).masked_fill(occupied, torch.inf)
-            slot = distance.argmin()
-            expected[klass, slot, 0] = 1
-            expected[klass, slot, 1:3] = box[:2] - grid[slot]
-            expected[klass, slot, 3:] = box[2:].log()
-        logits, labels = scores[..., 0], expected[..., 0]
-        positive = labels.bool()
+            class_idx = LABELS.index(item.label)
+            assigned_patches = target_values[class_idx, :, 0].bool()
+            distance = (patch_centers - box[:2]).square().sum(dim=-1)
+            patch_idx = distance.masked_fill(assigned_patches, torch.inf).argmin()
+            target_values[class_idx, patch_idx, 0] = 1
+            target_values[class_idx, patch_idx, 1:3] = box[:2] - patch_centers[patch_idx]
+            target_values[class_idx, patch_idx, 3:] = box[2:].log()
+        class_logits, class_targets = head_outputs[..., 0], target_values[..., 0]
+        positive_mask = class_targets.bool()
         if unresolved:
-            ignore = torch.zeros(
-                (len(LABELS), rows, columns), dtype=torch.bool, device=scores.device
+            ignore_mask = torch.zeros(
+                (len(LABELS), rows, columns), dtype=torch.bool, device=head_outputs.device
             )
             patch_width, patch_height = width / columns, height / rows
             for item in unresolved:
-                klass = LABELS.index(item.label)
+                class_idx = LABELS.index(item.label)
                 if item.bbox_xyxy is None:
-                    ignore[klass] = True
+                    ignore_mask[class_idx] = True
                 elif (box := transform.to_input(item.bbox_xyxy)) is not None:
                     x1, y1, x2, y2 = box
                     # Round outward to include every patch with positive-area overlap.
-                    ignore[
-                        klass,
+                    ignore_mask[
+                        class_idx,
                         floor(y1 / patch_height) : ceil(y2 / patch_height),
                         floor(x1 / patch_width) : ceil(x2 / patch_width),
                     ] = True
-            valid = ~ignore.flatten(1) | positive
-            logits, labels = logits[valid], labels[valid]
-        loss = sigmoid_focal_loss(logits, labels, reduction="sum") / max(1, len(targets))
-        if positive.any():
-            loss = loss + F.smooth_l1_loss(scores[positive][:, 1:], expected[positive][:, 1:])
+            classification_mask = ~ignore_mask.flatten(1) | positive_mask
+            class_logits = class_logits[classification_mask]
+            class_targets = class_targets[classification_mask]
+        loss = sigmoid_focal_loss(class_logits, class_targets, reduction="sum") / max(
+            1, len(targets)
+        )
+        if targets:
+            loss = loss + F.smooth_l1_loss(
+                head_outputs[positive_mask][:, 1:], target_values[positive_mask][:, 1:]
+            )
         return loss
 
-    def decode(self, scores: Tensor, transform: ImageTransform) -> tuple[Detection, ...]:
-        if not torch.isfinite(scores).all():
+    def decode(self, head_outputs: Tensor, transform: ImageTransform) -> tuple[Detection, ...]:
+        if not torch.isfinite(head_outputs).all():
             raise ValueError("DINOv3 head returned nonfinite scores or offsets")
-        rows, columns = scores.shape[1:3]
-        grid = _grid(rows, columns, scores.device)
+        rows, columns = head_outputs.shape[1:3]
+        patch_centers = _patch_centers(rows, columns, head_outputs.device)
         width, height = transform.input_size
         detections = []
-        for label, values in zip(LABELS, scores.reshape(len(LABELS), -1, 5), strict=True):
+        for label, values in zip(LABELS, head_outputs.reshape(len(LABELS), -1, 5), strict=True):
             confidence = values[:, 0].sigmoid()
             keep = confidence >= self.config.score_threshold
-            centers = grid[keep] + values[keep, 1:3]
+            centers = patch_centers[keep] + values[keep, 1:3]
             radii = values[keep, 3:].clamp(-20, 0).exp() / 2
-            boxes = torch.cat((centers - radii, centers + radii), dim=1) * scores.new_tensor(
+            boxes = torch.cat((centers - radii, centers + radii), dim=1) * head_outputs.new_tensor(
                 [width, height, width, height]
             )
             mapped = []
@@ -243,7 +239,7 @@ class DinoDetector(nn.Module):
 
     @torch.inference_mode()
     def predict(self, image: Image.Image) -> tuple[tuple[Detection, ...], ImageTransform]:
-        pixels, transform = self.prepare(image)
+        pixels, transform = self.preprocess_image(image)
         return self.decode(self(pixels)[0], transform), transform
 
     @property

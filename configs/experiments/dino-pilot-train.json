@@ -5,5 +5,6 @@
   "device": "cpu",
   "steps": 20,
   "microbatch_size": 1,
+  "dino_feature_cache_mib": 0,
   "model_options": {"width_px": 1024, "height_px": 512}
 }

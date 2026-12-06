@@ -4,11 +4,9 @@ import hashlib
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
-from functools import lru_cache, partial
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Literal
 
 from PIL import Image
@@ -59,7 +57,7 @@ class Sample:
     instances: tuple[Instance, ...]
 
     @property
-    def eligible(self) -> bool:
+    def is_resolved(self) -> bool:
         return self.review_status == "verified" and not self.unresolved_instances
 
     @property
@@ -77,22 +75,6 @@ class Sample:
             for item in self.instances
             if item.visibility == "ambiguous"
             or (item.visibility == "partial" and item.bbox_xyxy is None)
-        )
-
-    @property
-    def review_summary(self) -> str:
-        """Describe the saved review and its use in this split."""
-        if self.review_status != "verified":
-            return "Review pending"
-        resolved = self.eligible
-        if self.split == "train":
-            if resolved:
-                return "Review saved · eligible for DINOv3 and QLoRA training"
-            return (
-                "Review saved · eligible for DINOv3 training · unresolved for QLoRA and evaluation"
-            )
-        return "Review saved · " + (
-            "eligible for evaluation" if resolved else "unresolved for evaluation"
         )
 
     def load_image(self) -> Image.Image:
@@ -123,8 +105,7 @@ class ChartDataset:
             s.sample_id: s
             for s in self.samples
             if s.split == split
-            and s.review_status == "verified"
-            and (allow_unresolved or s.eligible)
+            and (s.review_status == "verified" if allow_unresolved else s.is_resolved)
         }
         if sample_ids is None:
             selected = tuple(eligible.values())
@@ -140,7 +121,7 @@ class ChartDataset:
         return selected
 
 
-def _id(value: object, field: str) -> str:
+def validate_id(value: object, field: str) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
         raise ValueError(f"Invalid {field}: {value!r}")
     return value
@@ -152,7 +133,7 @@ def _object(value: object, field: str) -> dict:
     return value
 
 
-def _root_path(root: Path, value: object, field: str) -> Path:
+def _resolve_dataset_file(root: Path, value: object, field: str) -> Path:
     if not isinstance(value, str) or not value or Path(value).is_absolute():
         raise ValueError(f"{field} requires a path relative to the dataset root")
     path = (root / value).resolve()
@@ -161,14 +142,14 @@ def _root_path(root: Path, value: object, field: str) -> Path:
     return path
 
 
-def _instances(value: object, size: Size) -> tuple[Instance, ...]:
+def _parse_instances(value: object, size: Size) -> tuple[Instance, ...]:
     if not isinstance(value, list):
         raise ValueError("instances must be a list")
     instances = []
     ids = set()
     for item in value:
         row = _object(item, "instance")
-        instance_id = _id(row.get("instance_id"), "instance_id")
+        instance_id = validate_id(row.get("instance_id"), "instance_id")
         label, visibility = row.get("label"), row.get("visibility")
         if instance_id in ids or label not in LABELS or visibility not in VISIBILITIES:
             raise ValueError(f"Duplicate ID or unsupported label or visibility for {instance_id}")
@@ -181,18 +162,26 @@ def _instances(value: object, size: Size) -> tuple[Instance, ...]:
     return tuple(instances)
 
 
-def _rendering(path: Path) -> dict:
+def load_rendering(path: Path) -> dict:
+    """Read a supported rendering sidecar."""
     record = _object(json.loads(path.read_text(encoding="utf-8")), "rendering.json")
     if type(record.get("schema_version")) is not int or record["schema_version"] != 1:
         raise ValueError(f"Unsupported rendering schema in {path}")
     return record
 
 
-def _load_sample(
-    record: dict, root: Path, groups: dict, *, hash_pixels: bool
+def validate_sample(
+    record: object,
+    root: Path,
+    groups: dict,
+    *,
+    hash_pixels: bool = False,
+    rendering: dict | None = None,
 ) -> tuple[Sample, str | None, list[str]]:
-    sample_id = _id(record.get("sample_id"), "sample_id")
-    chart_id = _id(record.get("chart_id"), "chart_id")
+    """Validate one manifest row and its PNG and return split-isolation keys."""
+    record = _object(record, "sample")
+    sample_id = validate_id(record.get("sample_id"), "sample_id")
+    chart_id = validate_id(record.get("chart_id"), "chart_id")
     group = record.get("split_group_id")
     if not isinstance(group, str) or group not in groups:
         raise ValueError(f"No split assignment for {group!r}")
@@ -211,9 +200,10 @@ def _load_sample(
     if any(type(n) is not int or n <= 0 for n in size):
         raise ValueError(f"Invalid image dimensions for {sample_id}")
 
-    image_path = _root_path(root, record.get("image_path"), "image_path")
-    rendering_path = _root_path(root, record.get("rendering_path"), "rendering_path")
-    rendering = _rendering(rendering_path)
+    image_path = _resolve_dataset_file(root, record.get("image_path"), "image_path")
+    rendering_path = _resolve_dataset_file(root, record.get("rendering_path"), "rendering_path")
+    if rendering is None:
+        rendering = load_rendering(rendering_path)
     if rendering.get("chart_id") != chart_id or rendering.get("split_group_id") != group:
         raise ValueError(f"Rendering chart_id or split_group_id differs for {sample_id}")
     geometry = _object(rendering.get("geometry"), "rendering geometry")
@@ -249,7 +239,7 @@ def _load_sample(
         size,
         sha256,
         status,
-        _instances(record.get("instances"), size),
+        _parse_instances(record.get("instances"), size),
     )
     return sample, pixels, fingerprints
 
@@ -267,8 +257,8 @@ def load_dataset(path: Path | str, *, root: Path | str = ".") -> ChartDataset:
         )
     if type(schema) is not int or schema != DATASET_SCHEMA_VERSION:
         raise ValueError("Unsupported dataset schema_version")
-    version = _id(manifest.get("dataset_version"), "dataset_version")
-    policy = _id(manifest.get("annotation_policy_version"), "annotation_policy_version")
+    version = validate_id(manifest.get("dataset_version"), "dataset_version")
+    policy = validate_id(manifest.get("annotation_policy_version"), "annotation_policy_version")
     groups = _object(manifest.get("split_groups"), "split_groups")
     for group, split in groups.items():
         if not group.strip() or split not in SPLITS:
@@ -282,9 +272,7 @@ def load_dataset(path: Path | str, *, root: Path | str = ".") -> ChartDataset:
     sample_ids, chart_ids = set(), set()
     images, source_splits = {}, {}
     for row in records:
-        sample, pixels, fingerprints = _load_sample(
-            _object(row, "sample"), root, groups, hash_pixels=hash_pixels
-        )
+        sample, pixels, fingerprints = validate_sample(row, root, groups, hash_pixels=hash_pixels)
         if sample.sample_id in sample_ids or sample.chart_id in chart_ids:
             raise ValueError(f"Duplicate sample_id or chart_id for {sample.sample_id}")
         image_key = (sample.size, pixels)
@@ -296,168 +284,3 @@ def load_dataset(path: Path | str, *, root: Path | str = ".") -> ChartDataset:
         chart_ids.add(sample.chart_id)
         samples.append(sample)
     return ChartDataset(root, version, policy, hashlib.sha256(data).hexdigest(), tuple(samples))
-
-
-def draft_dataset(
-    chart_dirs: Sequence[Path],
-    split_groups: dict[str, Split],
-    *,
-    root: Path | str = ".",
-    dataset_version: str,
-    annotation_policy_version: str,
-    include_proposals: bool = False,
-) -> dict:
-    """Reference renderer exports as pending review, optionally with draft proposals."""
-    root = Path(root).resolve()
-    if include_proposals:
-        from rendering.proposals import chart_proposals
-        from rendering.views import load_chart_inputs
-
-        load_inputs = lru_cache(maxsize=1)(partial(load_chart_inputs, source_root=root))
-    samples = []
-    for directory in chart_dirs:
-        directory = directory.resolve()
-        rendering = _rendering(directory / "rendering.json")
-        geometry = rendering["geometry"]
-        sample = {
-            "sample_id": rendering["chart_id"],
-            "chart_id": rendering["chart_id"],
-            "split_group_id": rendering["split_group_id"],
-            "image_path": (directory / "chart.png").relative_to(root).as_posix(),
-            "rendering_path": (directory / "rendering.json").relative_to(root).as_posix(),
-            "image_sha256": rendering["image_sha256"],
-            "width_px": geometry["width_px"],
-            "height_px": geometry["height_px"],
-            "review_status": "pending",
-            "instances": [],
-        }
-        if include_proposals:
-            _load_sample(sample, root, split_groups, hash_pixels=False)
-            sample["proposals"] = chart_proposals(rendering, load_inputs)
-        samples.append(sample)
-    return {
-        "schema_version": DATASET_SCHEMA_VERSION,
-        "dataset_version": dataset_version,
-        "annotation_policy_version": annotation_policy_version,
-        "split_groups": split_groups,
-        "samples": samples,
-    }
-
-
-def open_or_create_draft(
-    path: Path,
-    chart_dirs: Sequence[Path],
-    split_groups: dict[str, Split],
-    *,
-    root: Path | str = ".",
-    annotation_policy_version: str,
-) -> dict:
-    """Open the saved review draft, or publish a complete new draft exclusively."""
-    if not path.exists():
-        if not chart_dirs:
-            raise ValueError(f"No draft at {path}. Set chart_dirs to create one.")
-        draft = draft_dataset(
-            chart_dirs,
-            split_groups,
-            root=root,
-            dataset_version=path.parent.name,
-            annotation_policy_version=annotation_policy_version,
-            include_proposals=True,
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix=".draft-", dir=path.parent) as directory:
-            staged = Path(directory) / path.name
-            staged.write_text(json.dumps(draft, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-            try:
-                path.hardlink_to(staged)
-            except FileExistsError:
-                # Another reviewer created the draft while this one was being prepared.
-                pass
-    return json.loads(path.read_bytes())
-
-
-def _draft_index(draft: dict, sample_id: str) -> int:
-    matches = [index for index, row in enumerate(draft["samples"]) if row["sample_id"] == sample_id]
-    if len(matches) != 1:
-        raise ValueError(f"Expected one draft entry for {sample_id!r}")
-    return matches[0]
-
-
-def prepare_review(
-    draft: dict, sample_id: str, *, root: Path | str = "."
-) -> tuple[Sample, list[dict]]:
-    """Validate the selected PNG and copy its proposed labels and boxes into editable rows."""
-    row = draft["samples"][_draft_index(draft, sample_id)]
-    sample, _, _ = _load_sample(row, Path(root).resolve(), draft["split_groups"], hash_pixels=False)
-    review = []
-    for proposal in row.get("proposals", []):
-        label = proposal["label"]
-        if label not in LABELS:
-            raise ValueError(f"Unsupported proposal label {label!r}")
-        candidate = proposal["bbox_xyxy"]
-        review.append(
-            {
-                "instance_id": _id(proposal["proposal_id"], "proposal_id"),
-                "label": label,
-                "visibility": None,
-                "bbox_xyxy": list(checked_box(candidate, sample.size))
-                if candidate is not None
-                else None,
-            }
-        )
-    return sample, review
-
-
-def _pending_manifest(manifest: dict) -> dict:
-    return manifest | {
-        "samples": [
-            {key: value for key, value in row.items() if key != "proposals"}
-            | {"instances": [], "review_status": "pending"}
-            for row in manifest["samples"]
-        ]
-    }
-
-
-def save_review(
-    path: Path | str,
-    draft: dict,
-    sample_id: str,
-    instances: list[dict],
-    *,
-    whole_chart_reviewed: bool,
-    root: Path | str = ".",
-) -> Sample:
-    """Atomically publish one chart review while preserving the original draft and other reviews."""
-    if whole_chart_reviewed is not True:
-        raise ValueError("Confirm that you reviewed the whole chart before saving")
-    index = _draft_index(draft, sample_id)
-    path, root = Path(path), Path(root).resolve()
-    pending = _pending_manifest(draft)
-    reviewed = pending["samples"][index] | {"review_status": "verified", "instances": instances}
-    sample, _, _ = _load_sample(reviewed, root, pending["split_groups"], hash_pixels=False)
-    reviewed["instances"] = [asdict(item) for item in sample.instances]
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock = path.with_name(f".{path.name}.lock")
-    with lock.open("x"):
-        try:
-            exists = path.exists()
-            manifest = json.loads(path.read_bytes()) if exists else pending
-            if exists and (
-                any("proposals" in row for row in manifest["samples"])
-                or _pending_manifest(manifest) != pending
-            ):
-                raise ValueError("The published dataset must refer to the same draft cohort")
-            manifest["samples"][index] = reviewed
-            with TemporaryDirectory(prefix=".review-", dir=path.parent) as directory:
-                staged = Path(directory) / path.name
-                staged.write_text(
-                    json.dumps(manifest, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
-                    encoding="utf-8",
-                )
-                if not exists:
-                    load_dataset(staged, root=root)
-                staged.replace(path)
-        finally:
-            lock.unlink()
-    return sample

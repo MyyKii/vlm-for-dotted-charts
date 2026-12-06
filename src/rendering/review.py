@@ -1,0 +1,196 @@
+"""Build review drafts and atomically publish reviewed chart annotations."""
+
+import json
+from collections.abc import Sequence
+from contextlib import suppress
+from dataclasses import asdict
+from functools import lru_cache, partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from training import dataset
+
+
+def review_summary(sample: dataset.Sample) -> str:
+    """Describe the saved review and its use in this split."""
+    if sample.review_status != "verified":
+        return "Review pending"
+    resolved = sample.is_resolved
+    if sample.split == "train":
+        if resolved:
+            return "Review saved · eligible for DINOv3 and QLoRA training"
+        return "Review saved · eligible for DINOv3 training · unresolved for QLoRA and evaluation"
+    return "Review saved · " + (
+        "eligible for evaluation" if resolved else "unresolved for evaluation"
+    )
+
+
+def draft_dataset(
+    chart_dirs: Sequence[Path],
+    split_groups: dict[str, dataset.Split],
+    *,
+    root: Path | str = ".",
+    dataset_version: str,
+    annotation_policy_version: str,
+    include_proposals: bool = False,
+) -> dict:
+    """Reference renderer exports as pending review, optionally with draft proposals."""
+    root = Path(root).resolve()
+    if include_proposals:
+        from rendering.proposals import chart_proposals
+        from rendering.views import load_chart_inputs
+
+        load_inputs = lru_cache(maxsize=1)(partial(load_chart_inputs, source_root=root))
+    samples = []
+    for directory in chart_dirs:
+        directory = directory.resolve()
+        rendering = dataset.load_rendering(directory / "rendering.json")
+        geometry = rendering["geometry"]
+        sample = {
+            "sample_id": rendering["chart_id"],
+            "chart_id": rendering["chart_id"],
+            "split_group_id": rendering["split_group_id"],
+            "image_path": (directory / "chart.png").relative_to(root).as_posix(),
+            "rendering_path": (directory / "rendering.json").relative_to(root).as_posix(),
+            "image_sha256": rendering["image_sha256"],
+            "width_px": geometry["width_px"],
+            "height_px": geometry["height_px"],
+            "review_status": "pending",
+            "instances": [],
+        }
+        if include_proposals:
+            dataset.validate_sample(sample, root, split_groups, rendering=rendering)
+            sample["proposals"] = chart_proposals(rendering, load_inputs)
+        samples.append(sample)
+    return {
+        "schema_version": dataset.DATASET_SCHEMA_VERSION,
+        "dataset_version": dataset_version,
+        "annotation_policy_version": annotation_policy_version,
+        "split_groups": split_groups,
+        "samples": samples,
+    }
+
+
+def open_or_create_draft(
+    path: Path,
+    chart_dirs: Sequence[Path],
+    split_groups: dict[str, dataset.Split],
+    *,
+    root: Path | str = ".",
+    annotation_policy_version: str,
+) -> dict:
+    """Open the saved review draft, or publish a complete new draft exclusively."""
+    if not path.exists():
+        if not chart_dirs:
+            raise ValueError(f"No draft at {path}. Set chart_dirs to create one.")
+        draft = draft_dataset(
+            chart_dirs,
+            split_groups,
+            root=root,
+            dataset_version=path.parent.name,
+            annotation_policy_version=annotation_policy_version,
+            include_proposals=True,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".draft-", dir=path.parent) as directory:
+            staged = Path(directory) / path.name
+            staged.write_text(json.dumps(draft, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            with suppress(FileExistsError):  # Another reviewer may publish first.
+                path.hardlink_to(staged)
+    return json.loads(path.read_bytes())
+
+
+def _draft_index(draft: dict, sample_id: str) -> int:
+    matches = [index for index, row in enumerate(draft["samples"]) if row["sample_id"] == sample_id]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one draft entry for {sample_id!r}")
+    return matches[0]
+
+
+def prepare_review(
+    draft: dict, sample_id: str, *, root: Path | str = "."
+) -> tuple[dataset.Sample, list[dict]]:
+    """Validate the selected PNG and copy its proposed labels and boxes into editable rows."""
+    row = draft["samples"][_draft_index(draft, sample_id)]
+    sample, _, _ = dataset.validate_sample(row, Path(root).resolve(), draft["split_groups"])
+    review = []
+    for proposal in row.get("proposals", []):
+        label = proposal["label"]
+        if label not in dataset.LABELS:
+            raise ValueError(f"Unsupported proposal label {label!r}")
+        candidate = proposal["bbox_xyxy"]
+        review.append(
+            {
+                "instance_id": dataset.validate_id(proposal["proposal_id"], "proposal_id"),
+                "label": label,
+                "visibility": None,
+                "bbox_xyxy": list(dataset.checked_box(candidate, sample.size))
+                if candidate is not None
+                else None,
+            }
+        )
+    return sample, review
+
+
+def _pending_manifest(manifest: dict) -> dict:
+    return manifest | {
+        "samples": [
+            {key: value for key, value in row.items() if key != "proposals"}
+            | {"instances": [], "review_status": "pending"}
+            for row in manifest["samples"]
+        ]
+    }
+
+
+def save_review(
+    path: Path | str,
+    draft: dict,
+    sample_id: str,
+    instances: list[dict],
+    *,
+    whole_chart_reviewed: bool,
+    root: Path | str = ".",
+) -> dataset.Sample:
+    """Atomically publish one chart review while preserving the original draft and other reviews."""
+    if whole_chart_reviewed is not True:
+        raise ValueError("Confirm that you reviewed the whole chart before saving")
+    index = _draft_index(draft, sample_id)
+    path, root = Path(path), Path(root).resolve()
+    reviewed = draft["samples"][index] | {"review_status": "verified", "instances": instances}
+    reviewed.pop("proposals", None)
+    sample, _, _ = dataset.validate_sample(reviewed, root, draft["split_groups"])
+    reviewed["instances"] = [asdict(item) for item in sample.instances]
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_name(f".{path.name}.lock")
+    lock.touch(exist_ok=False)
+    try:
+        exists = path.exists()
+        manifest = json.loads(path.read_bytes()) if exists else _pending_manifest(draft)
+        if exists:
+            draft_rows, published_rows = draft["samples"], manifest["samples"]
+            reset = {"review_status": "pending", "instances": []}
+            if (
+                manifest | {"samples": None} != draft | {"samples": None}
+                or len(published_rows) != len(draft_rows)
+                or any(
+                    "proposals" in row
+                    or row | reset
+                    != {k: v for k, v in draft_row.items() if k != "proposals"} | reset
+                    for row, draft_row in zip(published_rows, draft_rows, strict=True)
+                )
+            ):
+                raise ValueError("The published dataset must refer to the same draft cohort")
+        manifest["samples"][index] = reviewed
+        with TemporaryDirectory(prefix=".review-", dir=path.parent) as directory:
+            staged = Path(directory) / path.name
+            staged.write_text(
+                json.dumps(manifest, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+                encoding="utf-8",
+            )
+            if not exists:
+                dataset.load_dataset(staged, root=root)
+            staged.replace(path)
+    finally:
+        lock.unlink()
+    return sample
