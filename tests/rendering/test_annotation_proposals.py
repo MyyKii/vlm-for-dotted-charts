@@ -1,22 +1,28 @@
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from PIL import Image, ImageColor
 
+from data.pattern_injection.engine import create_variant, save_variant
 from rendering.export import export_charts
 from rendering.geometry import PixelGeometry, data_to_pixel
 from rendering.overlays import draw_boxes
+from rendering.proposals import _natural_gap_intervals, chart_proposals
 from rendering.renderer import RenderStyle
 from rendering.review import (
+    carry_forward_reviews,
     draft_dataset,
     open_or_create_draft,
     prepare_review,
+    read_review_progress,
     save_review,
 )
 from rendering.views import ViewSpec, load_chart_inputs
-from training.dataset import load_dataset
+from training.dataset import checked_box, load_dataset
 
 STYLE = RenderStyle(700, 420, 144, marker_size=36, alpha=1, palette="tab10")
 
@@ -32,10 +38,171 @@ def _draft(root, *directories):
     )
 
 
-def _export(root, variant, *, view=ViewSpec(), role="modified"):
+def _export(root, variant, *, view=ViewSpec(), role="modified", style=STYLE):
     return export_charts(
-        load_chart_inputs(variant), view=view, role=role, style=STYLE, output_root=root / "charts"
+        load_chart_inputs(variant), view=view, role=role, style=style, output_root=root / "charts"
     )
+
+
+@pytest.mark.parametrize(
+    ("times", "expected"),
+    [
+        ([], []),
+        (["09:00:00"], []),
+        (["09:00:00", "09:00:00"], []),
+        (["09:00:00", "09:29:59"], []),
+        (["09:30:00", "09:00:00"], [("09:00:00", "09:30:00", 30)]),
+        (
+            ["10:20:00", "09:40:00", "09:42:00", "09:00:00", "09:40:00"],
+            [("09:00:00", "09:40:00", 40), ("09:42:00", "10:20:00", 38)],
+        ),
+    ],
+)
+def test_natural_gap_intervals(times, expected):
+    timestamps = pd.to_datetime([f"2026-01-01T{time}Z" for time in times], utc=True)
+    assert [
+        (start.strftime("%H:%M:%S"), end.strftime("%H:%M:%S"), duration_ns)
+        for start, end, duration_ns in _natural_gap_intervals(pd.Series(timestamps))
+    ] == [(start, end, pd.Timedelta(minutes=minutes).value) for start, end, minutes in expected]
+
+
+def test_natural_gap_uses_saved_baseline_not_its_modified_partner(gap_path, tmp_path):
+    spec = ViewSpec(mode="time_window", start_utc="2026-01-01T12:00Z", end_utc="2026-01-01T14:00Z")
+    charts = _export(tmp_path, gap_path, view=spec, role="both")
+    baseline, modified = (
+        json.loads((charts[role] / "rendering.json").read_bytes())
+        for role in ("baseline", "modified")
+    )
+    assert baseline["counts"]["events"] == 3 and modified["counts"]["events"] == 0
+
+    (proposal,) = chart_proposals(baseline, load_chart_inputs, natural_gaps=True)
+    assert proposal["source"] == "natural_gap" and proposal["duration_seconds"] == 3600
+    assert proposal["start_utc"] == "2026-01-01T12:00:00+00:00"
+    assert proposal["end_utc"] == "2026-01-01T13:00:00+00:00"
+    assert "injection_id" not in proposal and proposal["flags"] == []
+    geometry = PixelGeometry.from_metadata(baseline)
+    left, top, _, bottom = geometry.record["plot_rect_px"]
+    right, _ = data_to_pixel(proposal["end_utc"], geometry.ordered_case_ids[0], geometry)
+    assert proposal["bbox_xyxy"] == pytest.approx((left, top, right, bottom))
+    with Image.open(charts["baseline"] / "chart.png") as image:
+        assert image.convert("RGB").getpixel(
+            (int((left + right) / 2), int((top + bottom) / 2))
+        ) == (
+            255,
+            255,
+            255,
+        )
+    assert chart_proposals(modified, load_chart_inputs, natural_gaps=True) == chart_proposals(
+        modified, load_chart_inputs
+    )
+
+
+@pytest.mark.parametrize(
+    ("view", "starts", "ends"),
+    [
+        (ViewSpec(), [8, 10, 12, 13, 14, 16, 18], [10, 12, 13, 14, 16, 18, 19]),
+        (ViewSpec(case_ids=["case-a"]), [8, 12], [12, 18]),
+        (ViewSpec(activities=["Work"]), [10, 12], [12, 14]),
+    ],
+)
+def test_control_gaps_follow_view_filters_and_have_stable_ids(
+    control_path, tmp_path, view, starts, ends
+):
+    chart = _export(tmp_path, control_path, view=view)["modified"]
+    record = json.loads((chart / "rendering.json").read_bytes())
+    proposals = chart_proposals(record, load_chart_inputs, natural_gaps=True)
+    assert [pd.Timestamp(proposal["start_utc"]).hour for proposal in proposals] == starts
+    assert [pd.Timestamp(proposal["end_utc"]).hour for proposal in proposals] == ends
+    assert len({proposal["proposal_id"] for proposal in proposals}) == len(starts)
+    assert proposals == chart_proposals(record, load_chart_inputs, natural_gaps=True)
+
+
+def test_batch_chart_also_proposes_an_exact_30_minute_natural_gap(source_path, tmp_path):
+    recipe = [
+        {
+            "preset": "batch_small",
+            "parameters": {"num_events": 2, "jitter_seconds": 0},
+            "target": {
+                "event_ids": ["case-a-End", "case-c-End"],
+                "center_utc": "2026-01-01T17:30Z",
+            },
+        }
+    ]
+    variant = save_variant(*create_variant(source_path, recipe), tmp_path / "injected")
+    view = ViewSpec(mode="time_window", start_utc="2026-01-01T17:15Z", end_utc="2026-01-01T18:01Z")
+    chart = _export(tmp_path, variant, view=view)["modified"]
+    record = json.loads((chart / "rendering.json").read_bytes())
+    batch, gap = chart_proposals(record, load_chart_inputs, natural_gaps=True)
+    assert [batch] == chart_proposals(record, load_chart_inputs)
+    assert batch["label"] == "batching" and batch["bbox_xyxy"] is not None
+    assert gap["label"] == "temporal_gap" and gap["duration_seconds"] == 1800
+    assert gap["start_utc"] == "2026-01-01T17:30:00+00:00"
+    assert gap["end_utc"] == "2026-01-01T18:00:00+00:00"
+    assert gap["bbox_xyxy"] is not None
+
+
+@pytest.mark.parametrize("separate_gap", [False, True])
+def test_natural_gaps_skip_overlaps_but_can_touch_an_injected_gap(
+    source_path, tmp_path, separate_gap
+):
+    recipe = [
+        {
+            "preset": "batch_small",
+            "parameters": {"num_events": 2, "jitter_seconds": 0},
+            "target": {
+                "event_ids": ["case-a-Work", "case-b-Work"],
+                "center_utc": "2026-01-01T09:30Z",
+            },
+        },
+        {"preset": "gap_medium", "target": {"cutoff_utc": "2026-01-01T12:00Z"}},
+    ]
+    variant = save_variant(*create_variant(source_path, recipe), tmp_path / "injected")
+    view = ViewSpec(
+        mode="time_window",
+        start_utc="2026-01-01T09:00Z",
+        end_utc="2026-01-01T15:01Z" if separate_gap else "2026-01-01T14:01Z",
+    )
+    chart = _export(tmp_path, variant, view=view)["modified"]
+    record = json.loads((chart / "rendering.json").read_bytes())
+    batch, injected_gap = chart_proposals(record, load_chart_inputs)
+    proposals = chart_proposals(record, load_chart_inputs, natural_gaps=True)
+    assert proposals[:2] == [batch, injected_gap]
+    assert batch["bbox_xyxy"] is not None and injected_gap["bbox_xyxy"] is not None
+    if separate_gap:
+        (_, _, gap) = proposals
+        assert gap["label"] == "temporal_gap" and gap["source"] == "natural_gap"
+        assert gap["start_utc"] == "2026-01-01T14:00:00+00:00"
+        assert gap["end_utc"] == "2026-01-01T15:00:00+00:00"
+    else:
+        assert len(proposals) == 2
+
+
+def test_natural_gap_boxes_keep_subpixel_width_and_skip_hidden_events(control_path, tmp_path):
+    view = ViewSpec(mode="time_window", start_utc="2026-01-01T00:00Z", end_utc="2030-01-01T00:00Z")
+    for alpha in (1, 0):
+        chart = _export(tmp_path, control_path, view=view, style=replace(STYLE, alpha=alpha))[
+            "modified"
+        ]
+        record = json.loads((chart / "rendering.json").read_bytes())
+        proposals = chart_proposals(record, load_chart_inputs, natural_gaps=True)
+        if alpha == 0:
+            assert proposals == []
+        else:
+            assert len(proposals) == 7
+            for proposal in proposals:
+                left, _, right, _ = checked_box(proposal["bbox_xyxy"], (700, 420))
+                assert 0 < right - left < 1
+
+
+def test_missing_baseline_requires_source_only_when_natural_gaps_are_enabled(
+    gap_path, source_path, tmp_path
+):
+    chart = _export(tmp_path, gap_path, role="baseline")["baseline"]
+    record = json.loads((chart / "rendering.json").read_bytes())
+    source_path.unlink()
+    assert chart_proposals(record, lambda _: pytest.fail("Loaded a disabled proposal source")) == []
+    with pytest.raises(ValueError, match="Cannot reproduce the saved view.*baseline"):
+        chart_proposals(record, load_chart_inputs, natural_gaps=True)
 
 
 def test_reopening_draft_reuses_proposals_and_keeps_saved_review(gap_path, tmp_path):
@@ -43,6 +210,8 @@ def test_reopening_draft_reuses_proposals_and_keeps_saved_review(gap_path, tmp_p
     path = tmp_path / "pilot" / "draft.json"
     options = {"root": tmp_path, "annotation_policy_version": "v1"}
     draft = open_or_create_draft(path, [chart], {"fixture-family": "train"}, **options)
+    del draft["proposal_settings"]
+    path.write_text(json.dumps(draft))
     sample_id = draft["samples"][0]["sample_id"]
     _, review = prepare_review(draft, sample_id, root=tmp_path)
     review[0]["visibility"] = "visible"
@@ -50,10 +219,80 @@ def test_reopening_draft_reuses_proposals_and_keeps_saved_review(gap_path, tmp_p
     save_review(dataset_path, draft, sample_id, review, root=tmp_path, whole_chart_reviewed=True)
     saved_artifacts = (path.read_bytes(), dataset_path.read_bytes())
 
-    reopened = open_or_create_draft(path, [tmp_path / "unavailable-chart"], {}, **options)
+    reopened = open_or_create_draft(
+        path,
+        [tmp_path / "unavailable-chart"],
+        {},
+        **options,
+        natural_gap_groups=("fixture-family",),
+    )
 
     assert reopened == draft
     assert (path.read_bytes(), dataset_path.read_bytes()) == saved_artifacts
+
+
+def test_new_proposal_draft_carries_reviews_and_publishes_without_proposal_settings(
+    control_path, tmp_path
+):
+    pair = _export(tmp_path, control_path, role="both")
+    blank = _export(
+        tmp_path,
+        control_path,
+        view=ViewSpec(
+            mode="time_window", start_utc="2026-01-01T01:00Z", end_utc="2026-01-01T02:00Z"
+        ),
+    )["modified"]
+    charts = [*pair.values(), blank]
+    groups = {"fixture-family": "train", "other-family": "validation"}
+    options = {"root": tmp_path, "annotation_policy_version": "v1"}
+    old_path = tmp_path / "v1" / "draft.json"
+    old = open_or_create_draft(old_path, charts, groups, **options)
+    sample_id = old["samples"][0]["sample_id"]
+    annotation = {
+        "instance_id": "manual",
+        "label": "temporal_gap",
+        "visibility": "visible",
+        "bbox_xyxy": [100, 100, 150, 200],
+    }
+    previous_dataset = old_path.with_name("dataset.json")
+    save_review(
+        previous_dataset, old, sample_id, [annotation], root=tmp_path, whole_chart_reviewed=True
+    )
+    old_bytes = previous_dataset.read_bytes()
+
+    path = tmp_path / "v2" / "draft.json"
+    draft = open_or_create_draft(
+        path, charts, groups, **options, natural_gap_groups=("fixture-family",)
+    )
+    assert old["proposal_settings"]["natural_gaps"]["split_group_ids"] == []
+    assert draft["proposal_settings"]["natural_gaps"] == {
+        "split_group_ids": ["fixture-family"],
+        "rule": "natural_temporal_gap_v1",
+        "min_duration_seconds": 1800,
+    }
+    assert [len(row["proposals"]) for row in draft["samples"]] == [7, 7, 0]
+    assert all(sample.targets == () for sample in load_dataset(path, root=tmp_path).samples)
+    dataset_path = path.with_name("dataset.json")
+    progress = carry_forward_reviews(dataset_path, draft, previous_dataset, root=tmp_path)
+    assert progress == read_review_progress(dataset_path, draft)
+    assert "proposal_settings" not in progress
+    assert all("proposals" not in row for row in progress["samples"])
+    assert progress["samples"][0]["instances"] == [annotation]
+    assert [row["review_status"] for row in progress["samples"]] == [
+        "verified",
+        "pending",
+        "pending",
+    ]
+    assert previous_dataset.read_bytes() == old_bytes
+
+    draft_without_matching_groups = draft_dataset(
+        [pair["modified"]],
+        groups,
+        dataset_version="v3",
+        **options,
+        natural_gap_groups=("other-family",),
+    )
+    assert draft_without_matching_groups["samples"][0]["proposals"] == []
 
 
 @pytest.mark.parametrize(

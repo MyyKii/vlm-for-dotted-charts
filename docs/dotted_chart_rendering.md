@@ -214,6 +214,21 @@ in time for displayed cases and raises for an unmapped case ID.
 the same case and time can differ in inclusion when activities are filtered.
 Phase 4 assesses perceptual visibility and determines final bounding boxes.
 
+Natural gap candidates use the sorted, distinct visible UTC timestamps
+across the displayed case rows. Each adjacent pair at least 30 minutes
+apart defines its own interval. The first and last visible points bound the
+scan. A pause in one case qualifies only when the interval is also empty
+across the other displayed rows. Reviewers assess whether the interval shows
+a meaningful gap, including regular breaks, and can mark shorter gaps by hand.
+The optional scan applies to baseline, control, and modified charts. It
+replays the saved role and its filters against the original source variant
+and requires visible markers. Each proposal runs between the bounding
+timestamps and spans the plot height in original PNG pixels. The draft
+records the heuristic origin, interval, and duration. Modified charts show
+injection proposals first. A natural interval with positive UTC overlap with
+an injected gap that already has a box is skipped. Intervals that only share
+a boundary remain separate. Batching boxes retain their place in the list.
+
 Open [the review notebook](../notebooks/review_charts.ipynb) in the project
 environment with the optional `notebook` dependency group installed. Run the
 two cells to open the cohort and start the widget editor. Select a

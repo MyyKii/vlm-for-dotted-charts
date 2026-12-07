@@ -168,10 +168,11 @@ export the BPIC2012 charts under
 `data/generated/charts/bpic2012-temporal-gap-batching-v1/bpic2012`.
 Use `data/generated/charts/bpic2012-temporal-gap-batching-v1` as the notebook's
 `chart_root` and the same cohort plan as `cohort_plan`. The notebook opens
-`data/generated/annotations/bpic2012-temporal-gap-batching-v1/draft.json`.
+`data/generated/annotations/bpic2012-temporal-gap-batching-v2/draft.json`
+and uses the earlier v1 dataset to carry forward compatible reviews.
 The [DINOv3 smoke configuration](../configs/experiments/dino-bpic2012-temporal-gap-batching-v1-smoke.json)
 and the [Qwen zero-shot pilot configuration](../configs/experiments/qwen-pilot-zero-shot.json)
-both read that directory's `dataset.json` and use its `train` split for smoke
+both read the v1 `dataset.json` and use its `train` split for smoke
 runs. Use a held-out `validation` split for model comparison. The training
 budget covers 500 new exports. Including the 20 original pilot exports brings
 the planned training total to 520.
@@ -276,6 +277,52 @@ and start the interactive editor.
    after the current pass ends. A new session starts with the first pending
    chart. **Previous reviewed** reopens saved class, visibility, and box
    values.
+
+### Enable natural gap proposals
+
+The notebook enables the fixed 30-minute rule for the `bpic2012` source group
+when assigned to `train`. Set `natural_gap_groups = ()` in the setup cell to
+disable natural proposals, or pass source group IDs in `natural_gap_groups`
+when creating a draft through the Python API. The rule covers baseline,
+control, and modified charts. An injected gap with a valid box takes
+precedence over a natural gap that overlaps it in UTC.
+Select a suggested box to see its heuristic origin and duration. Review the
+gap before confirming, correcting, or rejecting it.
+
+An existing draft reopens with its saved proposals. To add suggestions to
+the same PNGs, use a fresh draft directory and point `previous_dataset` to
+the earlier `dataset.json`. Compatible verified annotations are carried
+forward, and open charts show their new suggestions. The rule version,
+threshold, and enabled groups appear under `proposal_settings` in
+`draft.json`. Only review decisions go into `dataset.json`, with the same
+annotation policy version.
+
+The BPIC2012 v2 draft reuses the 500 v1 PNGs and carries forward both
+verified reviews. On 144 open modified charts it adds 242 gap suggestions.
+The notebook opens this draft by default.
+
+#### BPIC2012 pilot smoke check
+
+The fixed rule was checked on four preselected jobs from the BPIC2012 training
+series. The charts were exported to a temporary directory at the series'
+original 2400 × 1200 resolution. The unannotated PNGs were inspected first,
+then replayed in a new draft using the 30-minute threshold.
+
+| One-based series job | Chart | Natural candidates |
+| --- | --- | ---: |
+| 2 | Matched baseline | 2 |
+| 6 | Control | 0 |
+| 11 | Matched baseline | 2 |
+| 13 | Control | 1 |
+
+All five boxes lined up with empty bands in the original PNGs, with visible
+markers at both time boundaries. The two gaps in job 11 remained separate
+across a 42-second separation between their bounds. This smoke check covered
+proposal geometry. An independent reviewer pilot is still needed for
+rejections, missed visible gaps, box corrections, and review time. Use
+different reviewers or comparable disjoint chart sets for the timed passes.
+Record the rule version and threshold before opening BPIC2013 validation
+or BPIC2020 test charts.
 
 ### Expand a reviewed cohort
 

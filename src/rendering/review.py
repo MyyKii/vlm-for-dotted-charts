@@ -48,11 +48,16 @@ def draft_dataset(
     annotation_policy_version: str,
     include_proposals: bool = False,
     target_train_charts: int | None = None,
+    natural_gap_groups: Sequence[str] = (),
 ) -> dict:
     """Reference renderer exports as pending review, optionally with draft proposals."""
     root = Path(root).resolve()
+    natural_gap_groups = sorted(set(natural_gap_groups))
+    if unknown_groups := set(natural_gap_groups) - split_groups.keys():
+        raise ValueError(f"No split assignment for natural gap groups: {sorted(unknown_groups)}")
+    include_proposals = include_proposals or bool(natural_gap_groups)
     if include_proposals:
-        from rendering.proposals import chart_proposals
+        from rendering.proposals import NATURAL_GAP_MIN_DURATION, NATURAL_GAP_RULE, chart_proposals
         from rendering.views import load_chart_inputs
 
         load_inputs = lru_cache(maxsize=1)(partial(load_chart_inputs, source_root=root))
@@ -75,7 +80,9 @@ def draft_dataset(
         }
         if include_proposals:
             dataset.validate_sample(sample, root, split_groups, rendering=rendering)
-            sample["proposals"] = chart_proposals(rendering, load_inputs)
+            sample["proposals"] = chart_proposals(
+                rendering, load_inputs, natural_gaps=sample["split_group_id"] in natural_gap_groups
+            )
         samples.append(sample)
     manifest = {
         "schema_version": dataset.DATASET_SCHEMA_VERSION,
@@ -87,6 +94,14 @@ def draft_dataset(
     if target_train_charts is not None:
         dataset.split_targets(target_train_charts)
         manifest["target_train_charts"] = target_train_charts
+    if include_proposals:
+        manifest["proposal_settings"] = {
+            "natural_gaps": {
+                "split_group_ids": natural_gap_groups,
+                "rule": NATURAL_GAP_RULE,
+                "min_duration_seconds": int(NATURAL_GAP_MIN_DURATION.total_seconds()),
+            }
+        }
     return manifest
 
 
@@ -98,6 +113,7 @@ def open_or_create_draft(
     root: Path | str = ".",
     annotation_policy_version: str,
     target_train_charts: int | None = None,
+    natural_gap_groups: Sequence[str] = (),
 ) -> dict:
     """Open the saved review draft, or publish a complete new draft exclusively."""
     if not path.exists():
@@ -111,6 +127,7 @@ def open_or_create_draft(
             annotation_policy_version=annotation_policy_version,
             include_proposals=True,
             target_train_charts=target_train_charts,
+            natural_gap_groups=natural_gap_groups,
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".draft-", dir=path.parent) as directory:
@@ -153,8 +170,14 @@ def prepare_review(
     return sample, review
 
 
+def _published_header(draft: dict) -> dict:
+    return {
+        key: value for key, value in draft.items() if key not in ("samples", "proposal_settings")
+    }
+
+
 def _pending_manifest(manifest: dict) -> dict:
-    return manifest | {
+    return _published_header(manifest) | {
         "samples": [
             {key: value for key, value in row.items() if key != "proposals"}
             | {"instances": [], "review_status": "pending"}
@@ -169,7 +192,7 @@ def read_review_progress(path: Path, draft: dict) -> dict:
     draft_rows, published_rows = draft["samples"], manifest["samples"]
     editable = {"review_status", "instances"}
     if (
-        manifest | {"samples": None} != draft | {"samples": None}
+        manifest | {"samples": None} != _published_header(draft) | {"samples": None}
         or len(published_rows) != len(draft_rows)
         or any(
             {key: row[key] for key in row.keys() - editable}

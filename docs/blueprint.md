@@ -353,9 +353,10 @@ Validate:
 5. Multiple or overlapping pattern instances.
 6. Ambiguous cases and potentially mislabeled negative examples.
 
-Injection metadata supplies draft boxes for modified charts. A reviewer
-checks the entire chart and decides whether it is a confirmed negative.
-Baselines and controls can contain naturally occurring patterns.
+Injection metadata supplies draft boxes for modified charts. An opt-in
+heuristic proposes empty intervals of at least 30 minutes on baselines and
+controls. A reviewer checks the entire chart and decides whether each
+candidate is visible and whether the chart is a confirmed negative.
 
 **Deliverable:** Versioned annotation manifests with validated pattern instances and quality-control results.
 

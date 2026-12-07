@@ -61,7 +61,7 @@ def show_chart_review(
     pending = deque(sorted(unfinished))
     sample = index = None
     instances: dict[str, dict] = {}
-    proposal_flags: dict[str, list[str]] = {}
+    proposal_hints: dict[str, str] = {}
     add_pattern = ("Add region", None)
     instance = widgets.Dropdown(description="Instance")
     label = widgets.Dropdown(description="Class", options=[("Choose class", None), *LABELS])
@@ -108,7 +108,7 @@ def show_chart_review(
         label.value = row["label"] if row else None
         visibility.value = row["visibility"] if row else "visible"
         visibility.disabled = row is None
-        flags.value = ", ".join(proposal_flags.get(instance.value, ()))
+        flags.value = proposal_hints.get(instance.value, "")
         selector.clear()
         if row and row["bbox_xyxy"] is not None:
             left, top, right, bottom = row["bbox_xyxy"]
@@ -156,8 +156,8 @@ def show_chart_review(
         status.value = ""
 
     def open_chart(position: int | None, message: str = "") -> None:
-        nonlocal sample, index, instances, proposal_flags
-        sample, index, instances, proposal_flags = None, position, {}, {}
+        nonlocal sample, index, instances, proposal_hints
+        sample, index, instances, proposal_hints = None, position, {}, {}
         heading.value = f"{len(rows) - len(unfinished)}/{len(rows)} reviewed"
         status.value = message
         if position is not None:
@@ -186,10 +186,13 @@ def show_chart_review(
                         }
                 else:
                     instances = {item["instance_id"]: item for item in proposals}
-                proposal_flags = {
-                    item["proposal_id"]: item["flags"]
-                    for item in draft["samples"][position].get("proposals", [])
-                }
+                for item in draft["samples"][position].get("proposals", []):
+                    hints = list(item["flags"])
+                    if item.get("source") == "natural_gap":
+                        hints.append(
+                            f"Natural gap candidate · {item['duration_seconds'] / 60:g} min"
+                        )
+                    proposal_hints[item["proposal_id"]] = ", ".join(hints)
             except (OSError, ValueError, KeyError) as error:
                 status.value = str(error)
         else:

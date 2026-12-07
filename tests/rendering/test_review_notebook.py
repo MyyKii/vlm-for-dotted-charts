@@ -7,7 +7,19 @@ from matplotlib.figure import Figure
 from rendering.export import export_charts
 from rendering.renderer import RenderStyle
 from rendering.review import draft_dataset, read_review_progress
-from rendering.views import load_chart_inputs
+from rendering.views import ViewSpec, load_chart_inputs
+from training.dataset import load_dataset
+
+
+def _drag(canvas, start, end):
+    canvas.draw()
+    axes = canvas.figure.axes[0]
+    for event, point in (
+        ("button_press_event", start),
+        ("motion_notify_event", end),
+        ("button_release_event", end),
+    ):
+        MouseEvent(event, canvas, *axes.transData.transform(point), button=1)._process()
 
 
 def test_review_session_saves_advances_skips_and_reopens(gap_path, tmp_path, monkeypatch):
@@ -57,31 +69,22 @@ def test_review_session_saves_advances_skips_and_reopens(gap_path, tmp_path, mon
     label.value = "batching"
     selector = selectors[0]
 
-    def drag(start, end):
-        canvas.draw()
-        for event, point in (
-            ("button_press_event", start),
-            ("motion_notify_event", end),
-            ("button_release_event", end),
-        ):
-            MouseEvent(event, canvas, *ax.transData.transform(point), button=1)._process()
-
     # Mouse coordinates map to original PNG pixels even when zoomed.
     ax.set(xlim=(50, 180), ylim=(180, 50))
-    drag((70, 80), (120, 110))
+    _drag(canvas, (70, 80), (120, 110))
     assert "Box 2 · Batching · visible" in dict(instance.options)
     assert selector.extents == pytest.approx((70, 120, 80, 110))
 
     # At high zoom, only the upper-left corner is visible. The opposite
     # corner and the viewport must survive the resize.
     ax.set(xlim=(60, 90), ylim=(100, 70))
-    drag((70, 80), (65, 75))
+    _drag(canvas, (70, 80), (65, 75))
     assert selector.extents == pytest.approx((65, 120, 75, 110))
     assert ax.get_xlim() == (60, 90)
     assert ax.get_ylim() == (100, 70)
 
     ax.set(xlim=(108, 132), ylim=(118, 95))
-    drag((120, 110), (125, 115))
+    _drag(canvas, (120, 110), (125, 115))
     assert selector.extents == pytest.approx((65, 125, 75, 115))
     visibility.value = "hard_negative"
     assert "Box 2 · Batching · hard negative" in dict(instance.options)
@@ -99,7 +102,7 @@ def test_review_session_saves_advances_skips_and_reopens(gap_path, tmp_path, mon
     assert not negative.disabled
     instance.value = None
     label.value = "batching"
-    drag((70, 80), (120, 110))
+    _drag(canvas, (70, 80), (120, 110))
     visibility.value = "hard_negative"
     assert not negative.disabled
     negative.click()
@@ -142,4 +145,57 @@ def test_review_session_saves_advances_skips_and_reopens(gap_path, tmp_path, mon
     previous.click()
     assert visibility.value == "rejected"
     assert not negative.disabled
+    manager.destroy()
+
+
+def test_review_natural_gap_corrects_a_box_and_preserves_a_rejection(
+    control_path, tmp_path, monkeypatch
+):
+    backend = pytest.importorskip("ipympl.backend_nbagg")
+    from rendering import review_notebook
+
+    chart = export_charts(
+        load_chart_inputs(control_path),
+        view=ViewSpec(case_ids=["case-a"]),
+        style=RenderStyle(640, 320),
+        role="modified",
+        output_root=tmp_path / "charts",
+    )["modified"]
+    draft = draft_dataset(
+        [chart],
+        {"fixture-family": "train"},
+        root=tmp_path,
+        dataset_version="pilot",
+        annotation_policy_version="v1",
+        natural_gap_groups=("fixture-family",),
+    )
+    figure = Figure()
+    manager = backend.new_figure_manager_given_figure(1, figure)
+    ax = figure.subplots()
+    monkeypatch.setattr(review_notebook.plt, "subplots", lambda **_: (figure, ax))
+    path = tmp_path / "dataset.json"
+    editor = review_notebook.show_chart_review(draft, draft, path, root=tmp_path)
+    heading, fields, hint, canvas, actions, _ = editor.children
+    instance, _, visibility, confirm = fields.children
+    save, negative, _, previous = actions.children
+    first, second = draft["samples"][0]["proposals"]
+    assert visibility.value is None and hint.value == "Natural gap candidate · 240 min"
+    x1, y1, x2, y2 = first["bbox_xyxy"]
+    _drag(canvas, (x1, y1), (x1 + 8, y1 + 8))
+    confirm.click()
+    instance.value = second["proposal_id"]
+    assert visibility.value is None and hint.value == "Natural gap candidate · 360 min"
+    visibility.value = "rejected"
+    assert negative.disabled
+    save.click()
+    assert heading.value == "1/1 reviewed"
+
+    (sample,) = load_dataset(path, root=tmp_path).select("train")
+    (target,) = sample.targets
+    assert target.bbox_xyxy == pytest.approx((x1 + 8, y1 + 8, x2, y2))
+    assert sample.instances[1].visibility == "rejected"
+    assert sample.instances[1].bbox_xyxy is None
+    previous.click()
+    instance.value = second["proposal_id"]
+    assert visibility.value == "rejected"
     manager.destroy()

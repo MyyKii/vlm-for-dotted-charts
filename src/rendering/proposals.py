@@ -1,7 +1,8 @@
-"""Project validated injection targets onto an existing chart export for review."""
+"""Project gap and injection proposals onto an existing chart export for review."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
+from itertools import pairwise
 from math import ceil, floor, sqrt
 from pathlib import Path
 
@@ -20,6 +21,19 @@ from rendering.views import (
     select_view,
 )
 
+NATURAL_GAP_MIN_DURATION = pd.Timedelta(minutes=30)
+NATURAL_GAP_RULE = "natural_temporal_gap_v1"
+
+
+def _natural_gap_intervals(
+    timestamps: pd.Series,
+) -> Iterator[tuple[pd.Timestamp, pd.Timestamp, int]]:
+    """Yield adjacent visible UTC timestamps and their gap duration in nanoseconds."""
+    for start, end in pairwise(sorted(timestamps.unique())):
+        duration_ns = end.value - start.value
+        if duration_ns >= NATURAL_GAP_MIN_DURATION.value:
+            yield start, end, duration_ns
+
 
 def _restore_saved_view(inputs: ChartInputs, record: dict) -> EffectiveView:
     saved = record["view"]
@@ -37,22 +51,28 @@ def _restore_saved_view(inputs: ChartInputs, record: dict) -> EffectiveView:
     )
     if saved["case_order_source"] == "modified_fallback":
         inputs = replace(inputs, baseline=None)
-    view = select_view(inputs, spec)
+    try:
+        view = select_view(inputs, spec)
+        event_count = len(view.events(record["role"]))
+    except ValueError as error:
+        raise ValueError(
+            f"Cannot reproduce the saved view for {record['chart_id']}: {error}"
+        ) from error
     if (
         view.case_order_source != saved["case_order_source"]
         or view.ordered_case_ids != tuple(saved["ordered_case_ids"])
         or tuple(time.isoformat() for time in view.time_bounds)
         != (saved["time_start_utc"], saved["time_end_utc"])
-        or len(view.modified) != record["counts"]["events"]
+        or event_count != record["counts"]["events"]
     ):
         raise ValueError(f"Cannot reproduce the saved view for {record['chart_id']}")
     return view
 
 
 def _temporal_gap_box(
-    region: dict, view: EffectiveView, geometry: PixelGeometry
+    bounds: tuple[pd.Timestamp, pd.Timestamp], view: EffectiveView, geometry: PixelGeometry
 ) -> tuple[list[float] | None, list[str]]:
-    start, end = region_time_bounds(region)
+    start, end = bounds
     lower, upper = view.time_bounds
     flags = []
     if start < lower or end > upper:
@@ -62,15 +82,18 @@ def _temporal_gap_box(
         flags.append("missing_context_before")
     if not times.max() >= end:
         flags.append("missing_context_after")
-    start, end = max(start, lower), min(end, upper)
+    return _gap_box(max(start, lower), min(end, upper), geometry), flags
+
+
+def _gap_box(start: pd.Timestamp, end: pd.Timestamp, geometry: PixelGeometry) -> list[float] | None:
     if start >= end or not geometry.ordered_case_ids:
-        return None, flags
+        return None
     case = geometry.ordered_case_ids[0]
     left, top, right, bottom = geometry.record["plot_rect_px"]
     x1, _ = data_to_pixel(start, case, geometry)
     x2, _ = data_to_pixel(end, case, geometry)
     x1, x2 = max(left, x1), min(right, x2)
-    return ([x1, top, x2, bottom] if x1 < x2 else None), flags
+    return [x1, top, x2, bottom] if x1 < x2 else None
 
 
 def _batching_box(
@@ -110,9 +133,13 @@ def _batching_box(
     ], flags
 
 
-def chart_proposals(record: dict, load_inputs: Callable[[Path], ChartInputs]) -> list[dict]:
+def chart_proposals(
+    record: dict, load_inputs: Callable[[Path], ChartInputs], *, natural_gaps: bool = False
+) -> list[dict]:
     """Return original-pixel proposals for an export whose PNG hash was checked."""
-    if record["role"] != "modified" or not record["injections"]:
+    role = record["role"]
+    include_injections = role == "modified" and bool(record["injections"])
+    if not natural_gaps and not include_injections:
         return []
     source = record["source_variant"]
     inputs = load_inputs(Path(source["directory"]))
@@ -124,8 +151,9 @@ def chart_proposals(record: dict, load_inputs: Callable[[Path], ChartInputs]) ->
     view = _restore_saved_view(inputs, record)
     geometry = PixelGeometry.from_metadata(record)
     proposals = []
+    injected_gaps = []
     indexed = None
-    for injection in inputs.manifest["injections"]:
+    for injection in inputs.manifest["injections"] if include_injections else ():
         injection_id, label = injection["injection_id"], injection["pattern_type"]
         if label not in ("batching", "temporal_gap"):
             continue
@@ -138,7 +166,10 @@ def chart_proposals(record: dict, load_inputs: Callable[[Path], ChartInputs]) ->
             if label == "batching":
                 box, flags = _batching_box(targets, region, view, geometry, record["style"])
             else:
-                box, flags = _temporal_gap_box(region, view, geometry)
+                bounds = region_time_bounds(region)
+                box, flags = _temporal_gap_box(bounds, view, geometry)
+                if box is not None:
+                    injected_gaps.append(bounds)
             proposals.append(
                 {
                     "proposal_id": f"{record['chart_id']}.{injection_id}.{region_id}",
@@ -147,6 +178,37 @@ def chart_proposals(record: dict, load_inputs: Callable[[Path], ChartInputs]) ->
                     "injection_id": injection_id,
                     "region_id": region_id,
                     "flags": flags,
+                }
+            )
+    if natural_gaps:
+        proposals.extend(_natural_gap_proposals(record, view.events(role), geometry, injected_gaps))
+    return proposals
+
+
+def _natural_gap_proposals(
+    record: dict,
+    events: pd.DataFrame,
+    geometry: PixelGeometry,
+    injected_gaps: list[tuple[pd.Timestamp, pd.Timestamp]],
+) -> list[dict]:
+    if record["style"]["alpha"] == 0:
+        return []
+    prefix = f"{record['chart_id']}.{NATURAL_GAP_RULE}"
+    proposals = []
+    for start, end, duration_ns in _natural_gap_intervals(events[TIMESTAMP_COLUMN]):
+        if any(start < gap_end and gap_start < end for gap_start, gap_end in injected_gaps):
+            continue
+        if (box := _gap_box(start, end, geometry)) is not None:
+            proposals.append(
+                {
+                    "proposal_id": f"{prefix}.{start.value}.{end.value}",
+                    "label": "temporal_gap",
+                    "bbox_xyxy": box,
+                    "source": "natural_gap",
+                    "start_utc": start.isoformat(),
+                    "end_utc": end.isoformat(),
+                    "duration_seconds": duration_ns / 1_000_000_000,
+                    "flags": [],
                 }
             )
     return proposals
