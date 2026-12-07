@@ -171,9 +171,11 @@ Use `data/generated/charts/bpic2012-temporal-gap-batching-v1` as the notebook's
 `data/generated/annotations/bpic2012-temporal-gap-batching-v2/draft.json`
 and uses the earlier v1 dataset to carry forward compatible reviews.
 The [DINOv3 smoke configuration](../configs/experiments/dino-bpic2012-temporal-gap-batching-v1-smoke.json)
-and the [Qwen zero-shot pilot configuration](../configs/experiments/qwen-pilot-zero-shot.json)
+and the [Qwen zero-shot pilot configuration](../configs/experiments/qwen-bpic2012-temporal-gap-batching-v1-zero-shot-smoke.json)
 both read the v1 `dataset.json` and use its `train` split for smoke
-runs. Use a held-out `validation` split for model comparison. The training
+runs. The DINOv3 config starts a new head and uses 100 steps at one chart per
+step for one pass through the initial set of 100 reviewed charts. Use a
+held-out `validation` split for model comparison. The training
 budget covers 500 new exports. Including the 20 original pilot exports brings
 the planned training total to 520.
 During review, confirm the visible patterns in the injected charts and inspect
@@ -280,8 +282,9 @@ and start the interactive editor.
 
 ### Enable natural gap proposals
 
-The notebook enables the fixed 30-minute rule for the `bpic2012` source group
-when assigned to `train`. Set `natural_gap_groups = ()` in the setup cell to
+The notebook enables the fixed 30-minute rule for all groups in the BPIC
+cohort, including train (BPIC2012), validation (BPIC2013), and test (BPIC2020).
+Set `natural_gap_groups = ()` in the setup cell to
 disable natural proposals, or pass source group IDs in `natural_gap_groups`
 when creating a draft through the Python API. The rule covers baseline,
 control, and modified charts. An injected gap with a valid box takes
@@ -299,7 +302,6 @@ annotation policy version.
 
 The BPIC2012 v2 draft reuses the 500 v1 PNGs and carries forward both
 verified reviews. On 144 open modified charts it adds 242 gap suggestions.
-The notebook opens this draft by default.
 
 #### BPIC2012 pilot smoke check
 
