@@ -10,6 +10,7 @@ import pytest
 from data.event_logs import EventLogConfig
 from data.event_logs.preprocessing import preprocess_event_log
 from data.event_logs.storage import save_processed_event_log
+from data.pattern_injection import engine
 from data.pattern_injection.catalog import load_catalog
 from data.pattern_injection.engine import create_variant, load_variant, save_variant
 
@@ -81,3 +82,34 @@ def test_save_rejects_unbounded_external_variant_id(injection_source, tmp_path):
     manifest["variant_id"] = "a" * 300
     with pytest.raises(ValueError, match="at most 64"):
         save_variant(events, manifest, changes, tmp_path / "results")
+
+
+def test_batch_eligibility_policy_changes_id_even_with_identical_resolved_targets(
+    injection_source, monkeypatch
+):
+    recipe = [
+        {
+            "preset": "batch_small",
+            "parameters": {"num_events": 2, "jitter_seconds": 0},
+            "target": {
+                "event_ids": ["event-0-Work", "event-1-Work"],
+                "center_utc": "2026-01-01T09:00:00Z",
+            },
+        }
+    ]
+    _, current, _ = create_variant(injection_source, recipe)
+    assert create_variant(injection_source, recipe)[1] == current
+    resolve = engine.resolve_batch_target
+
+    def unmarked_selection(*args, **kwargs):
+        selection = resolve(*args, **kwargs)
+        del selection["eligibility_policy"]
+        return selection
+
+    monkeypatch.setattr(engine, "resolve_batch_target", unmarked_selection)
+    _, legacy, _ = create_variant(injection_source, recipe)
+    assert (
+        current["injections"][0]["selection"]["resolved"]
+        == (legacy["injections"][0]["selection"]["resolved"])
+    )
+    assert current["variant_id"] != legacy["variant_id"]

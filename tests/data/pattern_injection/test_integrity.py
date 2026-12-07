@@ -12,11 +12,14 @@ from pandas.testing import assert_frame_equal
 
 from data.pattern_injection.catalog import load_catalog, resolve_preset
 from data.pattern_injection.engine import (
+    BATCH_ELIGIBILITY_POLICY,
+    _timestamp_changes,
     create_variant,
     load_variant,
     save_variant,
     validate_variant,
 )
+from data.pattern_injection.patterns import synchronize_events
 
 
 @pytest.fixture
@@ -255,6 +258,7 @@ def test_legacy_batch_can_reload_with_an_unchanged_resolved_event(injection_sour
     batch = manifest["injections"][0]
     batch["parameters"] = {"num_events": 3, "jitter_seconds": 0}
     selection = batch["selection"]
+    del selection["eligibility_policy"]
     selection["requested"]["event_ids"].insert(0, "event-0-Work")
     selection["resolved"]["event_ids"].insert(0, "event-0-Work")
     selection["resolved"]["case_ids"].insert(0, "case-0")
@@ -273,6 +277,61 @@ def test_legacy_batch_can_reload_with_an_unchanged_resolved_event(injection_sour
         ValueError, match="Resolved target event IDs do not agree with change records"
     ):
         load_variant(output)
+
+
+def test_reload_checks_batch_case_start_policy(injection_source, injection_log, tmp_path):
+    recipe = [
+        {
+            "preset": "batch_small",
+            "parameters": {"num_events": 2, "jitter_seconds": 0},
+            "target": {
+                "event_ids": ["event-0-Work", "event-1-Work"],
+                "center_utc": "2026-01-01T09:00:00Z",
+            },
+        }
+    ]
+    events, manifest, changes = create_variant(injection_source, recipe)
+    current = save_variant(events, manifest, changes, tmp_path / "current")
+    reloaded, stored, reloaded_changes = load_variant(current)
+    assert_frame_equal(reloaded, events)
+    assert_frame_equal(reloaded_changes, changes)
+    assert stored["injections"][0]["selection"]["eligibility_policy"] == BATCH_ELIGIBILITY_POLICY
+
+    batch = manifest["injections"][0]
+    selection = batch["selection"]
+    del selection["eligibility_policy"]
+    ids = ["event-0-Start", "event-1-Start"]
+    center = "2026-01-01T07:00:00Z"
+    selection["requested"].update(event_ids=ids, center_utc=center)
+    selection["resolved"].update(
+        event_ids=ids,
+        center_utc=center,
+        activities=["Start"],
+        assigned_timestamps_utc=dict.fromkeys(ids, center),
+    )
+    events, batch["target_regions"] = synchronize_events(
+        injection_log, batch["parameters"], selection, batch["seed"]
+    )
+    changes = _timestamp_changes(injection_log, events, batch["injection_id"])
+    manifest["variant_id"] = "batch_legacy_starts"
+    legacy = save_variant(events, manifest, changes, tmp_path / "legacy")
+    reloaded, stored, _ = load_variant(legacy)
+    assert_frame_equal(reloaded, events)
+    assert (
+        reloaded.loc[reloaded["identity:id"].isin(ids), "time:timestamp"]
+        .eq(pd.Timestamp(center))
+        .all()
+    )
+    selection = stored["injections"][0]["selection"]
+    for policy, message in (
+        ("unexpected_v1", "Unsupported injection eligibility_policy"),
+        (None, "Unsupported injection eligibility_policy"),
+        (BATCH_ELIGIBILITY_POLICY, "Batch resolved targets include protected case starts"),
+    ):
+        selection["eligibility_policy"] = policy
+        (legacy / "manifest.json").write_text(json.dumps(stored))
+        with pytest.raises(ValueError, match=message):
+            load_variant(legacy)
 
 
 def test_saved_interval_bounds_automatic_center_for_new_batches(injection_source, tmp_path):

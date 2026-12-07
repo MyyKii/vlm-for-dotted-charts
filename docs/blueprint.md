@@ -217,7 +217,7 @@ The [Phase 1 documentation](event_log_preparation.md) explains the data flow, pr
 | Pattern | Injection strategy | Expected visual evidence |
 | --- | --- | --- |
 | **Temporal Gap** | Shift events after a selected cut-off | Empty time region |
-| **Batching** | Synchronize timestamps across cases | Vertically aligned dots |
+| **Batching** | Synchronize later events across already-arrived cases and preserve case starts | Vertically aligned dots |
 | **Outlier / Case Delay** | Delay selected case segments | Isolated late events |
 | **Cluster** | Concentrate events within a time interval | Localized dot clusters |
 | **Recurring Structure** | Repeat event/trace structures periodically | Repeated visual motifs |

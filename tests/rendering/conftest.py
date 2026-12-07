@@ -78,8 +78,8 @@ def batch_path(source_path, tmp_path):
         "preset": "batch_small",
         "parameters": {"num_events": 2, "jitter_seconds": 0},
         "target": {
-            "event_ids": ["case-a-Start", "case-c-Start"],
-            "center_utc": "2026-01-01T11:00:00Z",
+            "event_ids": ["case-a-End", "case-c-End"],
+            "center_utc": "2026-01-01T17:00:00Z",
         },
     }
     return save_variant(*create_variant(source_path, [batch]), tmp_path / "injected")

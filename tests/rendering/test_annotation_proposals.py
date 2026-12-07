@@ -108,7 +108,7 @@ def test_gap_clips_to_plot_and_flags_missing_context(gap_path, tmp_path, start, 
         (ViewSpec(activities=["Work"]), ()),
         (
             ViewSpec(
-                mode="time_window", start_utc="2026-01-01T08:00Z", end_utc="2026-01-01T11:00Z"
+                mode="time_window", start_utc="2026-01-01T08:00Z", end_utc="2026-01-01T17:00Z"
             ),
             (),
         ),
@@ -126,11 +126,11 @@ def test_exact_batch_uses_marker_extent_and_visible_event_ids(batch_path, tmp_pa
         return
     x1, y1, x2, y2 = proposal["bbox_xyxy"]
     # A size of 36 at 144 DPI gives a twelve-pixel marker diameter.
-    centers = [data_to_pixel("2026-01-01T11:00Z", case, geometry) for case in cases]
+    centers = [data_to_pixel("2026-01-01T17:00Z", case, geometry) for case in cases]
     assert 12 <= x2 - x1 <= 14
     assert y1 <= min(y for _, y in centers) - 6
     assert y2 >= max(y for _, y in centers) + 6
-    color = ImageColor.getrgb(record["style"]["activity_colors"]["Start"])
+    color = ImageColor.getrgb(record["style"]["activity_colors"]["End"])
     with Image.open(chart / "chart.png") as image:
         for x, y in centers:
             assert x1 < x < x2 and y1 < y < y2

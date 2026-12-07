@@ -30,6 +30,7 @@ from data.pattern_injection.catalog import (
 from data.pattern_injection.patterns import STRATEGIES
 
 SCHEMA_VERSION = 1
+BATCH_ELIGIBILITY_POLICY = "exclude_first_case_event_v1"
 CHANGE_SCHEMA = pa.schema(
     [
         ("injection_id", pa.string()),
@@ -241,18 +242,47 @@ def _feasible_batch_centers(
     return feasible
 
 
-def resolve_batch_target(frame: pd.DataFrame, target: dict, parameters: dict, seed: int) -> dict:
+def _case_event_order(frame: pd.DataFrame) -> pd.DataFrame:
+    return frame.sort_values([CASE_ID_COLUMN, TIMESTAMP_COLUMN, SOURCE_ROW_COLUMN], kind="stable")
+
+
+def _case_start_ids(ordered: pd.DataFrame) -> pd.Series:
+    return ordered.loc[~ordered[CASE_ID_COLUMN].duplicated(), EVENT_ID_COLUMN]
+
+
+def resolve_batch_target(
+    frame: pd.DataFrame,
+    target: dict,
+    parameters: dict,
+    seed: int,
+    *,
+    changed_ids: set[str] | None = None,
+) -> dict:
     """Select at most one event per case and sample within feasible jitter bounds.
 
-    Neighbor timestamps and original source-row tie order bound each assignment.
+    The first event of each case is protected. Neighbor timestamps and
+    original source-row tie order bound each assignment.
     Automatic centers stay within the log's time range and any requested
     half-open interval. Every selected event can change its timestamp, including
     events specified by explicit IDs.
     """
     validate_seed(seed)
+    ordered = _case_event_order(frame)
+    first_ids = _case_start_ids(ordered)
+    explicit_ids = isinstance(target, dict) and "event_ids" in target
+    if explicit_ids:
+        requested = _id_list(target["event_ids"], "event_ids")
+        protected = pd.Index(requested).intersection(first_ids)
+        if not protected.empty:
+            raise ValueError(
+                f"Explicit batch event_ids include protected case starts: {protected.tolist()}"
+            )
     eligible = select_target_events(frame, target).set_index(EVENT_ID_COLUMN, drop=False)
+    if not explicit_ids:
+        eligible = eligible.loc[~eligible.index.isin(first_ids)]
+    elif changed_ids:
+        _reject_overlapping_targets(changed_ids, eligible.index)
     count = parameters["num_events"]
-    explicit_ids = "event_ids" in target
     minimum = count if explicit_ids else parameters.get("min_events", count)
     eligible_cases = eligible[CASE_ID_COLUMN].nunique()
     if explicit_ids and (len(eligible) != count or eligible_cases != count):
@@ -263,12 +293,9 @@ def resolve_batch_target(frame: pd.DataFrame, target: dict, parameters: dict, se
         jitter = pd.Timedelta(parameters["jitter_seconds"], unit="s")
     except (ValueError, OverflowError) as error:
         raise ValueError(f"Infeasible jitter_seconds: {error}") from error
-    ordered = frame.sort_values(
-        [CASE_ID_COLUMN, TIMESTAMP_COLUMN, SOURCE_ROW_COLUMN], kind="stable"
-    ).copy()
     ordered[TIMESTAMP_COLUMN] = ordered[TIMESTAMP_COLUMN].dt.as_unit("ns")
     grouped = ordered.groupby(CASE_ID_COLUMN, sort=False)
-    lower = grouped[TIMESTAMP_COLUMN].shift(1).fillna(pd.Timestamp.min.tz_localize("UTC"))
+    lower = grouped[TIMESTAMP_COLUMN].shift(1)
     upper = grouped[TIMESTAMP_COLUMN].shift(-1).fillna(pd.Timestamp.max.tz_localize("UTC"))
     # Equal timestamps must also retain the Phase-1 source-row tie order.
     lower += pd.to_timedelta(
@@ -325,6 +352,7 @@ def resolve_batch_target(frame: pd.DataFrame, target: dict, parameters: dict, se
     selected = eligible.loc[chosen]
     return {
         "mode": "explicit" if target else "seeded",
+        "eligibility_policy": BATCH_ELIGIBILITY_POLICY,
         "requested": copy.deepcopy(target),
         "resolved": {
             "center_utc": center.isoformat(),
@@ -437,6 +465,13 @@ def validate_manifest(manifest: dict) -> None:
             raise ValueError("Injection selection requires requested and resolved targets")
         if selection.get("mode") not in {"explicit", "seeded"}:
             raise ValueError("Injection selection mode must be explicit or seeded")
+        if "eligibility_policy" in selection and (
+            strategy != "synchronize_events"
+            or selection["eligibility_policy"] != BATCH_ELIGIBILITY_POLICY
+        ):
+            raise ValueError(
+                f"Unsupported injection eligibility_policy: {selection['eligibility_policy']!r}"
+            )
         for field in ("event_ids", "case_ids"):
             _id_list(selection["resolved"].get(field), f"resolved {field}")
         validate_regions(injection.get("target_regions"))
@@ -516,12 +551,6 @@ def baseline_sha256(frame: pd.DataFrame) -> str:
         raise ValueError(
             f"Parquet cannot preserve the selected baseline schema: {error}"
         ) from error
-
-
-def _ordered_ids(frame: pd.DataFrame) -> list[str]:
-    return frame.sort_values([CASE_ID_COLUMN, TIMESTAMP_COLUMN, SOURCE_ROW_COLUMN], kind="stable")[
-        EVENT_ID_COLUMN
-    ].tolist()
 
 
 def _timestamp_changes(
@@ -694,13 +723,18 @@ def validate_variant(
         ):
             raise ValueError("Resolved target event IDs do not agree with change records")
         selected_after = restored.loc[resolved_ids].copy()
-        order_after = _ordered_ids(restored)
+        order_after = _case_event_order(restored).index
         restored.loc[ids, TIMESTAMP_COLUMN] = rows["timestamp_before_utc"].array
-        if _ordered_ids(restored) != order_after:
+        ordered_before = _case_event_order(restored)
+        if not ordered_before.index.equals(order_after):
             raise ValueError("Injection violates predecessor/successor order within a case")
         if injection["strategy"] == "shift_suffix":
             _validate_gap_update(restored, injection, rows)
         else:
+            if injection["selection"].get("eligibility_policy") == BATCH_ELIGIBILITY_POLICY:
+                protected = _case_start_ids(ordered_before)
+                if resolved_id_set.intersection(protected):
+                    raise ValueError("Batch resolved targets include protected case starts")
             _validate_batch_update(restored, selected_after, injection)
     restored = restored.reset_index(drop=True)
     validate_events(restored, manifest["event_count_before"])
@@ -788,19 +822,15 @@ def create_variant(
     for order, setting in enumerate(settings, 1):
         injection_id = f"inj_{order:03d}"
         changed_ids = {event_id for table in tables for event_id in table["event_id"]}
-        if (
-            changed_ids
-            and setting["strategy"] == "synchronize_events"
-            and "event_ids" in setting["target"]
-        ):
-            _reject_overlapping_targets(
-                changed_ids, _id_list(setting["target"]["event_ids"], "event_ids")
-            )
         target = (
             resolve_cutoff(events, setting["target"], setting["seed"])
             if setting["strategy"] == "shift_suffix"
             else resolve_batch_target(
-                events, setting["target"], setting["parameters"], setting["seed"]
+                events,
+                setting["target"],
+                setting["parameters"],
+                setting["seed"],
+                changed_ids=changed_ids,
             )
         )
         _reject_overlapping_targets(changed_ids, target["resolved"]["event_ids"])
@@ -846,6 +876,11 @@ def create_variant(
                     for name in ("pattern_type", "strategy", "preset", "parameters", "seed")
                 },
                 "target": injection["selection"]["resolved"],
+                **(
+                    {"eligibility_policy": injection["selection"]["eligibility_policy"]}
+                    if "eligibility_policy" in injection["selection"]
+                    else {}
+                ),
             }
             for injection in injections
         ],

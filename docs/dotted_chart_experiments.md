@@ -207,6 +207,32 @@ For a combined review manifest, create a new draft that includes the BPIC2012
 and BPIC2013 exports and point `previous_dataset` at the reviewed BPIC2012
 manifest to carry forward its matching reviews.
 
+### Verify and regenerate batches with stable case starts
+
+A local smoke run rendered five jobs from each series as baseline/modified
+pairs in temporary directories, using the original recipes, seeds, views,
+and dimensions. It compared each case's first event ID and time immediately
+before and after each batch, and checked that proposal boxes enclosed the
+rendered batch events. The BPIC2013 check included a one-event case.
+
+| Series | One-based job numbers | Moved events / target in job order |
+| --- | --- | --- |
+| BPIC2012 | 2, 3, 120, 184, 323 | 18/18, 22/22, 14/22, 14/34, 21/30 |
+| BPIC2013 Incidents | 2, 4, 7, 37, 40 | 18/18, 18/18, 26/26, 26/26, 30/30 |
+
+Each tested job met its 12-event minimum. For BPIC2012 jobs 120, 184, and
+323, the sampled time windows contained only 14, 14, and 21 distinct cases
+with eligible events. These jobs used the existing reduced-batch behavior.
+`--dry-run` counts exports. Batch feasibility is checked during generation.
+
+To regenerate a cohort, copy the series configurations and set fresh
+`variant_root` and `chart_root` paths. Keep the existing source-group split
+assignments. Use a new `draft_path` for the resulting dataset version and
+point `previous_dataset` at the earlier manifest to retain compatible
+reviews. Charts with changed PNGs or sample IDs enter review as pending.
+Keep earlier variant, chart, and annotation directories for reproducing
+previous experiments.
+
 ## 2. Build the reviewed dataset
 
 ### Draft and review a manifest

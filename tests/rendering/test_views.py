@@ -92,11 +92,11 @@ def test_batch_focus_on_instant_and_missing_baseline_order(batch_path, source_pa
     spec = ViewSpec(mode="focused", injection_id="inj_001", context="30min")
     view = select_view(inputs, spec)
     assert view.time_bounds == (
-        pd.Timestamp("2026-01-01T10:30:00Z"),
-        pd.Timestamp("2026-01-01T11:30:00Z"),
+        pd.Timestamp("2026-01-01T16:30:00Z"),
+        pd.Timestamp("2026-01-01T17:30:00Z"),
     )
     assert view.events("baseline").empty
-    assert view.events("modified")[EVENT_ID_COLUMN].tolist() == ["case-a-Start", "case-c-Start"]
+    assert view.events("modified")[EVENT_ID_COLUMN].tolist() == ["case-a-End", "case-c-End"]
     assert select_view(inputs).ordered_case_ids == ("case-a", "case-b", "case-c", "case-d")
     chart = render_charts(
         inputs, role="modified", view=spec, style=RenderStyle(641, 383), show_candidate_regions=True
@@ -106,7 +106,7 @@ def test_batch_focus_on_instant_and_missing_baseline_order(batch_path, source_pa
     source_path.unlink()
     fallback = select_view(load_chart_inputs(batch_path), ViewSpec(activities=["Start"]))
     assert fallback.case_order_source == "modified_fallback"
-    assert fallback.ordered_case_ids == ("case-b", "case-a", "case-c", "case-d")
+    assert fallback.ordered_case_ids == ("case-a", "case-b", "case-c", "case-d")
 
 
 def test_views_with_no_events_report_empty_and_keep_requested_case_rows(control_path):
@@ -197,19 +197,19 @@ def test_unknown_filters_and_region_ids(gap_path):
 
 def test_requires_unambiguous_region_reference(source_path, tmp_path):
     recipe = [
-        {"preset": "gap_medium", "target": {"cutoff_utc": "2026-01-01T12:00:00Z"}},
         {
             "preset": "batch_small",
             "parameters": {"num_events": 2, "jitter_seconds": 0},
             "target": {
-                "event_ids": ["case-a-Start", "case-b-Work"],
+                "event_ids": ["case-a-Work", "case-b-Work"],
                 "center_utc": "2026-01-01T09:00:00Z",
             },
         },
+        {"preset": "gap_medium", "target": {"cutoff_utc": "2026-01-01T12:00:00Z"}},
     ]
     path = save_variant(*create_variant(source_path, recipe), tmp_path / "injected")
     inputs = load_chart_inputs(path)
     with pytest.raises(ValueError, match="Ambiguous target region.*region_001"):
         select_view(inputs, ViewSpec(mode="focused", region_id="region_001", context="1h"))
-    spec = ViewSpec(mode="focused", injection_id="inj_002", region_id="region_001", context="1h")
-    assert select_view(inputs, spec).focus == ("inj_002", "region_001")
+    spec = ViewSpec(mode="focused", injection_id="inj_001", region_id="region_001", context="1h")
+    assert select_view(inputs, spec).focus == ("inj_001", "region_001")

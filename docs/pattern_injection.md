@@ -100,7 +100,7 @@ For cut-off `12:00`, the candidate gap is **`[12:00, 14:00)`**, even though the 
 | Strategy | Target selection (engine.py) | Transformation (patterns.py) | Candidate region |
 | --- | --- | --- | --- |
 | `shift_suffix` (`temporal_gap`) | Explicit `cutoff_utc`, or seeded internal cut-off. | Shift all timestamps from cut-off by positive `duration_minutes`. | Empty, half-open UTC interval `[cutoff, cutoff + duration)`; all cases. |
-| `synchronize_events` (`batching`) | Explicit event/case/activity/time filters and/or seeded selection of feasible events and center. | Assign selected events timestamps near the center, preserving case order. | `instant` if all assigned timestamps match; otherwise a nonempty interval containing them. |
+| `synchronize_events` (`batching`) | Explicit event/case/activity/time filters and/or seeded selection of feasible events and center. | Align eligible events of already-arrived cases near the center while preserving each case start and event order. | `instant` if all assigned timestamps match; otherwise a nonempty interval containing them. |
 
 `num_events` is the target number of moved events, one per distinct case.
 Optional `min_events` must be an integer from 2 through `num_events`. It
@@ -113,6 +113,15 @@ and rejects a center with only 7 movable cases. An automatically chosen
 center maximizes the attainable size up to `num_events`. The seed selects
 among equally sized candidates. Explicit `event_ids` always require exactly
 `num_events` IDs from distinct cases, all movable at the resolved center.
+An explicit ID that refers to a case's first event is rejected.
+
+The resolver protects the first event of every complete selected case just
+before the batch. It orders by timestamp and `@@source_row` to break ties.
+A later event with the same timestamp can move within its existing neighbor
+bounds. A one-event case cannot contribute to a batch. Case, activity, and
+time filters apply to this eligible pool, so the first event visible in a
+window can still move if its case started earlier. In a combined recipe each
+batch preserves the starts present after the preceding steps.
 
 When both `start_utc` and `end_utc` are supplied, they form a half-open UTC
 interval for original event eligibility and the automatic center search.
@@ -236,12 +245,19 @@ python scripts/inject_patterns.py \
 
 ## 6. Save/load integrity and useful commands
 `validate_variant()` checks schemas, IDs, per-injection change counts, target regions and transformation constraints. Crucially, it **reverses the recorded timestamp changes**, reconstructs the selected baseline and compares its fingerprint (`selected_baseline_sha256`). This detects undocumented edits, including a mutated control. File checksums separately detect changed saved Parquet bytes.
-New batch manifests record `min_events` and require their resolved event IDs
-to match the IDs in `changes.parquet`. Earlier manifests that omit
-`min_events` retain their original fixed-size validation, which permits
-unchanged events in the resolved selection. Regenerating a batch recipe can
-produce a different variant ID because the effective parameters and resolved
-targets contribute to the digest.
+New batches record `selection.eligibility_policy: "exclude_first_case_event_v1"`.
+Reloading reconstructs the complete frame immediately before each batch and
+rejects resolved case starts when that policy is declared. Unknown policy
+values are rejected. Unmarked batches remain readable under their original
+validation rules, including batches with moved case starts. Earlier manifests
+that omit `min_events` can still contain unchanged resolved events.
+
+The policy contributes to the variant ID even when the resolved events and
+assigned times match an earlier variant. Gap-only and control identities
+use their existing inputs. Both generations use the same event and change
+Parquet schemas.
+The [series verification and regeneration guide](dotted_chart_experiments.md#verify-and-regenerate-batches-with-stable-case-starts)
+records the BPIC2012 and BPIC2013 smoke results and the versioning workflow.
 
 `save_variant()` writes to a temporary directory, verifies Parquet round-trips and `load_variant()` checks, then publishes exactly three files without overwriting. Incomplete directories are rejected; interrupted publication may require manual removal of the partial directory. Older variants lacking the baseline fingerprint must be regenerated. Fingerprint reproducibility depends on compatible Pandas/PyArrow versions, recorded in the manifest.
 

@@ -6,6 +6,8 @@ import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
 
+from data.event_logs import EventLogConfig
+from data.event_logs.storage import save_processed_event_log
 from data.pattern_injection.engine import (
     create_variant,
     load_variant,
@@ -144,17 +146,17 @@ def test_large_infeasible_seeded_batch_avoids_repeated_table_scans(monkeypatch):
         )
 
 
-def test_automatic_center_selection_skips_noop_centers(injection_log):
+def test_automatic_center_selection_skips_noop_centers():
+    frame = work_windows([(0, 10, 20)] * 3)
+    original = frame.loc[frame["concept:name"].eq("Work"), "time:timestamp"].iloc[0]
+    target = {"activities": ["Work"]}
+    parameters = {"num_events": 2, "jitter_seconds": 0}
     for seed in range(10):
-        target = resolve_batch_target(
-            injection_log, {"activities": ["Start"]}, {"num_events": 2, "jitter_seconds": 0}, seed
-        )
-        assert target == resolve_batch_target(
-            injection_log, {"activities": ["Start"]}, {"num_events": 2, "jitter_seconds": 0}, seed
-        )
+        selection = resolve_batch_target(frame, target, parameters, seed)
+        assert selection == resolve_batch_target(frame, target, parameters, seed)
         assert all(
-            pd.Timestamp(timestamp) != pd.Timestamp("2026-01-01T08:00:00Z")
-            for timestamp in target["resolved"]["assigned_timestamps_utc"].values()
+            pd.Timestamp(timestamp) != original
+            for timestamp in selection["resolved"]["assigned_timestamps_utc"].values()
         )
 
 
@@ -169,19 +171,41 @@ def test_automatic_event_selection_prefers_cases_that_can_change(injection_log):
         assert "event-0-Work" not in selected["event_ids"]
 
 
-def test_automatic_event_selection_prefers_modifying_alternatives_within_case(injection_log):
+def test_automatic_event_selection_prefers_modifying_alternatives_within_case():
+    frame = work_windows([(0, 10, 20), (0, 12, 30)])
     selected = resolve_batch_target(
-        injection_log,
+        frame,
         {
-            "case_ids": ["case-0", "case-1"],
-            "activities": ["Start", "Work"],
-            "center_utc": "2026-01-01T10:00:00Z",
+            "center_utc": "2026-01-01T10:00:10Z",
         },
         {"num_events": 2, "jitter_seconds": 0},
         42,
     )["resolved"]
-    assert "event-0-Start" in selected["event_ids"]
-    assert "event-0-Work" not in selected["event_ids"]
+    assert selected["event_ids"] == ["event-0-End", "event-1-Work"]
+
+
+def test_first_events_cannot_move_a_later_arrival_before_an_earlier_one():
+    frame = work_windows([(0, 10, 20), (4, 12, 20)])
+    target = {"center_utc": "2026-01-01T10:00:01Z"}
+    parameters = {"num_events": 2, "jitter_seconds": 0}
+    with pytest.raises(ValueError, match="too few distinct cases can move"):
+        resolve_batch_target(frame, target, parameters, 42)
+    explicit = target | {"event_ids": ["event-0-Work", "event-1-Start"]}
+    for filters in ({}, {"activities": ["Work"]}):
+        with pytest.raises(ValueError, match="protected case starts.*event-1-Start"):
+            resolve_batch_target(frame, explicit | filters, parameters, 42)
+
+
+def test_batch_filters_full_case_starts_before_counting_eligible_cases():
+    frame = work_windows([(0, 3, 10), (0, 3, 10), (0, 3, 10)])
+    # A singleton stays protected even when the time window includes it.
+    frame = frame.drop(index=[6, 8])
+    target = {"start_utc": "2026-01-01T10:00:02Z", "end_utc": "2026-01-01T10:00:08Z"}
+    parameters = {"num_events": 3, "min_events": 2, "jitter_seconds": 0}
+    resolved = resolve_batch_target(frame, target, parameters, 42)["resolved"]
+    assert resolved["event_ids"] == ["event-0-Work", "event-1-Work"]
+    with pytest.raises(ValueError, match="fewer than 3 eligible distinct cases"):
+        resolve_batch_target(frame, target, parameters | {"min_events": 3}, 42)
 
 
 def test_automatic_selection_rejects_insufficient_movable_cases_at_manual_center(injection_log):
@@ -211,7 +235,7 @@ def test_pinned_event_does_not_count_toward_batch_size(injection_log, fixed_cent
 def test_center_sweep_counts_overlapping_events_in_one_case_once(injection_log):
     pinned = injection_log["case:concept:name"].eq("case-1")
     injection_log.loc[pinned, "time:timestamp"] = pd.Timestamp("2026-01-01T10:30:00Z")
-    injection_log.loc[injection_log["identity:id"].eq("event-0-Start"), "concept:name"] = "Work"
+    injection_log.loc[injection_log["identity:id"].eq("event-0-End"), "concept:name"] = "Work"
     with pytest.raises(ValueError, match="no center lets enough distinct cases move"):
         resolve_batch_target(
             injection_log,
@@ -337,8 +361,8 @@ def test_jitter_assignments_change_events_when_a_modifying_timestamp_is_feasible
     injection_source, seed
 ):
     entry = batch_recipe(
-        ids=["event-0-Start", "event-1-Start"],
-        center="2026-01-01T08:00:00Z",
+        ids=["event-0-Work", "event-1-Work"],
+        center="2026-01-01T10:00:00Z",
         jitter=1e-9,
         seed=seed,
     )
@@ -356,7 +380,7 @@ def test_explicit_batch_rejects_an_id_that_cannot_move(injection_source):
 @pytest.mark.parametrize(
     "entry",
     [
-        batch_recipe(ids=["event-0-Start", "event-0-Work"]),
+        batch_recipe(ids=["event-0-Work", "event-0-End"]),
         batch_recipe(ids=["event-0-Work"]),
         batch_recipe(ids=["event-0-Work", "event-1-Work"], center="2026-01-01T07:00:00Z"),
         batch_recipe(ids=["event-0-Work", "event-1-Work"], center="2026-01-01T19:00:00Z"),
@@ -369,10 +393,26 @@ def test_infeasible_batch_targets_fail(injection_source, entry):
         create_variant(injection_source, [entry])
 
 
-def test_requested_injection_with_no_changes_is_an_error(injection_source):
+def test_recipe_rejects_explicit_case_starts(injection_source):
     entry = batch_recipe(ids=["event-0-Start", "event-1-Start"], center="2026-01-01T08:00:00Z")
-    with pytest.raises(ValueError, match="every explicit event_id must be movable"):
+    with pytest.raises(ValueError, match="protected case starts"):
         create_variant(injection_source, [entry])
+
+
+def test_tied_case_starts_protect_only_the_first_source_row():
+    frame = work_windows([(0, 0, 20)] * 2).iloc[::-1]
+    parameters = {"num_events": 2, "jitter_seconds": 0}
+    target = {
+        "center_utc": "2026-01-01T10:00:05Z",
+        "end_utc": "2026-01-01T10:00:10Z",
+        "start_utc": "2026-01-01T10:00:00Z",
+    }
+    resolved = resolve_batch_target(frame, target, parameters, 42)["resolved"]
+    assert resolved["event_ids"] == ["event-0-Work", "event-1-Work"]
+    with pytest.raises(ValueError, match="protected case starts.*event-0-Start"):
+        resolve_batch_target(
+            frame, target | {"event_ids": ["event-0-Start", "event-1-Work"]}, parameters, 42
+        )
 
 
 def test_batch_preserves_original_source_row_tie_order(injection_log):
@@ -420,6 +460,26 @@ def test_disjoint_gap_then_batch_and_ordered_reconstruction(
     assert manifest["injections"][0]["target_regions"][0]["case_scope"] == {"type": "all"}
     output = save_variant(events, manifest, changes, tmp_path / "combined")
     assert len(load_variant(output)[1]["injections"]) == 2
+
+
+def test_batch_preserves_case_starts_after_a_gap_moves_them(injection_log, tmp_path):
+    late_case = injection_log["case:concept:name"].eq("case-3")
+    injection_log.loc[late_case, "time:timestamp"] += pd.Timedelta(hours=6)
+    raw = tmp_path / "late-arrival.csv"
+    injection_log.to_csv(raw, index=False)
+    source = raw.with_suffix(".parquet")
+    save_processed_event_log(injection_log, EventLogConfig(raw), source)
+
+    gap_events, _, _ = create_variant(source, [gap()])
+    batch = batch_recipe(ids=["event-0-Work", "event-1-Work"])
+    result = create_variant(source, [gap(), batch])
+    reloaded, _, _ = load_variant(save_variant(*result, tmp_path / "mixed"))
+    columns = ["identity:id", "time:timestamp"]
+    arrivals = gap_events["concept:name"].eq("Start")
+    assert_frame_equal(gap_events.loc[arrivals, columns], reloaded.loc[arrivals, columns])
+    assert reloaded.loc[reloaded["identity:id"].eq("event-3-Start"), "time:timestamp"].item() == (
+        pd.Timestamp("2026-01-01T16:00:00Z")
+    )
 
 
 def test_multiple_batch_instances_remain_separately_identifiable(injection_source):
