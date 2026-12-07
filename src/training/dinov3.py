@@ -3,6 +3,7 @@
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import chain
 from math import ceil, floor
 from pathlib import Path
 
@@ -131,17 +132,21 @@ class DinoDetector(nn.Module):
         transforms: Sequence[ImageTransform],
         targets: Sequence[Sequence[Instance]],
         unresolved: Sequence[Sequence[Instance]] | None = None,
+        *,
+        hard_negatives: Sequence[Sequence[Instance]] | None = None,
     ) -> Tensor:
         """Average the per-chart losses for a batch of frozen patch grids."""
         head_outputs = self._head_outputs_from_features(features)
         patch_centers = _patch_centers(*head_outputs.shape[2:4], head_outputs.device)
         if unresolved is None:
             unresolved = ((),) * len(head_outputs)
+        if hard_negatives is None:
+            hard_negatives = ((),) * len(head_outputs)
         return torch.stack(
             [
-                self._chart_loss(chart, patch_centers, transform, instances, ignored)
-                for chart, transform, instances, ignored in zip(
-                    head_outputs, transforms, targets, unresolved, strict=True
+                self._chart_loss(chart, patch_centers, transform, instances, ignored, negatives)
+                for chart, transform, instances, ignored, negatives in zip(
+                    head_outputs, transforms, targets, unresolved, hard_negatives, strict=True
                 )
             ]
         ).mean()
@@ -153,6 +158,7 @@ class DinoDetector(nn.Module):
         transform: ImageTransform,
         targets: Sequence[Instance],
         unresolved: Sequence[Instance],
+        hard_negatives: Sequence[Instance],
     ) -> Tensor:
         rows, columns = head_outputs.shape[1:3]
         head_outputs = head_outputs.reshape(len(LABELS), -1, 5)
@@ -185,10 +191,15 @@ class DinoDetector(nn.Module):
                 (len(LABELS), rows, columns), dtype=torch.bool, device=head_outputs.device
             )
             patch_width, patch_height = width / columns, height / rows
-            for item in unresolved:
+            # Hard-negative slots already have target zero unless assigned to a
+            # confirmed positive. Restore any slots masked by legacy uncertainty.
+            regions = chain(
+                ((item, True) for item in unresolved), ((item, False) for item in hard_negatives)
+            )
+            for item, ignored in regions:
                 class_idx = LABELS.index(item.label)
                 if item.bbox_xyxy is None:
-                    ignore_mask[class_idx] = True
+                    ignore_mask[class_idx] = ignored
                 elif (box := transform.to_input(item.bbox_xyxy)) is not None:
                     x1, y1, x2, y2 = box
                     # Round outward to include every patch with positive-area overlap.
@@ -196,7 +207,7 @@ class DinoDetector(nn.Module):
                         class_idx,
                         floor(y1 / patch_height) : ceil(y2 / patch_height),
                         floor(x1 / patch_width) : ceil(x2 / patch_width),
-                    ] = True
+                    ] = ignored
             classification_mask = ~ignore_mask.flatten(1) | positive_mask
             class_logits = class_logits[classification_mask]
             class_targets = class_targets[classification_mask]

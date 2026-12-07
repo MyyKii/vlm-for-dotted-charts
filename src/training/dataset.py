@@ -15,10 +15,10 @@ Box = tuple[float, float, float, float]
 Size = tuple[int, int]
 Split = Literal["train", "validation", "selection", "test"]
 DATASET_SCHEMA_VERSION = 2
-TARGET_POLICY_VERSION = "confirmed-boxes-v1"
+TARGET_POLICY_VERSION = "confirmed-boxes-hard-negatives-v2"
 SPLITS = ("train", "validation", "selection", "test")
 LABELS = ("temporal_gap", "batching")
-VISIBILITIES = ("visible", "partial", "ambiguous", "not_visible")
+VISIBILITIES = ("visible", "partial", "rejected", "hard_negative")
 
 
 def split_targets(train_charts: int) -> dict[Split, int]:
@@ -52,9 +52,14 @@ def split_overview(
     )
 
 
-def instance_is_unresolved(visibility: str, box: Sequence[float] | None) -> bool:
-    """Check whether this annotation leaves an uncertain target."""
+def instance_is_unresolved(visibility: str | None, box: Sequence[float] | None) -> bool:
+    """Identify legacy annotations that need another review."""
     return visibility == "ambiguous" or (visibility == "partial" and box is None)
+
+
+def canonical_visibility(visibility: str | None) -> str | None:
+    """Read the legacy rejection name as the current decision."""
+    return "rejected" if visibility == "not_visible" else visibility
 
 
 def checked_box(value: object, size: Size, field: str = "bbox_xyxy") -> Box:
@@ -103,6 +108,11 @@ class Sample:
             for item in self.instances
             if item.visibility in ("visible", "partial") and item.bbox_xyxy is not None
         )
+
+    @property
+    def hard_negatives(self) -> tuple[Instance, ...]:
+        """Return the reviewed, class-specific negative regions."""
+        return tuple(item for item in self.instances if item.visibility == "hard_negative")
 
     @property
     def unresolved_instances(self) -> tuple[Instance, ...]:
@@ -198,7 +208,7 @@ def _resolve_dataset_file(root: Path, value: object, field: str) -> Path:
     return path
 
 
-def _parse_instances(value: object, size: Size) -> tuple[Instance, ...]:
+def _parse_instances(value: object, size: Size, *, allow_legacy: bool) -> tuple[Instance, ...]:
     if not isinstance(value, list):
         raise ValueError("instances must be a list")
     instances = []
@@ -207,12 +217,24 @@ def _parse_instances(value: object, size: Size) -> tuple[Instance, ...]:
         row = _object(item, "instance")
         instance_id = validate_id(row.get("instance_id"), "instance_id")
         label, visibility = row.get("label"), row.get("visibility")
-        if instance_id in ids or label not in LABELS or visibility not in VISIBILITIES:
+        if allow_legacy:
+            visibility = canonical_visibility(visibility)
+        # Old uncertain annotations stay unresolved until reviewed again.
+        legacy_uncertain = allow_legacy and instance_is_unresolved(visibility, row.get("bbox_xyxy"))
+        if (
+            instance_id in ids
+            or label not in LABELS
+            or (visibility not in VISIBILITIES and not legacy_uncertain)
+        ):
             raise ValueError(f"Duplicate ID or unsupported label or visibility for {instance_id}")
         ids.add(instance_id)
-        box = row.get("bbox_xyxy")
-        if visibility == "visible" and box is None:
-            raise ValueError(f"Visible instance {instance_id} requires a box")
+        box = None if visibility == "rejected" else row.get("bbox_xyxy")
+        if (
+            visibility in ("visible", "partial", "hard_negative")
+            and box is None
+            and not legacy_uncertain
+        ):
+            raise ValueError(f"{visibility} instance {instance_id} requires a box")
         box = checked_box(box, size) if box is not None else None
         instances.append(Instance(instance_id, label, visibility, box))
     return tuple(instances)
@@ -233,6 +255,7 @@ def validate_sample(
     *,
     hash_pixels: bool = False,
     rendering: dict | None = None,
+    allow_legacy: bool = True,
 ) -> tuple[Sample, str | None, list[str]]:
     """Validate one manifest row and its PNG and return split-isolation keys."""
     record = _object(record, "sample")
@@ -295,7 +318,7 @@ def validate_sample(
         size,
         sha256,
         status,
-        _parse_instances(record.get("instances"), size),
+        _parse_instances(record.get("instances"), size, allow_legacy=allow_legacy),
     )
     return sample, pixels, fingerprints
 

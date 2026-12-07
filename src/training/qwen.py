@@ -59,7 +59,7 @@ def normalize_box(box: Box, size: Size) -> list[int]:
 
 
 def build_target_json(sample: Sample) -> str:
-    """Serialize confirmed targets from a fully resolved review in the original framing."""
+    """Serialize confirmed boxes, leaving hard-negative regions out of the answer."""
     if not sample.is_resolved:
         raise ValueError(f"Sample {sample.sample_id} is ineligible for training targets")
     patterns = [

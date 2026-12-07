@@ -96,6 +96,9 @@ def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
     instance = {label: _Counts() for label in LABELS}
     strict_instance = {label: _Counts() for label in LABELS}
     negative_fp = {label: 0 for label in LABELS}
+    hard_negative_counts = {
+        label: {"regions": 0, "regions_with_fp": 0, "false_positives": 0} for label in LABELS
+    }
     negative_count = negative_charts_with_fp = 0
     invalid_outputs = []
     details = []
@@ -104,10 +107,12 @@ def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
         if error is not None:
             invalid_outputs.append({"sample_id": sample.sample_id, "error": error})
         targets = sample.targets
+        hard_negatives = sample.hard_negatives
         is_negative = not targets
         negative_count += is_negative
         negative_charts_with_fp += is_negative and bool(detections)
         matches = []
+        hard_negative_hits = []
         for label in LABELS:
             truth = [item for item in targets if item.label == label]
             found = [(index, item) for index, item in enumerate(detections) if item.label == label]
@@ -124,6 +129,27 @@ def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
             )
             if is_negative:
                 negative_fp[label] += len(found)
+            regions = [item for item in hard_negatives if item.label == label]
+            if regions:
+                counts = hard_negative_counts[label]
+                counts["regions"] += len(regions)
+                matched = {j for _, j, _ in paired}
+                hit_regions = set()
+                for j, (prediction_index, detection) in enumerate(found):
+                    if j in matched:
+                        continue
+                    region_ids = [
+                        item.instance_id
+                        for item in regions
+                        if iou(item.bbox_xyxy, detection.bbox_xyxy) >= IOU_THRESHOLD
+                    ]
+                    if region_ids:
+                        hit_regions.update(region_ids)
+                        counts["false_positives"] += 1
+                        hard_negative_hits.append(
+                            {"prediction_index": prediction_index, "instance_ids": region_ids}
+                        )
+                counts["regions_with_fp"] += len(hit_regions)
             matches.extend(
                 {
                     "instance_id": truth[i].instance_id,
@@ -136,6 +162,7 @@ def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
             {
                 "sample_id": sample.sample_id,
                 "matches": matches,
+                "hard_negative_false_positives": hard_negative_hits,
                 "error": error,
                 "has_errors": error is not None
                 or len(matches) != len(targets)
@@ -155,6 +182,15 @@ def evaluate(samples: Sequence[Sample], rows: Sequence[dict]) -> dict:
         "confirmed_negative_charts": negative_count,
         "negative_charts_with_fp": negative_charts_with_fp,
         "negative_false_positives": negative_fp,
+        "hard_negative_by_class": {
+            label: counts
+            | {
+                "false_alarm_rate": (
+                    counts["regions_with_fp"] / counts["regions"] if counts["regions"] else None
+                )
+            }
+            for label, counts in hard_negative_counts.items()
+        },
         "invalid_outputs": invalid_outputs,
         "samples": details,
     }

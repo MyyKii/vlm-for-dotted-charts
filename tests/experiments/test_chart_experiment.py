@@ -19,7 +19,7 @@ from training.tracking import log_run
 def test_pilot_configs_share_the_training_manifest():
     configs = Path(__file__).resolve().parents[2] / "configs" / "experiments"
     dino = RunConfig.read(configs / "dino-bpic2012-temporal-gap-batching-v1-smoke.json")
-    qwen = RunConfig.read(configs / "qwen-pilot-zero-shot.json")
+    qwen = RunConfig.read(configs / "qwen-bpic2012-temporal-gap-batching-v1-zero-shot-smoke.json")
 
     assert (dino.model, qwen.model) == ("dinov3", "qwen")
     assert (dino.root, dino.dataset) == (qwen.root, qwen.dataset)
@@ -55,19 +55,26 @@ def test_offline_smoke_through_regular_commands(
     first_review[0].update(choices[1][0])
     gap, batch = visible_instances
     ambiguous = batch | {"visibility": "ambiguous"}
-    reviews = {
+    legacy = {
         1: [*first_review, ambiguous],
         2: [gap | {"visibility": "partial", "bbox_xyxy": None}, ambiguous | {"bbox_xyxy": None}],
+        19: [ambiguous],
+    }
+    hard_negative = batch | {"visibility": "hard_negative"}
+    reviews = {
+        3: [hard_negative],
+        5: [gap, hard_negative],
         17: [
             gap | {"visibility": "partial"},
-            batch | {"visibility": "not_visible", "bbox_xyxy": None},
+            hard_negative,
         ],
         18: [],
-        19: [ambiguous],
         20: visible_instances,
         21: [gap],
     }
     for i, row in enumerate(draft_rows, 1):
+        if i in legacy:
+            continue
         save_review(
             manifest,
             draft,
@@ -76,6 +83,10 @@ def test_offline_smoke_through_regular_commands(
             root=tmp_path,
             whole_chart_reviewed=True,
         )
+    saved = json.loads(manifest.read_bytes())
+    for i, instances in legacy.items():
+        saved["samples"][i - 1].update(review_status="verified", instances=instances)
+    manifest.write_text(json.dumps(saved))
     dataset = load_dataset(manifest, root=tmp_path)
     samples = dataset.select("train", allow_unresolved=True)
     partial, negative, positive, _ = dataset.select("selection")
@@ -84,6 +95,7 @@ def test_offline_smoke_through_regular_commands(
         "patterns": [{"label": "temporal_gap", "bbox_2d": [172, 125, 250, 844]}]
     }
     assert build_target_json(negative) == '{"patterns":[]}'
+    assert build_target_json(samples[2]) == '{"patterns":[]}'
     with pytest.raises(ValueError, match="ineligible"):
         build_target_json(samples[0])
     with partial.load_image() as image:
@@ -93,7 +105,8 @@ def test_offline_smoke_through_regular_commands(
     tokenizer = tiny_qwen_processor.tokenizer
     expected_ids = tokenizer(answer, add_special_tokens=False).input_ids
     assert inputs["labels"][0, 1:].tolist() == [*expected_ids, tokenizer.eos_token_id]
-    fixture_answers = iter([answer, answer, build_target_json(positive), "invalid reply"])
+    both_patterns = build_target_json(positive)
+    fixture_answers = iter([both_patterns, answer, both_patterns, "invalid reply"])
 
     class FixtureGenerator:
         def to(self, device):
@@ -149,15 +162,19 @@ def test_offline_smoke_through_regular_commands(
     encoder_batches = []
     train_targets = []
     train_unresolved = []
+    train_negatives = []
 
     def observe_encoder(model, pixels):
         encoder_batches.append(len(pixels))
         return extract_features(model, pixels)
 
-    def observe_targets(model, features, transforms, targets, unresolved):
+    def observe_targets(model, features, transforms, targets, unresolved, *, hard_negatives):
         train_targets.extend(targets)
         train_unresolved.extend(unresolved)
-        return loss_from_features(model, features, transforms, targets, unresolved)
+        train_negatives.extend(hard_negatives)
+        return loss_from_features(
+            model, features, transforms, targets, unresolved, hard_negatives=hard_negatives
+        )
 
     with monkeypatch.context() as observe:
         observe.setattr(DinoDetector, "extract_features", observe_encoder)
@@ -170,11 +187,13 @@ def test_offline_smoke_through_regular_commands(
     assert encoder_batches == [2] * 8
     assert Counter(train_targets) == Counter(sample.targets for sample in samples)
     assert Counter(train_unresolved) == Counter(sample.unresolved_instances for sample in samples)
+    assert Counter(train_negatives) == Counter(sample.hard_negatives for sample in samples)
     assert samples[0].targets[0].bbox_xyxy == (22, 8, 32, 54)
     trained_record = json.loads((trained / "run.json").read_text())
     assert trained_record["sample_ids"] == [sample.sample_id for sample in samples]
     assert trained_record["target_policy_version"] == TARGET_POLICY_VERSION
     assert trained_record["cohort"]["verified_negatives"] == 4
+    assert trained_record["cohort"]["hard_negatives_by_class"] == {"temporal_gap": 0, "batching": 2}
     assert len(trained_record["losses"]) == 4 and len(trained_record["transforms"]) == 16
     assert trained_record["microbatch_size"] == 2
     assert trained_record["effective_batch_size"] == 4
@@ -217,8 +236,9 @@ def test_offline_smoke_through_regular_commands(
     assert metrics["confirmed_negative_charts"] == metrics["negative_charts_with_fp"] == 1
     assert metrics["invalid_outputs"][0]["sample_id"] == "chart_21"
     assert metrics["samples"][0]["matches"][0]["instance_id"] == "gap"
-    assert metrics["instance_level"]["batching"]["f1"] == 1
-    assert metrics["instance_level_iou_75"]["batching"]["f1"] == 1
+    assert metrics["instance_level"]["batching"]["f1"] == pytest.approx(2 / 3)
+    assert metrics["instance_level_iou_75"]["batching"]["f1"] == pytest.approx(2 / 3)
+    assert metrics["hard_negative_by_class"]["batching"]["false_positives"] == 1
     with Image.open(tmp_path / "qwen-metrics" / "errors" / "chart_21.png") as overlay:
         assert overlay.size == partial.size
 

@@ -14,7 +14,14 @@ from matplotlib.image import AxesImage
 from matplotlib.widgets import RectangleSelector
 
 from rendering.review import prepare_review, review_summary, save_review
-from training.dataset import LABELS, VISIBILITIES, checked_box, load_rendering
+from training.dataset import (
+    LABELS,
+    VISIBILITIES,
+    canonical_visibility,
+    checked_box,
+    instance_is_unresolved,
+    load_rendering,
+)
 
 
 class _ImageRectangleSelector(RectangleSelector):
@@ -42,12 +49,20 @@ def show_chart_review(
 ) -> widgets.VBox:
     """Create a review session in a notebook with the Matplotlib widget backend."""
     rows = list(progress["samples"])
-    pending = deque(i for i, row in enumerate(rows) if row["review_status"] == "pending")
-    reviewed = len(rows) - len(pending)
+    unfinished = {
+        i
+        for i, row in enumerate(rows)
+        if row["review_status"] == "pending"
+        or any(
+            instance_is_unresolved(item["visibility"], item.get("bbox_xyxy"))
+            for item in row["instances"]
+        )
+    }
+    pending = deque(sorted(unfinished))
     sample = index = None
     instances: dict[str, dict] = {}
     proposal_flags: dict[str, list[str]] = {}
-    add_pattern = ("Add visible pattern", None)
+    add_pattern = ("Add region", None)
     instance = widgets.Dropdown(description="Instance")
     label = widgets.Dropdown(description="Class", options=[("Choose class", None), *LABELS])
     visibility = widgets.Dropdown(
@@ -71,7 +86,7 @@ def show_chart_review(
         row = instances.get(instance.value)
         confirm_box.disabled = row is None or row["bbox_xyxy"] is None
         negative.disabled = sample is None or any(
-            row["visibility"] != "not_visible" for row in instances.values()
+            row["visibility"] not in ("rejected", "hard_negative") for row in instances.values()
         )
 
     def update_options() -> None:
@@ -143,7 +158,7 @@ def show_chart_review(
     def open_chart(position: int | None, message: str = "") -> None:
         nonlocal sample, index, instances, proposal_flags
         sample, index, instances, proposal_flags = None, position, {}, {}
-        heading.value = f"{reviewed}/{len(rows)} reviewed"
+        heading.value = f"{len(rows) - len(unfinished)}/{len(rows)} reviewed"
         status.value = message
         if position is not None:
             try:
@@ -157,8 +172,20 @@ def show_chart_review(
                 ax.set(xlim=(0, width), ylim=(height, 0))
                 sample = selected
                 heading.value += f" · Chart {position + 1} · {role} · {sample.split}"
-                annotations = row["instances"] if row["review_status"] == "verified" else proposals
-                instances = {item["instance_id"]: item.copy() for item in annotations}
+                if row["review_status"] == "verified":
+                    if position in unfinished:
+                        status.value = "Review the undecided instances again."
+                    for item in row["instances"]:
+                        decision = canonical_visibility(item["visibility"])
+                        box = None if decision == "rejected" else item.get("bbox_xyxy")
+                        if instance_is_unresolved(decision, box):
+                            decision = None
+                        instances[item["instance_id"]] = item | {
+                            "visibility": decision,
+                            "bbox_xyxy": box,
+                        }
+                else:
+                    instances = {item["instance_id"]: item for item in proposals}
                 proposal_flags = {
                     item["proposal_id"]: item["flags"]
                     for item in draft["samples"][position].get("proposals", [])
@@ -167,14 +194,14 @@ def show_chart_review(
                 status.value = str(error)
         else:
             status.value = message or (
-                "All charts reviewed." if reviewed == len(rows) else "End of pass. Resume pending."
+                "End of pass. Resume pending." if unfinished else "All charts reviewed."
             )
         raster.set_visible(sample is not None)
         instance.disabled = label.disabled = save.disabled = sample is None
         end = len(rows) if position is None else position
-        previous.disabled = not any(rows[i]["review_status"] == "verified" for i in range(end))
+        previous.disabled = all(i in unfinished for i in range(end))
         skip.description = "Resume pending" if position is None else "Skip"
-        skip.disabled = reviewed == len(rows)
+        skip.disabled = not unfinished
         update_options()
         if instances:
             instance.value = next(iter(instances))
@@ -185,37 +212,32 @@ def show_chart_review(
 
     def skip_chart(_button: widgets.Button) -> None:
         if index is None:
-            pending.extend(i for i, row in enumerate(rows) if row["review_status"] == "pending")
+            pending.extend(sorted(unfinished))
         advance()
 
     def previous_chart(_button: widgets.Button) -> None:
-        if index is not None and rows[index]["review_status"] == "pending":
+        if index in unfinished:
             pending.appendleft(index)
         end = len(rows) if index is None else index
-        position = next(i for i in range(end - 1, -1, -1) if rows[i]["review_status"] == "verified")
+        position = next(i for i in range(end - 1, -1, -1) if i not in unfinished)
         open_chart(position)
 
     def save_chart(button: widgets.Button) -> None:
-        nonlocal reviewed
         if sample is None or (button is negative and negative.disabled):
             return
-        annotations = [
-            row | {"bbox_xyxy": None} if row["visibility"] == "not_visible" else row
-            for row in instances.values()
-        ]
         try:
             result = save_review(
                 dataset_path,
                 draft,
                 sample.sample_id,
-                annotations,
+                list(instances.values()),
                 root=root,
                 whole_chart_reviewed=True,
             )
         except (ValueError, OSError) as error:
             status.value = str(error)
             return
-        reviewed += rows[index]["review_status"] == "pending"
+        unfinished.discard(index)
         rows[index] = rows[index] | {
             "review_status": "verified",
             "instances": [asdict(item) for item in result.instances],

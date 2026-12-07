@@ -319,13 +319,14 @@ Each instance should contain:
 | Status | Meaning |
 | --- | --- |
 | `visible` | Pattern is sufficiently recognizable and localizable |
-| `partial` | Pattern is clipped or incomplete. A box confirms its class and covers the visible part. |
-| `not_visible` | The reviewer rejects this proposal in the current view |
-| `ambiguous` | Pattern cannot be reliably distinguished or localized |
+| `partial` | A box covers the visible part of a confirmed, clipped pattern |
+| `rejected` | The proposed region has no plausible signs of the target class |
+| `hard_negative` | A boxed region resembles the class and fails its visual criteria |
 
-Confirmed boxes contribute to localization targets. Ambiguous instances and
-partial instances without boxes apply class-specific masks to DINOv3 training.
-QLoRA and evaluation select fully resolved reviews.
+Confirmed boxes contribute to localization targets. Use **Skip** when the
+decision remains uncertain. Legacy ambiguous or unboxed partial instances
+return to the review queue and retain their class-specific DINOv3 ignore
+masks until checked again. QLoRA and evaluation select fully resolved reviews.
 
 #### Canonical Bounding-Box Format
 

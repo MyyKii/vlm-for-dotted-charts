@@ -7,7 +7,13 @@ import pytest
 import torch
 
 from training.dataset import load_dataset
-from training.qwen import QwenConfig, generate_qwen, load_qwen_assets, prepare_qwen
+from training.qwen import (
+    QwenConfig,
+    build_target_json,
+    generate_qwen,
+    load_qwen_assets,
+    prepare_qwen,
+)
 from training.qwen_lora import QLoRAConfig, load_qlora, prepare_training_inputs
 from training.runs import RunConfig, train
 
@@ -18,8 +24,12 @@ def test_qwen_multimodal_training_and_generation_with_tiny_weights(
     from peft import LoraConfig, get_peft_model
     from transformers.feature_extraction_utils import BatchFeature
 
-    manifest = dataset_file([chart(1, instances=visible_instances)])
+    gap, batch = visible_instances
+    manifest = dataset_file([chart(1, instances=[gap, batch | {"visibility": "hard_negative"}])])
     (sample,) = load_dataset(manifest, root=tmp_path).select("train")
+    assert json.loads(build_target_json(sample)) == {
+        "patterns": [{"label": "temporal_gap", "bbox_2d": [172, 125, 250, 844]}]
+    }
     settings = QwenConfig(model_id=str(tiny_qwen_model), max_pixels=2048, max_new_tokens=2)
     model, processor, revision = load_qwen_assets(settings, dtype="auto")
     assert revision is None
@@ -81,6 +91,7 @@ def test_qwen_multimodal_training_and_generation_with_tiny_weights(
         torch.nn.functional.cross_entropy(suffix.logits[:, :-1].transpose(1, 2), answer),
     )
     assert run["losses"] == pytest.approx([full.loss.item()])
+    assert run["cohort"]["hard_negatives_by_class"] == {"temporal_gap": 0, "batching": 1}
     for name, parameter in model.named_parameters():
         if parameter.requires_grad:
             torch.testing.assert_close(parameter.grad, gradients[name])
@@ -332,8 +343,8 @@ def test_nonfinite_validation_leaves_output_available_for_retry(
     output = tmp_path / "trained"
     loss_for = DinoDetector.loss_from_features
 
-    def invalid_validation(model, features, transform, targets, unresolved):
-        loss = loss_for(model, features, transform, targets, unresolved)
+    def invalid_validation(model, features, transform, targets, unresolved, **kwargs):
+        loss = loss_for(model, features, transform, targets, unresolved, **kwargs)
         return loss if model.training else loss.new_tensor(float("nan"))
 
     with monkeypatch.context() as failed:
@@ -346,8 +357,8 @@ def test_nonfinite_validation_leaves_output_available_for_retry(
     assert not output.exists()
     validation = []
 
-    def record_validation(model, features, transforms, targets, unresolved):
-        loss = loss_for(model, features, transforms, targets, unresolved)
+    def record_validation(model, features, transforms, targets, unresolved, **kwargs):
+        loss = loss_for(model, features, transforms, targets, unresolved, **kwargs)
         if not model.training:
             validation.append((len(features), float(loss)))
         return loss

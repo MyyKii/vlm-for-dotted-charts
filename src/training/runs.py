@@ -136,6 +136,7 @@ def _build_run_metadata(
         commit = None
     images, source_groups = set(), set()
     instance_counts = Counter()
+    hard_negative_counts = Counter()
     verified_negatives = 0
     for sample in samples:
         images.add(sample.image_sha256)
@@ -143,6 +144,7 @@ def _build_run_metadata(
         targets = sample.targets
         verified_negatives += not targets and sample.is_resolved
         instance_counts.update(item.label for item in targets)
+        hard_negative_counts.update(item.label for item in sample.hard_negatives)
     return identity | {
         "config": recorded_config,
         "output": str(output.resolve()),
@@ -157,6 +159,7 @@ def _build_run_metadata(
             "source_groups": sorted(source_groups),
             "verified_negatives": verified_negatives,
             "instances_by_class": {label: instance_counts[label] for label in LABELS},
+            "hard_negatives_by_class": {label: hard_negative_counts[label] for label in LABELS},
         },
     }
 
@@ -389,6 +392,7 @@ def _dino_batch_loss(
         batch_transforms,
         [sample.targets for sample in batch],
         [sample.unresolved_instances for sample in batch],
+        hard_negatives=[sample.hard_negatives for sample in batch],
     )
 
 
@@ -614,6 +618,10 @@ def _write_error_overlays(
         detections = by_id[sample.sample_id]["predictions"] if detail["error"] is None else ()
         boxes = [(item.bbox_xyxy, f"Truth {item.label}", "#00754a") for item in sample.targets]
         boxes += [
+            (item.bbox_xyxy, f"Hard negative {item.label}", "#ad6800")
+            for item in sample.hard_negatives
+        ]
+        boxes += [
             (item["bbox_xyxy"], f"Prediction {item['label']}", "#cc2244") for item in detections
         ]
         with sample.load_image() as image:
@@ -663,9 +671,15 @@ def evaluate_run(config: RunConfig, predictions: Path, output: Path) -> dict:
     }
     scalar_metrics = {
         f"{level}.{label}.{name}": value
-        for level in ("chart_level", "instance_level", "instance_level_iou_75")
+        for level in (
+            "chart_level",
+            "instance_level",
+            "instance_level_iou_75",
+            "hard_negative_by_class",
+        )
         for label, scores in metrics[level].items()
         for name, value in scores.items()
+        if value is not None
     }
     scalar_metrics.update(
         invalid_outputs=len(metrics["invalid_outputs"]),

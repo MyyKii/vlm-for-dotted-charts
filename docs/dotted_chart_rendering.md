@@ -219,12 +219,13 @@ environment with the optional `notebook` dependency group installed. Run the
 two cells to open the cohort and start the widget editor. Select a
 numbered box to see its outline and proposal flags on the original PNG. Check
 its class and visibility, then draw, move, or resize the box as needed.
-Click the square toolbar icon and drag to zoom. Click it again to edit with the
-whole box in view. **Home** restores the full chart. For a missed pattern,
-choose **Add visible pattern**, select a class, and draw its box.
+Click the square toolbar icon and drag to zoom. Click it again to edit a
+visible edge or corner. **Home** restores the full chart. To mark a missed
+pattern or a lookalike, choose **Add region**, select a class, and draw its box.
 
 Inspect the full chart and click **Save and next**. Use **Confirm negative and
-next** when there are no target patterns and all proposals have been rejected.
+next** when there are no target patterns and all instances are rejected or
+marked as hard negatives. Use **Skip** for undecided cases.
 Both actions write the reviewed instances in original pixel coordinates to
 `dataset.json` beside `draft.json` and display eligibility. Saves replace the
 file atomically and preserve the draft's sample order, image identities, and

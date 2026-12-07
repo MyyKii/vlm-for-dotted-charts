@@ -14,7 +14,7 @@ def test_expand_cohort_carries_only_bound_reviews(chart, dataset_file, visible_i
     rows = [
         chart(1, instances=[visible_instances[0] | {"evidence": "legacy"}]),
         chart(2, instances=[visible_instances[1] | {"visibility": "ambiguous"}]),
-        chart(3),
+        chart(3, instances=[visible_instances[1] | {"visibility": "not_visible"}]),
         chart(4),
         chart(5, group="validation-source"),
         chart(6, group="test-source", status="pending"),
@@ -52,6 +52,8 @@ def test_expand_cohort_carries_only_bound_reviews(chart, dataset_file, visible_i
         "pending"
     ] * 5
     assert progress["samples"][0]["instances"] == [visible_instances[0]]
+    assert progress["samples"][2]["instances"][0]["visibility"] == "rejected"
+    assert progress["samples"][2]["instances"][0]["bbox_xyxy"] is None
     assert not any("proposals" in row for row in progress["samples"])
     assert all(row["review_status"] == "pending" for row in draft["samples"])
     assert split_targets(5000) == {"train": 5000, "validation": 625, "test": 625}
@@ -105,6 +107,7 @@ def test_eligibility_and_overlay(chart, dataset_file, visible_instances, tmp_pat
     positive, negative, localized, rejected = dataset.select("train")
     assert len(positive.targets) == 2
     assert negative.targets == rejected.targets == ()
+    assert rejected.instances[0].visibility == "rejected"
     assert localized.targets == localized.instances[:1]
     assert localized.targets[0].visibility == "partial"
     assert localized.unresolved_instances == ()

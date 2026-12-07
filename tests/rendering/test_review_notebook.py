@@ -83,6 +83,9 @@ def test_review_session_saves_advances_skips_and_reopens(gap_path, tmp_path, mon
     ax.set(xlim=(108, 132), ylim=(118, 95))
     drag((120, 110), (125, 115))
     assert selector.extents == pytest.approx((65, 125, 75, 115))
+    visibility.value = "hard_negative"
+    assert "Box 2 · Batching · hard negative" in dict(instance.options)
+    assert negative.disabled  # The confirmed gap is still a positive target.
     save.click()
     assert editor.children[3] is canvas and len(selectors) == 1
     assert heading.value == "1/2 reviewed · Chart 2 · baseline · train"
@@ -94,15 +97,49 @@ def test_review_session_saves_advances_skips_and_reopens(gap_path, tmp_path, mon
     assert json.loads(path.read_bytes())["samples"][1]["review_status"] == "pending"
     skip.click()
     assert not negative.disabled
+    instance.value = None
+    label.value = "batching"
+    drag((70, 80), (120, 110))
+    visibility.value = "hard_negative"
+    assert not negative.disabled
     negative.click()
     assert heading.value == "2/2 reviewed"
-    assert json.loads(path.read_bytes())["samples"][1]["instances"] == []
+    assert (
+        json.loads(path.read_bytes())["samples"][1]["instances"][0]["visibility"] == "hard_negative"
+    )
 
     previous.click()
     previous.click()
     assert "Chart 1" in heading.value and visibility.value == "visible"
     assert label.value == "temporal_gap"
+    instance.value = instance.options[1][1]
+    assert visibility.value == "hard_negative" and label.value == "batching"
     progress = read_review_progress(path, draft)
     assert progress["samples"][0]["instances"][1]["bbox_xyxy"] == pytest.approx([65, 75, 125, 115])
     assert draft["samples"][0]["review_status"] == "pending"
+    manager.destroy()
+
+    # Read a previous review that used legacy decisions. Only its uncertain
+    # instance should reopen undecided and skipping it must leave the file intact.
+    progress["samples"][0]["instances"][1]["visibility"] = "ambiguous"
+    progress["samples"][1]["instances"][0]["visibility"] = "not_visible"
+    legacy = json.dumps(progress).encode()
+    path.write_bytes(legacy)
+    figure = Figure()
+    manager = backend.new_figure_manager_given_figure(2, figure)
+    ax = figure.subplots()
+    editor = review_notebook.show_chart_review(draft, progress, path, root=tmp_path)
+    heading, fields, _, _, actions, status = editor.children
+    instance, _, visibility, _ = fields.children
+    save, negative, skip, previous = actions.children
+    assert heading.value == "1/2 reviewed · Chart 1 · modified · train"
+    assert status.value == "Review the undecided instances again."
+    assert visibility.value == "visible"
+    instance.value = instance.options[1][1]
+    assert visibility.value is None and selectors[-1].extents == pytest.approx((65, 125, 75, 115))
+    skip.click()
+    assert path.read_bytes() == legacy
+    previous.click()
+    assert visibility.value == "rejected"
+    assert not negative.disabled
     manager.destroy()

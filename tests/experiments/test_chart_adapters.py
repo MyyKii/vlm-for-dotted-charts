@@ -279,6 +279,20 @@ def test_dinov3_masks_only_unmatched_slots_in_the_affected_chart(tiny_dino, monk
     assert (grad[1, ..., 0] > 0).all()
 
     unknown_batch = Instance("unknown-batch", "batching", "ambiguous", None)
+    hard_negative = Instance("lookalike", "batching", "hard_negative", narrow_batch.bbox_xyxy)
+    loss = detector.loss_from_features(
+        features[:1],
+        transforms[:1],
+        ((gap,),),
+        ((unknown_batch,),),
+        hard_negatives=((hard_negative,),),
+    )
+    (grad,) = torch.autograd.grad(loss, scores)
+    assert grad[0, 0, 1, 2, 0] < 0
+    assert (grad[0, 1, 0, 1:3, 0] > 0).all()
+    assert grad[0, 1, ..., 0].count_nonzero() == 2
+    assert grad[0, 1, ..., 1:].count_nonzero() == 0
+
     masked = detector.loss_from_features(
         features[:1], transforms[:1], ((),), ((unknown_gap, unknown_batch),)
     )

@@ -228,25 +228,28 @@ and start the interactive editor.
    the source variants accessible so the notebook can replay the saved views.
 2. The editor opens the next pending chart. Choose a numbered instance to see
    its outline and proposal flags. **Confirm box visible** accepts the current
-   class and box. Use **Visibility** for other states. A visible proposal
-   without coordinates needs a box before it can be saved.
+   class and box. Use **Visibility** for a clipped pattern (`partial`), a
+   proposal with no plausible visual signs (`rejected`), or a lookalike
+   that fails the visual criteria (`hard_negative`).
 3. Use the toolbar's square **Zoom to rectangle** icon and drag over the
    region you want to inspect. Click the icon again to leave zoom mode, then
    drag a visible corner or edge handle to resize the box. You can zoom in on
    a single corner. A normal corner drag keeps the opposite corner fixed,
    and **Save and next** stores the complete box in original PNG pixels.
    Drag inside the box to move it and use **Home** to return to the full chart.
-   For a missed pattern, choose **Add visible pattern**, select a class, and
-   draw its box.
+   To mark a missed pattern or a hard negative, choose **Add region**, select
+   its class, draw a box, then choose its visibility.
 4. Inspect the whole chart and click **Save and next**. Use **Confirm negative
-   and next** when the chart has no instances or all proposals have been marked
-   `not_visible`. Both buttons confirm the whole chart and advance after a
+   and next** when the chart has no instances or all instances are
+   `rejected` or `hard_negative`. A confirmed pattern with a hard negative
+   uses **Save and next**. Both buttons confirm the whole chart and advance after a
    successful save to `dataset.json` beside the draft. A validation error keeps
    your edits open.
-5. **Skip** leaves the chart pending. **Resume pending** starts another pass
+5. Use **Skip** for uncertain cases to leave the chart open for another review.
+   **Resume pending** starts another pass
    after the current pass ends. A new session starts with the first pending
    chart. **Previous reviewed** reopens saved class, visibility, and box
-   values. Saved reviews can include unresolved instances.
+   values.
 
 ### Expand a reviewed cohort
 
@@ -260,9 +263,10 @@ The loader checks the expanded cohort's PNGs and split isolation before it is
 published. Reopening the new version uses its existing reviews.
 
 DINOv3 and Qwen read the reviewed `instances` in `dataset.json`. The example
-has a confirmed gap and an uncertain batch. DINOv3 trains on the gap and
-masks batch negatives in the marked region. QLoRA and evaluation require the
-batch to be resolved. Reuse existing schema v2 reviews directly. The loader
+has a confirmed gap and a batching lookalike. DINOv3 trains on the gap and
+treats the marked region as negative for batching. Qwen's QLoRA target lists
+only the gap. A chart with only hard negatives has an empty `patterns` list.
+Reuse existing schema v2 reviews directly. The loader
 accepts legacy `evidence` fields and reads each visible instance's positive-area
 `bbox_xyxy` in original PNG pixels.
 
@@ -293,7 +297,7 @@ accepts legacy `evidence` fields and reads each visible instance's positive-area
         {
           "instance_id": "batch_01",
           "label": "batching",
-          "visibility": "ambiguous",
+          "visibility": "hard_negative",
           "bbox_xyxy": [1410, 340, 1440, 900]
         }
       ]
@@ -316,9 +320,16 @@ samples in manifest
 order or the exact order of the supplied `sample_ids`. A `Sample` provides
 `load_image()` for RGB pixels and `targets` for confirmed labels and boxes.
 Use `partial` with a box when the class is certain and the box covers the
-visible part. A `partial` without a box or any `ambiguous` instance is
-unresolved. A `not_visible` entry rejects that proposal. A fully resolved
-review with no targets is a confirmed negative. The boxes follow
+visible part. A hard negative records its class and region. A rejected
+proposal drops its box. A fully resolved review with no positive targets is
+a confirmed negative.
+
+Existing schema v2 manifests remain usable. Legacy `not_visible` is read as
+`rejected`. Legacy `ambiguous` and `partial` without a box return to the
+notebook's review queue with their previous boxes where available. Confirmed
+annotations on those charts stay intact. Until re-reviewed, the charts remain
+eligible for DINOv3 with their legacy ignore masks and are excluded from QLoRA
+and evaluation. The boxes follow
 `[xmin, ymin, xmax, ymax]` with a top-left origin. Each rendered view has its
 own geometry. [Dataset code](../src/training/dataset.py) ·
 [Pixel mapping](dotted_chart_rendering.md#phase-4-geometry-and-event-inclusion) ·
@@ -637,11 +648,14 @@ prepares one or more charts and passes each transform to `loss_from_features()`.
 The runner records image transformations by sample ID, including across ranks.
 The loss trains the head
 using a class score, center offsets, and log box dimensions per patch slot.
-It assigns nearby free slots for confirmed same-class boxes. For an ambiguous
-box, it omits negative focal-loss targets of that class on patches that
+It assigns nearby free slots for confirmed same-class boxes. For a legacy
+ambiguous box, it omits negative focal-loss targets of that class on patches that
 overlap the transformed box. Without a box, an unresolved instance omits
 all unmatched negatives for its class on that chart. Confirmed assignments
-still contribute to focal loss and smooth L1 box regression. Focal loss is
+still contribute to focal loss and smooth L1 box regression. Hard negatives
+keep focal loss active with a negative target in the marked region, except
+where a confirmed positive already occupies the slot. Hard-negative boxes
+add no box-regression targets. Focal loss is
 normalized by the number of confirmed assignments, with a minimum divisor
 of one.
 
@@ -691,16 +705,15 @@ through EOS. The training artifact is a PEFT `adapter/` directory.
 | `validate` | Per-split target, present, reviewed, and usable chart counts on stdout. |
 | `train` | `run.json`, plus `head.pt` for DINOv3 or `adapter/` for Qwen. The run records losses, validation loss if requested, and image transforms. |
 | `predict` | `run.json` and `predictions.json` with the ordered sample IDs, transforms, elapsed times, and detections. Qwen rows retain the generated reply for inspection. |
-| `evaluate` | `metrics.json`, `run.json`, and up to `overlay_limit` original-size error overlays in `errors/`. Ground truth is green and predictions are red. |
+| `evaluate` | `metrics.json`, `run.json`, and up to `overlay_limit` original-size error overlays in `errors/`. Confirmed boxes are green, predictions are red, and hard negatives are amber. |
 
 Use a new output directory for each run. Train, predict, and evaluate check
 the output path before validating the manifest.
 
 `evaluate_run()` requires the same dataset version, annotation policy, manifest
 checksum, split, ordered sample IDs, and target policy as the prediction run.
-The run identity records `target_policy_version: "confirmed-boxes-v1"` for
-confirmed visible and localized partial targets. Regenerate predictions that
-predate this field. Evaluation takes model
+The run identity records `target_policy_version: "confirmed-boxes-hard-negatives-v2"`.
+Regenerate predictions made with an older target policy. Evaluation takes model
 settings, device, checkpoint, and seed from the saved predictions. Overlays
 for invalid replies show the ground truth. Invalid Qwen replies keep their
 raw text and image transform in `predictions.json` for diagnosis.
@@ -734,12 +747,24 @@ confirmed partial boxes. Set `validation_ids` explicitly to compute validation
 loss during training. Lock the chosen settings before using identical fully
 resolved `test` IDs for a final comparison. Existing runs can still use
 `selection` as the comparison split.
+
+On the shared BPIC2013 validation subset, compare `hard_negative_by_class`
+in each model's `metrics.json`. A false alarm is an unmatched prediction of
+the marked class with IoU ≥ 0.5 against a hard-negative region. Each detection
+counts once, even if it overlaps multiple marked regions. The report also gives
+the number of regions with a false alarm and their share of all marked regions
+in the evaluated subset. The rate is `null` for a class with no marked regions.
+Per-chart results link prediction indices to the affected annotation IDs.
+Invalid model replies are reported separately.
+
 For a pilot, aim for enough visible instances of both classes and confirmed
 negatives to make per-class metrics interpretable. For a later QLoRA
 comparison, report each model's selected training IDs from `run.json`. The
 training cohorts can differ. Keep the validation and comparison IDs fixed.
 Report counts for charts, instances, negatives, and source groups
-alongside metrics. Review explanations for consistency with visible evidence.
+alongside metrics. `run.json` records the selected cohort's hard-negative
+instance counts under `cohort.hard_negatives_by_class`. Review explanations
+for consistency with visible evidence.
 [Evaluation code](../src/evaluation/metrics.py) · [Tracking code](../src/training/tracking.py)
 
 ### Call the same entry points from Python

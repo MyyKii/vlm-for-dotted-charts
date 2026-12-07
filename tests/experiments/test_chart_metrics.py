@@ -93,3 +93,60 @@ def test_malformed_valid_response_and_run_id_coverage(
         evaluate(samples, [])
     with pytest.raises(ValueError, match="duplicate"):
         evaluate(samples, [invalid, invalid])
+
+
+def test_hard_negative_false_alarms_use_unmatched_predictions_of_the_same_class(
+    chart, dataset_file, visible_instances, tmp_path
+):
+    gap, batch = visible_instances
+    lookalike = batch | {"instance_id": "lookalike", "visibility": "hard_negative"}
+    half = lookalike | {"instance_id": "half", "bbox_xyxy": [72, 12, 76, 48]}
+    samples = load_dataset(
+        dataset_file(
+            [
+                chart(1, instances=[gap, lookalike, half]),
+                chart(2, instances=[batch, lookalike]),
+                chart(3, instances=[lookalike]),
+            ],
+            {"demo": "validation"},
+        ),
+        root=tmp_path,
+    ).select("validation")
+    gap_detection, batch_detection = [
+        {"label": item["label"], "bbox_xyxy": item["bbox_xyxy"]} for item in (gap, batch)
+    ]
+    report = evaluate(
+        samples,
+        [
+            {"sample_id": "chart_2", "status": "ok", "predictions": [batch_detection]},
+            {
+                "sample_id": "chart_1",
+                "status": "ok",
+                "predictions": [
+                    gap_detection,
+                    batch_detection,
+                    batch_detection,
+                    batch_detection | {"bbox_xyxy": [40, 12, 48, 48]},
+                    batch_detection | {"label": "temporal_gap"},
+                ],
+            },
+            {"sample_id": "chart_3", "status": "invalid", "error": "bad reply"},
+        ],
+    )
+    assert report["hard_negative_by_class"]["batching"] == {
+        "regions": 4,
+        "regions_with_fp": 2,
+        "false_positives": 2,
+        "false_alarm_rate": 0.5,
+    }
+    assert report["hard_negative_by_class"]["temporal_gap"]["false_alarm_rate"] is None
+    mixed, matched, invalid = report["samples"]
+    assert mixed["hard_negative_false_positives"] == [
+        {"prediction_index": 1, "instance_ids": ["lookalike", "half"]},
+        {"prediction_index": 2, "instance_ids": ["lookalike", "half"]},
+    ]
+    assert (
+        matched["hard_negative_false_positives"] == invalid["hard_negative_false_positives"] == []
+    )
+    assert report["instance_level"]["batching"]["tp"] == 1
+    assert report["instance_level"]["batching"]["fp"] == 3

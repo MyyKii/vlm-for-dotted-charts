@@ -239,13 +239,18 @@ def carry_forward_reviews(
                         isinstance(item, dict) for item in instances
                     ):
                         raise ValueError(f"Invalid previous instances for {row['sample_id']}")
-                    row["instances"] = [
-                        {
-                            field: item.get(field)
-                            for field in ("instance_id", "label", "visibility", "bbox_xyxy")
-                        }
-                        for item in instances
-                    ]
+                    for item in instances:
+                        decision = dataset.canonical_visibility(item.get("visibility"))
+                        row["instances"].append(
+                            {
+                                "instance_id": item.get("instance_id"),
+                                "label": item.get("label"),
+                                "visibility": decision,
+                                "bbox_xyxy": None
+                                if decision == "rejected"
+                                else item.get("bbox_xyxy"),
+                            }
+                        )
                     row["review_status"] = "verified"
         _publish_review_manifest(path, manifest, Path(root).resolve(), validate=True)
         return manifest
@@ -267,7 +272,9 @@ def save_review(
     path, root = Path(path), Path(root).resolve()
     reviewed = draft["samples"][index] | {"review_status": "verified", "instances": instances}
     reviewed.pop("proposals", None)
-    sample, _, _ = dataset.validate_sample(reviewed, root, draft["split_groups"])
+    sample, _, _ = dataset.validate_sample(
+        reviewed, root, draft["split_groups"], allow_legacy=False
+    )
     reviewed["instances"] = [asdict(item) for item in sample.instances]
 
     with _review_lock(path):

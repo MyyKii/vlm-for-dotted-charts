@@ -178,7 +178,7 @@ def test_review_publishes_instances_and_preserves_original_proposals(
     draft_path = tmp_path / "draft.json"
     draft_path.write_text(json.dumps(draft))
     original_draft = draft_path.read_bytes()
-    positive_id, negative_id, ambiguous_id = (row["sample_id"] for row in draft["samples"])
+    positive_id, negative_id, unboxed_id = (row["sample_id"] for row in draft["samples"])
     sample, review = prepare_review(draft, positive_id, root=tmp_path)
     proposed = draft["samples"][0]["proposals"][0]
     assert review[0]["label"] == proposed["label"]
@@ -194,11 +194,12 @@ def test_review_publishes_instances_and_preserves_original_proposals(
     path = tmp_path / "dataset.json"
     with pytest.raises(ValueError, match="reviewed the whole chart"):
         save_review(path, draft, negative_id, [], whole_chart_reviewed=False, root=tmp_path)
-    _, unboxed = prepare_review(draft, ambiguous_id, root=tmp_path)
+    _, unboxed = prepare_review(draft, unboxed_id, root=tmp_path)
     assert unboxed[0]["bbox_xyxy"] is None
-    unboxed[0]["visibility"] = "visible"
-    with pytest.raises(ValueError, match="requires a box"):
-        save_review(path, draft, ambiguous_id, unboxed, whole_chart_reviewed=True, root=tmp_path)
+    for decision in ("visible", "partial", "hard_negative"):
+        unboxed[0]["visibility"] = decision
+        with pytest.raises(ValueError, match="requires a box"):
+            save_review(path, draft, unboxed_id, unboxed, whole_chart_reviewed=True, root=tmp_path)
     assert not path.exists()
 
     review[0]["visibility"] = "visible"
@@ -207,7 +208,7 @@ def test_review_publishes_instances_and_preserves_original_proposals(
         {
             "instance_id": "additional-batch",
             "label": "batching",
-            "visibility": "visible",
+            "visibility": "hard_negative",
             "bbox_xyxy": [100, 100, 120, 140],
         }
     )
@@ -221,23 +222,33 @@ def test_review_publishes_instances_and_preserves_original_proposals(
     ).is_resolved
     box = (100.0, 110.0, 130.0, 170.0)
     unboxed[0]["bbox_xyxy"] = box
+    unboxed[0]["visibility"] = "partial"
     assert save_review(
-        path, draft, ambiguous_id, unboxed, whole_chart_reviewed=True, root=tmp_path
+        path, draft, unboxed_id, unboxed, whole_chart_reviewed=True, root=tmp_path
     ).is_resolved
-    (reopened,) = load_dataset(path, root=tmp_path).select("train", [ambiguous_id])
+    (reopened,) = load_dataset(path, root=tmp_path).select("train", [unboxed_id])
     assert reopened.targets[0].bbox_xyxy == box
-    unboxed[0]["visibility"] = "ambiguous"
-    assert not save_review(
-        path, draft, ambiguous_id, unboxed, whole_chart_reviewed=True, root=tmp_path
+    unboxed[0]["visibility"] = "rejected"
+    assert save_review(
+        path, draft, unboxed_id, unboxed, whole_chart_reviewed=True, root=tmp_path
     ).is_resolved
 
     published = load_dataset(path, root=tmp_path)
-    positive, negative = published.select("train")
-    assert [row.sample_id for row in (positive, negative)] == [positive_id, negative_id]
-    assert [target.label for target in positive.targets] == ["temporal_gap", "batching"]
+    positive, negative, rejected = published.select("train")
+    assert [row.sample_id for row in (positive, negative, rejected)] == [
+        positive_id,
+        negative_id,
+        unboxed_id,
+    ]
+    assert [target.label for target in positive.targets] == ["temporal_gap"]
+    assert positive.instances[1].bbox_xyxy == (100, 100, 120, 140)
+    assert positive.instances[1].visibility == "hard_negative"
     assert positive.targets[0].bbox_xyxy == tuple(review[0]["bbox_xyxy"])
     assert positive.targets[0].bbox_xyxy != tuple(proposed["bbox_xyxy"])
-    assert negative.targets == () and published.samples[2].instances[0].visibility == "ambiguous"
+    assert negative.targets == rejected.targets == ()
+    assert (
+        rejected.instances[0].visibility == "rejected" and rejected.instances[0].bbox_xyxy is None
+    )
     rows = json.loads(path.read_bytes())["samples"]
     assert all("proposals" not in row for row in rows)
     assert set(rows[0]["instances"][0]) == {"instance_id", "label", "visibility", "bbox_xyxy"}
