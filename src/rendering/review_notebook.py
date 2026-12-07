@@ -1,17 +1,40 @@
 """Keep a reusable widget editor open while reviewing a chart cohort."""
 
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
 import ipywidgets as widgets
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.backend_bases import MouseEvent
+from matplotlib.image import AxesImage
 from matplotlib.widgets import RectangleSelector
 
 from rendering.review import prepare_review, review_summary, save_review
 from training.dataset import LABELS, VISIBILITIES, checked_box, load_rendering
+
+
+class _ImageRectangleSelector(RectangleSelector):
+    """Keep the box in image coordinates while the axes clip its display."""
+
+    def __init__(
+        self, image: AxesImage, onselect: Callable[[MouseEvent, MouseEvent], None], **kwargs
+    ) -> None:
+        self._image = image
+        super().__init__(image.axes, onselect, **kwargs)
+
+    def _draw_shape(self, extents: tuple[float, float, float, float]) -> None:
+        # Matplotlib normally clips the rectangle itself to the current view.
+        # Clip its geometry to the PNG so handles outside the view keep their coordinates.
+        x0, x1, y0, y1 = extents
+        left, right, bottom, top = self._image.get_extent()
+        xmin, xmax = np.clip(sorted((x0, x1)), left, right)
+        ymin, ymax = np.clip(sorted((y0, y1)), top, bottom)
+        self._selection_artist.set_bounds(xmin, ymin, xmax - xmin, ymax - ymin)
+        self._selection_artist.set_angle(self.rotation)
 
 
 def show_chart_review(
@@ -72,9 +95,6 @@ def show_chart_review(
         visibility.disabled = row is None
         flags.value = ", ".join(proposal_flags.get(instance.value, ()))
         selector.clear()
-        if sample is not None:
-            width, height = sample.size
-            ax.set(xlim=(0, width), ylim=(height, 0))
         if row and row["bbox_xyxy"] is not None:
             left, top, right, bottom = row["bbox_xyxy"]
             selector.extents = (left, right, top, bottom)
@@ -98,15 +118,6 @@ def show_chart_review(
         if sample is None:
             return
         row = instances.get(instance.value)
-        # RectangleSelector can clip an existing box to the current viewport.
-        if row and row["bbox_xyxy"] is not None:
-            left, top, right, bottom = row["bbox_xyxy"]
-            xmin, xmax = sorted(ax.get_xlim())
-            ymin, ymax = sorted(ax.get_ylim())
-            if not (xmin <= left < right <= xmax and ymin <= top < bottom <= ymax):
-                select_instance()
-                status.value = "Keep the whole box in view while editing."
-                return
         left, right, top, bottom = selector.extents
         try:
             box = checked_box(list(map(float, (left, top, right, bottom))), sample.size)
@@ -143,6 +154,7 @@ def show_chart_review(
                     raster.set_data(image)
                 width, height = selected.size
                 raster.set_extent((0, width, height, 0))
+                ax.set(xlim=(0, width), ylim=(height, 0))
                 sample = selected
                 heading.value += f" · Chart {position + 1} · {role} · {sample.split}"
                 annotations = row["instances"] if row["review_status"] == "verified" else proposals
@@ -210,8 +222,8 @@ def show_chart_review(
         }
         advance(review_summary(result))
 
-    selector = RectangleSelector(
-        ax,
+    selector = _ImageRectangleSelector(
+        raster,
         update_box,
         interactive=True,
         drag_from_anywhere=True,

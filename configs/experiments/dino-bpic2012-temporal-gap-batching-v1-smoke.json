@@ -1,9 +1,9 @@
 {
-  "dataset": "data/generated/annotations/bpic2012-pilot-20/dataset.json",
+  "dataset": "data/generated/annotations/bpic2012-temporal-gap-batching-v1/dataset.json",
   "split": "train",
   "model": "dinov3",
   "device": "cpu",
-  "steps": 20,
+  "steps": 30,
   "microbatch_size": 1,
   "dino_feature_cache_mib": 0,
   "model_options": {"width_px": 1024, "height_px": 512}

@@ -1,7 +1,7 @@
 {
   "input": "data/processed/BPI_Challenge_2012.parquet",
   "variant_root": "data/processed/injected/comparison-v1",
-  "chart_root": "data/generated/charts/comparison-v1",
+  "chart_root": "data/generated/charts/bpic2012-temporal-gap-batching-v1",
   "render_style": {"width_px": 2400, "height_px": 1200, "dpi": 200},
   "jobs": [
     {

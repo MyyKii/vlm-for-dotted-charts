@@ -16,6 +16,17 @@ from training.runs import RunConfig, evaluate_run, predict, train
 from training.tracking import log_run
 
 
+def test_pilot_configs_share_the_training_manifest():
+    configs = Path(__file__).resolve().parents[2] / "configs" / "experiments"
+    dino = RunConfig.read(configs / "dino-bpic2012-temporal-gap-batching-v1-smoke.json")
+    qwen = RunConfig.read(configs / "qwen-pilot-zero-shot.json")
+
+    assert (dino.model, qwen.model) == ("dinov3", "qwen")
+    assert (dino.root, dino.dataset) == (qwen.root, qwen.dataset)
+    assert dino.split == qwen.split == "train"
+    assert qwen.checkpoint is None
+
+
 def test_offline_smoke_through_regular_commands(
     chart,
     dataset_file,

@@ -10,10 +10,11 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "generate_chart_serie
 
 
 def test_comparison_training_plan_budgets_500_new_exports():
-    plan_path = SCRIPT.parents[1] / "configs" / "series" / "comparison-v1-train.json"
+    plan_path = SCRIPT.parents[1] / "configs" / "series" / "bpic2012-temporal-gap-batching-v1.json"
     plan = json.loads(plan_path.read_bytes())
     jobs = plan["jobs"]
     assert plan["input"] == "data/processed/BPI_Challenge_2012.parquet"
+    assert plan["chart_root"] == "data/generated/charts/bpic2012-temporal-gap-batching-v1"
     assert len({job["seed"] for job in jobs}) == len(jobs)
     assert Counter(job["role"] for job in jobs) == {"both": 175, "modified": 75, "baseline": 75}
     assert Counter(tuple(item["preset"] for item in job["recipe"]) for job in jobs) == {
@@ -23,6 +24,25 @@ def test_comparison_training_plan_budgets_500_new_exports():
         (): 75,
     }
     assert sum(1 + (job["role"] == "both") for job in jobs) == 500
+
+
+def test_comparison_validation_plan_budgets_63_bpic2013_exports():
+    configs = SCRIPT.parents[1] / "configs" / "series"
+    plan = json.loads((configs / "bpic2013-incidents-temporal-gap-batching-v1.json").read_bytes())
+    training = json.loads((configs / "bpic2012-temporal-gap-batching-v1.json").read_bytes())
+    jobs = plan["jobs"]
+    assert plan["input"] == "data/processed/BPI_Challenge_2013_incidents.parquet"
+    assert plan["chart_root"] != training["chart_root"]
+    assert plan["render_style"] == training["render_style"]
+    assert len({job["seed"] for job in jobs}) == len(jobs)
+    assert Counter(job["role"] for job in jobs) == {"both": 22, "modified": 10, "baseline": 9}
+    assert Counter(tuple(item["preset"] for item in job["recipe"]) for job in jobs) == {
+        ("gap_medium",): 13,
+        ("batch_small",): 13,
+        ("batch_small", "gap_medium"): 6,
+        (): 9,
+    }
+    assert sum(1 + (job["role"] == "both") for job in jobs) == 63
 
 
 @pytest.fixture

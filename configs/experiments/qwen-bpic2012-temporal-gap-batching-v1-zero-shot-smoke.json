@@ -1,5 +1,5 @@
 {
-  "dataset": "data/generated/annotations/bpic2012-pilot-20/dataset.json",
+  "dataset": "data/generated/annotations/bpic2012-temporal-gap-batching-v1/dataset.json",
   "split": "train",
   "model": "qwen",
   "device": "cuda:0",

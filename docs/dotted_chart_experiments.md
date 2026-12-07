@@ -121,7 +121,7 @@ the resolved settings and provenance. Set the notebook's `chart_root` to
 `data/generated/charts/bpic2012-pilot-20/bpic2012` and assign the `bpic2012`
 source group to `train` for this pilot.
 
-For a new cohort, copy [the comparison cohort plan](../configs/series/comparison-v1.cohort.json)
+For a new cohort, copy [the BPIC source split plan](../configs/series/bpic-splits-v1.cohort.json)
 and replace its group names with the `split_group_id` values from your prepared
 event logs. Set `target_train_charts` to the desired number of training charts.
 Pass the same cohort file to the generator and to the notebook's `cohort_plan`
@@ -140,7 +140,7 @@ you can adjust the series without changing group assignments.
 
 ### Plan 500 new BPIC2012 training charts
 
-The [comparison training plan](../configs/series/comparison-v1-train.json) uses
+The [BPIC2012 Temporal Gap and Batching plan](../configs/series/bpic2012-temporal-gap-batching-v1.json) uses
 the prepared BPIC2012 log and the pilot's 2400 × 1200 pixel rendering style.
 It spreads seeded samples of 2,400, 3,000, or 3,600 complete cases across 50
 weekdays with enough activity for the planned time windows. The 325 jobs plan
@@ -158,19 +158,54 @@ Check the training budget from the repository root.
 
 ```bash
 python scripts/generate_chart_series.py \
-  --cohort configs/series/comparison-v1.cohort.json \
-  --config configs/series/comparison-v1-train.json --dry-run
+  --cohort configs/series/bpic-splits-v1.cohort.json \
+  --config configs/series/bpic2012-temporal-gap-batching-v1.json --dry-run
 ```
 
 The command reports `train: 500 planned / 500 target (+0)`. Validation and test
 show zero planned until their series plans are passed. Remove `--dry-run` to
-export the BPIC2012 charts under `data/generated/charts/comparison-v1/bpic2012`.
-Use `data/generated/charts/comparison-v1` as the notebook's `chart_root` and
-the same cohort plan as `cohort_plan`. The training budget covers 500 new
-exports. Including the 20 pilot exports brings the planned training total to
-520. During review, confirm the visible patterns in the injected charts and
-inspect controls and baselines for naturally occurring patterns before
-confirming any negatives.
+export the BPIC2012 charts under
+`data/generated/charts/bpic2012-temporal-gap-batching-v1/bpic2012`.
+Use `data/generated/charts/bpic2012-temporal-gap-batching-v1` as the notebook's
+`chart_root` and the same cohort plan as `cohort_plan`. The notebook opens
+`data/generated/annotations/bpic2012-temporal-gap-batching-v1/draft.json`.
+The [DINOv3 smoke configuration](../configs/experiments/dino-bpic2012-temporal-gap-batching-v1-smoke.json)
+and the [Qwen zero-shot pilot configuration](../configs/experiments/qwen-pilot-zero-shot.json)
+both read that directory's `dataset.json` and use its `train` split for smoke
+runs. Use a held-out `validation` split for model comparison. The training
+budget covers 500 new exports. Including the 20 original pilot exports brings
+the planned training total to 520.
+During review, confirm the visible patterns in the injected charts and inspect
+controls and baselines for naturally occurring patterns before confirming any
+negatives.
+
+### Plan 63 BPIC2013 validation charts
+
+The [BPIC2013 Incidents validation plan](../configs/series/bpic2013-incidents-temporal-gap-batching-v1.json)
+sets `input` to `data/processed/BPI_Challenge_2013_incidents.parquet`. The
+generator reads the events from Parquet and finds the required same-stem JSON
+sidecar automatically. The sidecar records the source group `bpic2013`, which
+the comparison cohort assigns to `validation`.
+
+The 41 jobs cover 16 weekdays with the same rendering style as BPIC2012.
+They plan 13 Temporal Gap, 13 Batching, six combined, 22 matched baseline,
+and nine unmodified control exports. Use the existing review rules to confirm
+visible patterns and negatives.
+
+```bash
+python scripts/generate_chart_series.py \
+  --cohort configs/series/bpic-splits-v1.cohort.json \
+  --config configs/series/bpic2012-temporal-gap-batching-v1.json \
+  --config configs/series/bpic2013-incidents-temporal-gap-batching-v1.json --dry-run
+```
+
+The dry run reports 500 planned training exports and 63 planned validation
+exports. To render validation, pass only the BPIC2013 plan and remove
+`--dry-run`. Its charts go to
+`data/generated/charts/bpic2013-incidents-temporal-gap-batching-v1/bpic2013-incidents`.
+For a combined review manifest, create a new draft that includes the BPIC2012
+and BPIC2013 exports and point `previous_dataset` at the reviewed BPIC2012
+manifest to carry forward its matching reviews.
 
 ## 2. Build the reviewed dataset
 
@@ -196,11 +231,13 @@ and start the interactive editor.
    class and box. Use **Visibility** for other states. A visible proposal
    without coordinates needs a box before it can be saved.
 3. Use the toolbar's square **Zoom to rectangle** icon and drag over the
-   region you want to inspect. Click the icon again to edit and use **Home**
-   to return to the full chart. Keep the whole box in view when editing.
-   Draw a box, drag inside it to move it, or drag an edge or corner handle
-   to resize it. For a missed pattern, choose
-   **Add visible pattern**, select a class, and draw its box.
+   region you want to inspect. Click the icon again to leave zoom mode, then
+   drag a visible corner or edge handle to resize the box. You can zoom in on
+   a single corner. A normal corner drag keeps the opposite corner fixed,
+   and **Save and next** stores the complete box in original PNG pixels.
+   Drag inside the box to move it and use **Home** to return to the full chart.
+   For a missed pattern, choose **Add visible pattern**, select a class, and
+   draw its box.
 4. Inspect the whole chart and click **Save and next**. Use **Confirm negative
    and next** when the chart has no instances or all proposals have been marked
    `not_visible`. Both buttons confirm the whole chart and advance after a
