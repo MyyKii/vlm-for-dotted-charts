@@ -336,6 +336,35 @@ def resolve_batch_target(frame: pd.DataFrame, target: dict, parameters: dict, se
     }
 
 
+def resolve_cluster_target(frame: pd.DataFrame, target: dict, parameters: dict, seed: int) -> dict:
+    """Select delta_y cases and compute the target [x_min, x_max] cluster window."""
+    validate_seed(seed)
+    if not isinstance(target, dict) or target:
+        raise ValueError("Cluster target does not accept overrides")
+    delta_y = parameters["delta_y"]
+    delta_x = parameters["delta_x"]
+    spans = frame.groupby(CASE_ID_COLUMN)[TIMESTAMP_COLUMN].agg(lambda s: s.max() - s.min())
+    eligible_cases = sorted(spans[spans > pd.Timedelta(0)].index.tolist())
+    if len(eligible_cases) < delta_y:
+        raise ValueError(f"Fewer than {delta_y} movable cases available for cluster")
+    rng = random.Random(seed)
+    y_min = rng.randint(0, len(eligible_cases) - delta_y)
+    selected_cases = sorted(eligible_cases[y_min : y_min + delta_y])
+    selected_rows = frame.loc[frame[CASE_ID_COLUMN].isin(selected_cases)]
+    x_min = selected_rows[TIMESTAMP_COLUMN].min()
+    x_max = x_min + pd.Timedelta(minutes=delta_x)
+    return {
+        "mode": "seeded",
+        "requested": {},
+        "resolved": {
+            "case_ids": selected_cases,
+            "event_ids": sorted(selected_rows[EVENT_ID_COLUMN].tolist()),
+            "x_min_utc": x_min.isoformat(),
+            "x_max_utc": x_max.isoformat(),
+        },
+    }
+
+
 def validate_regions(regions: list[dict]) -> None:
     """Check candidate regions in final log coordinates, including point-like batches."""
     if not isinstance(regions, list) or not regions:
@@ -700,7 +729,7 @@ def validate_variant(
             raise ValueError("Injection violates predecessor/successor order within a case")
         if injection["strategy"] == "shift_suffix":
             _validate_gap_update(restored, injection, rows)
-        else:
+        elif injection["strategy"] == "synchronize_events":
             _validate_batch_update(restored, selected_after, injection)
     restored = restored.reset_index(drop=True)
     validate_events(restored, manifest["event_count_before"])
@@ -796,13 +825,16 @@ def create_variant(
             _reject_overlapping_targets(
                 changed_ids, _id_list(setting["target"]["event_ids"], "event_ids")
             )
-        target = (
-            resolve_cutoff(events, setting["target"], setting["seed"])
-            if setting["strategy"] == "shift_suffix"
-            else resolve_batch_target(
+        if setting["strategy"] == "shift_suffix":
+            target = resolve_cutoff(events, setting["target"], setting["seed"])
+        elif setting["strategy"] == "cluster_injection":
+            target = resolve_cluster_target(
                 events, setting["target"], setting["parameters"], setting["seed"]
             )
-        )
+        else:
+            target = resolve_batch_target(
+                events, setting["target"], setting["parameters"], setting["seed"]
+            )
         _reject_overlapping_targets(changed_ids, target["resolved"]["event_ids"])
         transformed, regions = STRATEGIES[setting["strategy"]](
             events, setting["parameters"], target, setting["seed"]
@@ -859,6 +891,8 @@ def create_variant(
         if types == {"temporal_gap"}
         else "batch"
         if types == {"batching"}
+        else "cluster"
+        if types == {"cluster"}
         else "mixed"
     )
     manifest = {

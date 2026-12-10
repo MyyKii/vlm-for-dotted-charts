@@ -1,8 +1,8 @@
 """Timestamp transformations; selection, validation, and persistence live in the engine."""
 
 import pandas as pd
-import random
-from data.event_logs.config import TIMESTAMP_COLUMN
+
+from data.event_logs.config import CASE_ID_COLUMN, TIMESTAMP_COLUMN
 from data.event_logs.preprocessing import EVENT_ID_COLUMN
 
 
@@ -74,32 +74,23 @@ def synchronize_events(
     return result, [region]
 
 
-
 def cluster_injection(
     frame: pd.DataFrame,
     parameters: dict,
     selection: dict,
     seed: int,
-    delta_y: int = 30,
-    delta_x: int = 45,
 ) -> tuple[pd.DataFrame, list[dict]]:
-    delta_y = parameters.get("delta_y", delta_y)
-    delta_x = parameters.get("delta_x", delta_x)
-    rng = random.Random(seed)
+    """Compress all events of selected cases into [x_min, x_max] preserving order."""
+    resolved = selection["resolved"]
+    selected_cases = resolved["case_ids"]
+    x_min = pd.Timestamp(resolved["x_min_utc"])
+    x_max = pd.Timestamp(resolved["x_max_utc"])
+    new_span = x_max - x_min
     result = frame.copy()
 
-    cases = result["case_id"].unique()
-    y_min = rng.randint(0, max(0, len(cases) - delta_y))
-    selected_cases = cases[y_min : y_min + delta_y]
-
-    x_min = result[result["case_id"] == selected_cases[0]][TIMESTAMP_COLUMN].min()
-    x_max = x_min + pd.Timedelta(minutes=delta_x)
-    new_span = x_max - x_min
-
     for case_id in selected_cases:
-        mask = result["case_id"] == case_id
+        mask = result[CASE_ID_COLUMN] == case_id
         times = result.loc[mask, TIMESTAMP_COLUMN]
-
         t_start = times.min()
         t_end = times.max()
         old_span = t_end - t_start
@@ -116,7 +107,7 @@ def cluster_injection(
         "time_type": "interval",
         "start_utc": x_min.isoformat(),
         "end_utc": (x_max + pd.Timedelta(1, unit="ns")).isoformat(),
-        "case_scope": {"type": "selected", "case_ids": selected_cases.tolist()},
+        "case_scope": {"type": "selected", "case_ids": selected_cases},
     }
     return result, [region]
 
