@@ -7,13 +7,21 @@ import re
 from pathlib import Path
 
 CATALOG_PATH = Path(__file__).parent / "configs" / "pattern_catalog.json"
-STRATEGY_TYPES = {"shift_suffix": "temporal_gap", "synchronize_events": "batching"}
+STRATEGY_TYPES = {"shift_suffix": "temporal_gap", "synchronize_events": "batching", "cluster_injection": "cluster",}
 
 
 def validate_parameters(strategy: str, parameters: dict) -> None:
     """Reject unknown strategies, misspelled options, and nonfinite parameters."""
     if not isinstance(strategy, str) or strategy not in STRATEGY_TYPES:
         raise ValueError(f"Unsupported strategy: {strategy!r}")
+    if strategy == "cluster_injection":
+        if not isinstance(parameters, dict) or set(parameters) != {"delta_y", "delta_x"}:
+            raise ValueError("cluster_injection parameters require ['delta_x', 'delta_y']")
+        if type(parameters["delta_y"]) is not int or parameters["delta_y"] < 1:
+            raise ValueError("delta_y must be a positive integer")
+        if isinstance(parameters["delta_x"], bool) or not isinstance(parameters["delta_x"], (int, float)) or parameters["delta_x"] <= 0:
+            raise ValueError("delta_x must be a positive number")
+        return
     batching = strategy == "synchronize_events"
     required = {"num_events", "jitter_seconds"} if batching else {"duration_minutes"}
     allowed = required | {"min_events"} if batching else required

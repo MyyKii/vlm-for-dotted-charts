@@ -1,7 +1,7 @@
 """Timestamp transformations; selection, validation, and persistence live in the engine."""
 
 import pandas as pd
-
+import random
 from data.event_logs.config import TIMESTAMP_COLUMN
 from data.event_logs.preprocessing import EVENT_ID_COLUMN
 
@@ -74,4 +74,55 @@ def synchronize_events(
     return result, [region]
 
 
-STRATEGIES = {"shift_suffix": shift_suffix, "synchronize_events": synchronize_events}
+
+def cluster_injection(
+    frame: pd.DataFrame,
+    parameters: dict,
+    selection: dict,
+    seed: int,
+    delta_y: int = 30,
+    delta_x: int = 45,
+) -> tuple[pd.DataFrame, list[dict]]:
+    delta_y = parameters.get("delta_y", delta_y)
+    delta_x = parameters.get("delta_x", delta_x)
+    rng = random.Random(seed)
+    result = frame.copy()
+
+    cases = result["case_id"].unique()
+    y_min = rng.randint(0, max(0, len(cases) - delta_y))
+    selected_cases = cases[y_min : y_min + delta_y]
+
+    x_min = result[result["case_id"] == selected_cases[0]][TIMESTAMP_COLUMN].min()
+    x_max = x_min + pd.Timedelta(minutes=delta_x)
+    new_span = x_max - x_min
+
+    for case_id in selected_cases:
+        mask = result["case_id"] == case_id
+        times = result.loc[mask, TIMESTAMP_COLUMN]
+
+        t_start = times.min()
+        t_end = times.max()
+        old_span = t_end - t_start
+
+        if old_span > pd.Timedelta(0):
+            pct = (times - t_start) / old_span
+            _assign_timestamps(result, mask, x_min + pct * new_span)
+        else:
+            result.loc[mask, TIMESTAMP_COLUMN] = x_min
+
+    region = {
+        "region_id": "region_001",
+        "coordinate_space": "final_event_log",
+        "time_type": "interval",
+        "start_utc": x_min.isoformat(),
+        "end_utc": (x_max + pd.Timedelta(1, unit="ns")).isoformat(),
+        "case_scope": {"type": "selected", "case_ids": selected_cases.tolist()},
+    }
+    return result, [region]
+
+
+STRATEGIES = {
+    "shift_suffix": shift_suffix,
+    "synchronize_events": synchronize_events,
+    "cluster_injection": cluster_injection,
+}

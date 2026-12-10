@@ -18,6 +18,11 @@
       "type": "batching",
       "strategy": "synchronize_events",
       "parameters": {"num_events": 25, "jitter_seconds": 30}
+    },
+    "cluster_small": {
+      "type": "cluster",
+      "strategy": "cluster_injection",
+      "parameters": {"delta_y": 30, "delta_x": 45}
     }
   }
 }
