@@ -1,0 +1,31 @@
+\section{Methodology}
+
+\subsection{Data-Pipeline}
+architecture diagram and high-level walkthrough of the end-to-end data flow from raw event logs to inference
+
+
+\subsection{Base Dataset \& Preprocessing} Description of the underlying datasets (BPI Challenge 2012...maybe add a second) \\ conversion to .parquet \\
+deterministic Y-axis sorting by Case Arrival Time \\
+time-window slicing \& case sub-sampling to prevent overplotting
+
+\subsection{Hybrid Data Engine \& Pattern Injection} core data-side contribution. safe zone (10–90\%) or bounding boxes \\ 
+preserving causal ordering during timestamp shifts \\
+collision checking against existing patterns \\
+exact coordinate mapping from data values via Matplotlib/SVG pixels to normalized model coordinates
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{|l|l|l|l|}
+        \hline
+             & amount of case ids & Timespan & additional parameters \\ \hline
+        Batching & 25 & set to one time & Jitter \\ \hline
+        Temporal Gap & all of the selected date & 120 minutes & - \\ \hline
+        Outlier & Not & Implemented & Yet \\ \hline
+        Cluster & 30 mins & 45 mins & - \\ \hline
+    \end{tabular}
+    \caption{Metrics of injected patterns in the BPI Challenge 2012 dataset.}
+    \label{tab:meine_tabelle}
+\end{table}
+
+\subsection{Model Architectures \& Training Setup}
+\subsection{Evaluation Protocol \& Metrics}

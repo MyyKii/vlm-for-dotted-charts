@@ -51,6 +51,17 @@ coverage.xml
 .pytest_cache/
 cover/
 
+# LaTeX stuff
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fdb_latexmk
+*.fls
+*.bbl
+*.blg
+
 # Translations
 *.mo
 *.pot
