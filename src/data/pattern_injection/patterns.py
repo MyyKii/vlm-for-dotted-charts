@@ -112,8 +112,45 @@ def cluster_injection(
     return result, [region]
 
 
+
+def outlier_injection(
+    frame: pd.DataFrame,
+    parameters: dict,
+    selection: dict,
+    seed: int,
+) -> tuple[pd.DataFrame, list[dict]]:
+    """Shift the last event of a random case far past the end of the log."""
+    offset_minutes = parameters.get("offset_minutes", 10080)  # Default: +7 Tage
+    result = frame.copy()
+
+    resolved = selection.get("resolved", {})
+    if "event_ids" in resolved and "case_ids" in resolved:
+        case_id = resolved["case_ids"][0]
+        event_id = resolved["event_ids"][0]
+        mask = result[EVENT_ID_COLUMN] == event_id
+    else:
+        cases = sorted(result[CASE_ID_COLUMN].unique())
+        case_id = pd.Series(cases).sample(1, random_state=seed).iloc[0]
+        case_rows = result.loc[result[CASE_ID_COLUMN] == case_id]
+        last_idx = case_rows[TIMESTAMP_COLUMN].idxmax()
+        mask = result.index == last_idx
+
+    new_ts = result[TIMESTAMP_COLUMN].max() + pd.Timedelta(minutes=offset_minutes)
+    _assign_timestamps(result, mask, pd.Series(new_ts, index=result.index[mask]))
+
+    region = {
+        "region_id": "region_001",
+        "coordinate_space": "final_event_log",
+        "time_type": "instant",
+        "timestamp_utc": new_ts.isoformat(),
+        "case_scope": {"type": "selected", "case_ids": [case_id]},
+    }
+    return result, [region]
+
+
 STRATEGIES = {
     "shift_suffix": shift_suffix,
     "synchronize_events": synchronize_events,
     "cluster_injection": cluster_injection,
+    "outlier_injection": outlier_injection,
 }
