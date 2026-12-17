@@ -23,17 +23,22 @@ In this work, we fix the vertical component to cases ordered by a deterministic 
 Beyond absolute timestamps (which expose calendar effects, bursts, and global pauses), Song and van der Aalst~\cite{song2007dotted} also distinguish relative time (aligned per case start) and logical sequence numbering; our visual pattern analysis focuses on the absolute time view because global temporal anomalies align directly along the horizontal axis.
 
 When a Dotted Chart is rasterized to an image of dimensions $W \times H$ pixels for visual inspection or Vision-Language Model (VLM) input, data coordinates $(t, y) \in [t_{\min}, t_{\max}] \times [0, |C_L|-1]$ undergo an affine projection into the interior plot axes region before mapping to image pixel coordinates (accounting for axis margins, tick labels, and legends). At large event volumes, overlapping dots cause \emph{overplotting}, reducing visual separability and motivating small marker sizes, partial transparency, and windowed slicing.
-
-
-\subsection{Visual Pattern Catalog}
-Define your pattern classes (e.g., Batching, Temporal Gaps, Outliers, Clusters, Workload Changes, and Rework Loops) from two perspectives: what they mean operationally in a business process, and what geometric or color signature they produce in the chart.
 \fi
 
+\subsection{Visual Pattern Catalog}
+{\textcolor{red} {TODO
+Define pattern classes (e.g., Batching, Temporal Gaps, Outliers, Clusters, Workload Changes, and Rework Loops) from two perspectives: what they mean operationally in a business process, and what geometric or color signature they produce in the chart. \\
 -> Ground truth, make sure, we have a lot of patterns to train
-
+}}
 \subsubsection{Batching}
-\subsubsection{Temporal Gap}
-\subsubsection{Outlier}
-\subsubsection{Cluster}
+In event logs, \emph{batching} refers to a set of events across multiple distinct traces (cases) that typically share the same activity label and occur simultaneously or within a very narrow time interval. In an arrival-sorted Dotted Chart, this produces a sharp, nearly vertical alignment of identically colored dots spanning multiple cases along the Y-axis within a minimal horizontal span ($\Delta x \approx 0$).
 
+Operationally, batching provides a visual cue that an activity is accumulated and executed collectively rather than processed individually upon arrival - for example, through scheduled system runs or joint approvals at fixed times of day. This behavior can reflect two contrasting process dynamics: it may indicate efficiency gains (such as reduced setup or context-switching effort), or it may point to a bottleneck in which individual cases experience waiting times until the next 
+batch is executed.
+\subsubsection{Temporal Gap} {\textcolor{red} {TODO}}
+\subsubsection{Outlier} {\textcolor{red} {TODO}}
+\subsubsection{Cluster}
+In contrast to \emph{batching} - which forms a narrow vertical line across many cases ($\Delta x \approx 0$) - a \emph{cluster} spans a slightly wider time window ($\Delta x > 0$) and a bounded subset of neighboring cases ($\Delta y > 0$). In an arrival-sorted Dotted Chart, this produces a compact, rectangular two-dimensional region with markedly higher dot density than the surrounding area. Unlike batching, clusters are not tied to a single activity: they can be monochromatic (repeated executions of one activity) or polychromatic (several interacting activities within the same cohort).
+
+Operationally, a cluster indicates a localized surge of activity affecting a specific group of cases over a short period. Common causes include technical retry loops or duplicate logging after a system error, repeated customer follow-ups, intensive triage phases, or the concentrated clearing of a backlog (for example, following a prior processing delay or outage).
 \subsection{Vision-Language Models \& Spatial Grounding} how do modern VLMs process dynamic image resolutions and output 2D bounding boxes in normalized coordinate space
