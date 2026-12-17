@@ -1,12 +1,33 @@
 \section{Background}
 
 
-\subsection{Event Logs \& Dotted Charts:} Formal definitions of events, traces (cases), timestamps, and how a Dotted Chart is constructed as a 2D projection (X=Timestamp, Y=Case Index, Color=Activity).
+\subsection{Event Logs \& Dotted Charts:}
+\label{sec:event-logs-dotted-charts}
+
+Process mining analyzes operational processes based on event data recorded by information systems, typically stored in tabular formats or standardized representations such as the IEEE eXtensible Event Stream (XES) standard (IEEE Std~1849-2023, superseding IEEE Std~1849-2016) \cite{ieee1849_2023,vdaalst2022}. Formally, let $\mathcal{E}$ be the universe of unique events, $\mathcal{C}$ the universe of case identifiers, $\mathcal{A}$ the universe of activities, and $\mathcal{T}$ a 
+totally ordered domain of timestamps. Each event $e \in \mathcal{E}$ carries at least three mandatory projection attributes: a case identifier $\pi_{\mathrm{case}}(e) \in \mathcal{C}$, an activity label $\pi_{\mathrm{act}}(e) \in \mathcal{A}$, and a timestamp $\pi_{\mathrm{time}}(e) \in \mathcal{T}$. Optional attributes such as the executing resource $\pi_{\mathrm{res}}(e) \in \mathcal{R}$ may also be recorded.
+
+A \emph{trace} $\sigma_c = \langle e_1, e_2, \dots, e_n \rangle \in \mathcal{E}^*$ represents the execution of a single process instance (case) $c \in \mathcal{C}$ as a finite, non-empty sequence of distinct events sharing the same case identifier ($\pi_{\mathrm{case}}(e_i) = c$ for all $1 \le i \le n$) and ordered non-decreasingly in time:
+\begin{equation}
+    \pi_{\mathrm{time}}(e_1) \le \pi_{\mathrm{time}}(e_2) \le \dots \le \pi_{\mathrm{time}}(e_n).
+\end{equation}
+An \emph{event log} $L = \{\sigma_c \mid c \in C_L\}$ is a finite collection of traces over a set of observed cases $C_L \subseteq \mathcal{C}$, with each event appearing in exactly one trace. (When traces are projected onto activity sequences $\langle \pi_{\mathrm{act}}(e_1), \dots, \pi_{\mathrm{act}}(e_n) \rangle$, $L$ is equivalently treated as a multiset of variants.)
+
+To obtain an unfiltered "helicopter view" of an event log without constructing an explicit process model, Song and van der Aalst~\cite{song2007dotted} introduced the \emph{Dotted Chart}. Conceptually analogous to a 2D scatter plot, a Dotted Chart renders every event as a single colored dot across two orthogonal dimensions: time along the horizontal axis and a chosen component type (such as case, activity, or resource) along the vertical axis~\cite{song2007dotted}. 
+In this work, we fix the vertical component to cases ordered by a deterministic bijective index $\phi : C_L \to \{0, 1, \dots, |C_L|-1\}$ (specifically, ordered by case arrival time $t_{\mathrm{start}}(c) = \min_{e \in \sigma_c} \pi_{\mathrm{time}}(e)$, with case ID tie-breaking) and encode activities via a discrete color mapping $\kappa : \mathcal{A} \to \mathcal{K}$ over a categorical RGB palette $\mathcal{K}$. Each event $e$ in $L$ is thus projected to
+\begin{equation}
+    P(e) = \bigl(\pi_{\mathrm{time}}(e),\; \phi(\pi_{\mathrm{case}}(e)),\; \kappa(\pi_{\mathrm{act}}(e))\bigr).
+\end{equation}
+
+\iffalse
+Beyond absolute timestamps (which expose calendar effects, bursts, and global pauses), Song and van der Aalst~\cite{song2007dotted} also distinguish relative time (aligned per case start) and logical sequence numbering; our visual pattern analysis focuses on the absolute time view because global temporal anomalies align directly along the horizontal axis.
+
+When a Dotted Chart is rasterized to an image of dimensions $W \times H$ pixels for visual inspection or Vision-Language Model (VLM) input, data coordinates $(t, y) \in [t_{\min}, t_{\max}] \times [0, |C_L|-1]$ undergo an affine projection into the interior plot axes region before mapping to image pixel coordinates (accounting for axis margins, tick labels, and legends). At large event volumes, overlapping dots cause \emph{overplotting}, reducing visual separability and motivating small marker sizes, partial transparency, and windowed slicing.
 
 
-\subsection{Visual Pattern Catalog} Define your pattern classes (e.g., Batching, Temporal Gaps, Outliers, Clusters, Workload Changes, and Rework Loops) from two perspectives: what they mean operationally in a business process, and what geometric or color signature they produce in the chart.
-
-\subsection{Patterns}
+\subsection{Visual Pattern Catalog}
+Define your pattern classes (e.g., Batching, Temporal Gaps, Outliers, Clusters, Workload Changes, and Rework Loops) from two perspectives: what they mean operationally in a business process, and what geometric or color signature they produce in the chart.
+\fi
 
 -> Ground truth, make sure, we have a lot of patterns to train
 
