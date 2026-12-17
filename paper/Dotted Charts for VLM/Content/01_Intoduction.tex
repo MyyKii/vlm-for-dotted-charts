@@ -1,28 +1,29 @@
 \section{Introduction}
-{\textcolor{red} {This is the Intro \\
-Kontext    \\
-Motivation  \\
-Process Mining, Event Logs and Dotted Charts as intuitive „At-a-Glance“-Visualization \\
-Overplotting is an issue  \\
-we need expert knowledge  \\
-current models use event logs not charts  \\
-Research gap and our research questions \\
-}
-}
-(\textcolor{red}{needs heavy refinement:})
-Dotted Charts in Process Mining are a visualization technique introduced to provide an intuitive view on events in a glance.
+\label{sec:introduction}
 
-With multiple thousand events organized in tables, extracting sufficient information and insight from event logs can be challenging.
-Dotted Charts provide a visual representation of events over time, allowing for the identification of patterns and anomalies that may not be immediately apparent in tabular data.
+Modern information systems record detailed traces of operational business processes as event logs, capturing cases, activities, and timestamps across hundreds of thousands of events. Process mining leverages these logs to analyze how processes actually execute \cite{vdaalst2022}. 
+Because inspecting raw tabular event data directly is tedious and makes temporal anomalies difficult to spot, Song and van der Aalst \cite{song2007dotted} introduced the \emph{Dotted Chart} as an intuitive "at-a-glance" visualization. By projecting individual events directly onto 
+a two-dimensional plane without prior model abstraction, Dotted Charts expose overarching temporal behaviors such as processing bursts, global periods of inactivity, localized clusters, and isolated outliers.
 
-Though, reading a Dotted chart requires expert knowledge and expertise over events and their relationships.
+In practice, however, analyzing Dotted Charts manually faces two key limitations. First, real-world event logs quickly lead to severe \emph{overplotting}, where dense clusters of points merge into visually ambiguous regions. Second, accurately interpreting a Dotted Chart requires domain 
+and process-mining expertise: an analyst must understand how axis sorting shapes the overall geometry and distinguish harmless operational routines from genuine bottlenecks or anomalies.
 
-To interpret Dotted Charts without prior knowledge, Vision-Language Models (VLMs) are used. 
-Current forms of VLMs are trained on large amounts of Event Logs rather than Dotted Charts, which can lead to a lack of understanding of the visual representation of events.
+Automated approaches in process mining have largely relied either on interactive visual-analytics tools - which still leave interpretation to human analysts - or on text- and code-based Large Language Models (LLMs) operating directly on serialized event logs rather than on chart images. % Eventuell VisPM / ProM / LLM-for-PM zitieren
+At the same time, general-purpose Vision-Language Models (VLMs) are not specifically trained to parse high-density Dotted Charts or map their geometric signatures to operational process phenomena. % Optional: Qwen2.5-VL zitieren
+A central obstacle to training VLMs on this task is the lack of annotated ground truth: raw event logs contain no bounding-box labels for visual patterns, manual annotation of large chart collections is impractical and subjective, and rare anomalies occur too infrequently for balanced supervised learning.
 
-We therefore propose a benchmark for Dotted Charts to evaluate the performance of VLMs in recognizing visual patterns in Process Mining and evaluate the performance of two 
-well established VLMs, Qwen and Dino. 
+To address this gap, this work investigates the following research question: \emph{Can a fine-tuned VLM reliably detect, locate, and explain visual patterns in Dotted Charts?} Rather than treating pattern analysis purely as classification or text generation, we target spatial grounding - 
+combining 2D bounding-box localization with step-by-step textual reasoning (e.g., via Chain-of-Visual-Thought). To overcome the lack of labeled charts, we employ a data-engine strategy that injects patterns - including batching, temporal gaps, outliers, and clusters - 
+into real-world event logs to produce exact, automatically labeled training data, while keeping unedited real-world logs (such as the BPI Challenge datasets) for evaluation. % Optional: BPIC 2012 zitieren
 
-{\textcolor{blue} {Research Question: Can a fine-tuned VLM reliably detect, locate,
-and explain patterns in dotted charts }
-}
+In summary, this paper makes the following contributions:
+\begin{itemize}
+    \item We formalize a visual pattern catalog for Dotted Charts that links operational process semantics to unambiguous geometric signatures suitable for bounding-box grounding.
+    \item We design a scalable data-generation pipeline that creates automatically annotated Dotted Chart datasets via controlled pattern injection into real-world and synthetic event logs.
+    \item We fine-tune an open-weight VLM (Qwen2.5-VL) using QLoRA to jointly detect, localize, and explain visual patterns, and evaluate its performance on both synthetic test sets and unedited real-world event logs.
+\end{itemize}
+
+\iffalse
+The remainder of this paper is structured as follows. Section~\ref{sec:background} introduces event logs, Dotted Charts, the visual pattern catalog, and VLM grounding fundamentals. Section~\ref{sec:methodology} presents our data engine, pattern-injection pipeline, and fine-tuning setup. 
+Section~\ref{sec:evaluation} reports our experimental results on synthetic and real-world logs, and Section~\ref{sec:conclusion} concludes the paper with limitations and directions for future work.
+\fi
