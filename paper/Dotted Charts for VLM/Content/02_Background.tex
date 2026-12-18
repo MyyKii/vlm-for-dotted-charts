@@ -26,19 +26,40 @@ When a Dotted Chart is rasterized to an image of dimensions $W \times H$ pixels 
 \fi
 
 \subsection{Visual Pattern Catalog}
-{\textcolor{red} {TODO
-Define pattern classes (e.g., Batching, Temporal Gaps, Outliers, Clusters, Workload Changes, and Rework Loops) from two perspectives: what they mean operationally in a business process, and what geometric or color signature they produce in the chart. \\
--> Ground truth, make sure, we have a lot of patterns to train
-}}
+\label{sec:visual-pattern-catalog}
+
+In a Dotted Chart, certain process behaviors show up as recognizable patterns of dots, gaps, and colors. To make these patterns explicit for both human interpretation and supervised model training, we define a catalog of visual pattern classes from two complementary perspectives: (i) their \emph{operational meaning} within a business process, and (ii) their \emph{visual signature} in an arrival-sorted Dotted Chart, characterized by spatial extent ($\Delta x, \Delta y$), local dot density, and activity coloring.
+
+Establishing clear geometric definitions ensures that pattern classes remain spatially separable and can be enclosed by well-defined two-dimensional bounding boxes---distinguishing, for instance, near-vertical alignments from compact two-dimensional high-density regions or empty spans of global inactivity.
+
+
+Formalizing these classes also addresses a central ground-truth limitation: raw event logs lack bounding-box annotations, manual labeling of large chart collections is impractical and subjective, and rare anomalies occur too infrequently for balanced supervised learning. The catalog therefore serves as the formal specification for our controlled pattern-injection pipeline (detailed in the Methodology section). % ggf. durch Section~\ref{...} ersetzen
+
+
+
 \subsubsection{Batching}
 In event logs, \emph{batching} refers to a set of events across multiple distinct traces (cases) that typically share the same activity label and occur simultaneously or within a very narrow time interval. In an arrival-sorted Dotted Chart, this produces a sharp, nearly vertical alignment of identically colored dots spanning multiple cases along the Y-axis within a minimal horizontal span ($\Delta x \approx 0$).
 
 Operationally, batching provides a visual cue that an activity is accumulated and executed collectively rather than processed individually upon arrival - for example, through scheduled system runs or joint approvals at fixed times of day. This behavior can reflect two contrasting process dynamics: it may indicate efficiency gains (such as reduced setup or context-switching effort), or it may point to a bottleneck in which individual cases experience waiting times until the next 
 batch is executed.
-\subsubsection{Temporal Gap} {\textcolor{red} {TODO}}
-\subsubsection{Outlier} {\textcolor{red} {TODO}}
+
+
+\subsubsection{Temporal Gap}
+A \emph{temporal gap} is a contiguous time interval during which no (or almost no) events occur across the active cases in an event log. In an arrival-sorted Dotted Chart, this shows up as a vertical white band spanning the Y-axis over a visible horizontal width ($\Delta x > 0$). Visually, it acts as the opposite of \emph{batching}: instead of a dense line of dots at one timestamp, event activity drops off abruptly and resumes only after the interval. Because the pattern is defined by empty space, activity colors do not matter here.
+
+Operationally, a temporal gap points to a process-wide or system-wide pause. Typical causes include non-working periods such as weekends, public holidays, or overnight breaks, as well as unplanned interruptions like IT outages or logging failures. Unlike a bottleneck that delays only a subset of cases horizontally, a temporal gap affects all concurrently running cases at the same time.
+
+
+\subsubsection{Outlier}
+An \emph{outlier} is a single event - or a very small group of events - that falls far outside the usual timing or execution pattern of an event log. In an arrival-sorted Dotted Chart, where regular cases form a diagonal band from bottom-left to top-right, an outlier appears as an isolated dot (or tiny group of dots) separated by empty space from the rest of the chart, often shifted far along the time axis. In contrast to \emph{batching} and \emph{clusters}, which stand out because of high local dot density, an outlier is defined by spatial isolation. 
+Activity color is secondary, since position alone characterizes the pattern.
+
+Operationally, outliers reflect rare, case-level exceptions rather than systematic trends across the entire process. Common causes include forgotten cases that are resumed weeks later, unusually long waiting times, or faulty timestamps. Highlighting these isolated points helps analysts spot individual edge cases without scanning thousands of rows in the raw event log.
+
+
 \subsubsection{Cluster}
-In contrast to \emph{batching} - which forms a narrow vertical line across many cases ($\Delta x \approx 0$) - a \emph{cluster} spans a slightly wider time window ($\Delta x > 0$) and a bounded subset of neighboring cases ($\Delta y > 0$). In an arrival-sorted Dotted Chart, this produces a compact, rectangular two-dimensional region with markedly higher dot density than the surrounding area. Unlike batching, clusters are not tied to a single activity: they can be monochromatic (repeated executions of one activity) or polychromatic (several interacting activities within the same cohort).
+In contrast to \emph{batching} - which forms a narrow vertical line across many cases ($\Delta x \approx 0$) - a \emph{cluster} spans a slightly wider time window ($\Delta x > 0$) and a bounded subset of neighboring cases ($\Delta y > 0$). In an arrival-sorted Dotted Chart, this produces a compact, rectangular two-dimensional region with markedly higher dot density than the surrounding area. 
+Unlike batching, clusters are not tied to a single activity: they can be monochromatic (repeated executions of one activity) or polychromatic (several interacting activities within the same cohort).
 
 Operationally, a cluster indicates a localized surge of activity affecting a specific group of cases over a short period. Common causes include technical retry loops or duplicate logging after a system error, repeated customer follow-ups, intensive triage phases, or the concentrated clearing of a backlog (for example, following a prior processing delay or outage).
 \subsection{Vision-Language Models \& Spatial Grounding} how do modern VLMs process dynamic image resolutions and output 2D bounding boxes in normalized coordinate space
