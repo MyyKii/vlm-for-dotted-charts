@@ -75,6 +75,22 @@ Optional Parquet export supports the attribute types PyArrow can represent nativ
 
 Temporal gaps are introduced by shifting events after a selected cutoff. Batches are created by synchronizing eligible events across distinct cases while preserving within-case order. Multiple injections may be combined, provided their final annotations remain correct.
 
+Run injections on a normalized event table with an ordered recipe:
+
+```python
+from dotted_charts.data.patterns import Batching, TemporalGap, inject_patterns
+
+result = inject_patterns(
+    log.events,
+    [TemporalGap(duration="15min"), Batching(size=8, min_size=3, jitter="30s")],
+    seed=42,
+)
+```
+
+Omitting case selection uses all cases. Set `case_ids` for an explicit selection or `case_count` for a seeded sample of complete cases. An empty recipe produces a control pair. Use timezone-aware timestamps for manual `cutoff` and `center` values. Automatic batch centers are sampled uniformly over the representable times that yield the best attainable batch size up to the requested size, within the current selected time range. Each batch moves at most one event per case and preserves each case's first event. A batch requires at least two cases, and zero jitter puts all moved events exactly at the center.
+
+`result.original` and `result.modified` can be used as a pair. `result.regions` contains final UTC regions and relevant event IDs. Gap intervals are half-open. Batch intervals span the actual final members and can have equal endpoints. Batches with identical final event IDs and time bounds share one region with all contributing step numbers. A recipe step that cannot be applied raises an error. A later injection can invalidate an earlier pattern, which is reported in `result.invalidated` by its one-based step number and reason. The effective recipe, seed, and selected case IDs support replay. To export the modified table, call `write_event_log_parquet(result.modified, path)`.
+
 ### Chart Rendering
 
 - Default resolution: **2400 × 1200 pixels**, configurable.

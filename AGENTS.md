@@ -39,6 +39,17 @@
 - Support CUDA and Apple Silicon where verified; never silently change devices, precision, or quantization.
 - Track experiments with Weights & Biases while keeping local results independently accessible.
 
+### Python Coding Style
+
+- Prefer modern, idiomatic Python and expressive standard-library utilities over verbose manual implementations.
+- Use decorators, generators, context managers, comprehensions, dataclasses, closures, unpacking, `enumerate`, `zip`, lambda expressions and assignment expressions where they improve readability, correctness or efficiency.
+- Use `*args` and `**kwargs` only where flexible signatures are justified; otherwise prefer explicit, typed parameters.
+- Use `functools.cache` or `lru_cache` only for suitable deterministic computations with meaningful reuse and acceptable memory costs.
+- Prefer vectorized Pandas, NumPy and PyTorch operations over manual loops where appropriate.
+- Prefer direct functions and simple dataclasses over unnecessary class hierarchies and custom abstractions.
+- Use modern Python type hints and built-in collection types.
+- Prioritize readability, explicit control flow and maintainability over clever syntax or minimal line count. Never introduce language features solely to demonstrate their use.
+
 ## Testing and Documentation
 
 - Test scientific behavior, data integrity, coordinate transformations, and split independence.

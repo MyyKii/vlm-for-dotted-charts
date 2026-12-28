@@ -1,0 +1,358 @@
+import pandas as pd
+import pytest
+from pandas.testing import assert_frame_equal
+
+from dotted_charts.data.patterns import Batching, TemporalGap, inject_patterns
+
+_START = pd.Timestamp("2025-01-01T00:00:00Z")
+
+
+def _at(seconds):
+    return _START + pd.Timedelta(seconds=seconds)
+
+
+def _events(*rows):
+    frame = pd.DataFrame(rows, columns=["case_id", "event_id", "second"])
+    frame["timestamp"] = _START + pd.to_timedelta(frame.pop("second"), unit="s")
+    frame["source_row"] = range(len(frame))
+    frame["activity"] = "work"
+    frame["note"] = frame["event_id"] + " additional attribute"
+    return frame.sort_values(["case_id", "timestamp", "source_row"], ignore_index=True)
+
+
+def _times(frame):
+    return frame.set_index("event_id")["timestamp"].to_dict()
+
+
+def test_control_recipe_selects_complete_cases_reproducibly():
+    events = _events(("a", "a0", 0), ("b", "b0", 1), ("b", "b1", 2), ("c", "c0", 3))
+    first = inject_patterns(events, [], seed=17, case_count=2)
+    second = inject_patterns(events, [], seed=17, case_count=2)
+
+    assert len(first.selected_case_ids) == 2
+    assert first.selected_case_ids == second.selected_case_ids
+    assert_frame_equal(first.original, events.loc[events.case_id.isin(first.selected_case_ids)])
+    assert_frame_equal(first.original, first.modified)
+    assert first.regions == ()
+    assert first.effective_recipe == ()
+
+
+def test_manual_gap_shifts_the_suffix_and_excludes_the_natural_gap():
+    events = _events(
+        ("a", "a0", 0), ("a", "a1", 9), ("b", "b0", 9), ("b", "b1", 12), ("c", "c0", 4)
+    )
+    snapshot = events.copy()
+    result = inject_patterns(events, [TemporalGap("5s", _at(4))], seed=2, case_ids=["a", "b"])
+
+    assert_frame_equal(events, snapshot)
+    assert_frame_equal(
+        result.original.drop(columns="timestamp"), result.modified.drop(columns="timestamp")
+    )
+    assert result.selected_case_ids == ("a", "b")
+    assert _times(result.modified) == {"a0": _at(0), "a1": _at(14), "b0": _at(14), "b1": _at(17)}
+    assert result.effective_recipe[0].parameters.cutoff == _at(9)
+    (region,) = result.regions
+    assert (region.kind, region.start, region.end) == ("temporal_gap", _at(9), _at(14))
+    assert set(region.event_ids) == {"a0", "a1", "b0"}
+
+
+def test_seeded_gap_preserves_tied_events_and_is_reproducible():
+    events = _events(("a", "a0", 0), ("a", "a1", 3), ("b", "b0", 3), ("b", "b1", 8))
+    recipe = [TemporalGap("5s")]
+    first = inject_patterns(events, recipe, seed=3)
+    second = inject_patterns(events, recipe, seed=3)
+
+    assert_frame_equal(first.modified, second.modified)
+    assert first.effective_recipe == second.effective_recipe
+    cutoff = first.effective_recipe[0].parameters.cutoff
+    for event_id, original_time in _times(events).items():
+        expected = original_time + pd.Timedelta("5s") if original_time >= cutoff else original_time
+        assert _times(first.modified)[event_id] == expected
+
+
+@pytest.mark.parametrize(
+    "gap", [TemporalGap("0s"), TemporalGap("1s", _at(0)), TemporalGap("1s", _at(3))]
+)
+def test_infeasible_gap_reports_its_recipe_step(gap):
+    events = _events(("a", "a0", 0), ("a", "a1", 2))
+
+    with pytest.raises(ValueError, match="step 1"):
+        inject_patterns(events, [gap], seed=3)
+
+
+def test_zero_jitter_batch_preserves_case_starts_and_stable_ties():
+    events = _events(
+        ("a", "a1", 4),
+        ("a", "a0", 2),
+        ("a", "a2", 6),
+        ("b", "b0", 0),
+        ("b", "b1", 4),
+        ("b", "b2", 4),
+        ("c", "c0", 1),
+        ("c", "c1", 5),
+        ("d", "d0", 0),
+        ("d", "d1", 2),
+    )
+    result = inject_patterns(events, [Batching(4, 2, center=_at(2))], seed=1)
+
+    (region,) = result.regions
+    assert (region.kind, region.start, region.end) == ("batching", _at(2), _at(2))
+    assert set(region.event_ids) == {"b1", "c1"}
+    assert result.effective_recipe[0].moved_count == 2
+    assert _times(result.modified) == {**_times(events), "b1": _at(2), "c1": _at(2)}
+    _assert_order_and_starts(events, result.modified)
+
+
+def test_batch_jitter_moves_events_toward_the_center_inside_neighbor_limits():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 1),
+        ("a", "a2", 3),
+        ("b", "b0", 6),
+        ("b", "b1", 9),
+        ("b", "b2", 11),
+    )
+    center = _at(5)
+    result = inject_patterns(events, [Batching(2, 2, "2s", center)], seed=1)
+
+    (region,) = result.regions
+    assert "b1" in region.event_ids
+    assert len(region.event_ids) == 2
+    assert set(region.event_ids) & {"a1", "a2"}
+    before, after = _times(events), _times(result.modified)
+    for event_id in region.event_ids:
+        assert abs(after[event_id] - center) <= pd.Timedelta("2s")
+        assert abs(after[event_id] - center) < abs(before[event_id] - center)
+    assert (region.start, region.end) == (
+        min(after[key] for key in region.event_ids),
+        max(after[key] for key in region.event_ids),
+    )
+    _assert_order_and_starts(events, result.modified)
+
+
+def test_seeded_batch_counts_distinct_cases_and_prefers_requested_size():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 3),
+        ("a", "a2", 7),
+        ("b", "b0", 0),
+        ("b", "b1", 4),
+        ("c", "c0", 0),
+        ("c", "c1", 5),
+    )
+    recipe = [Batching(3, 2)]
+    first = inject_patterns(events, recipe, seed=2)
+    second = inject_patterns(events, recipe, seed=2)
+
+    assert first.effective_recipe == second.effective_recipe
+    assert_frame_equal(first.modified, second.modified)
+    (applied,) = first.effective_recipe
+    assert _at(0) <= applied.parameters.center <= _at(7)
+    assert applied.moved_count == 3
+    (region,) = first.regions
+    assert (
+        len(set(first.modified.loc[first.modified.event_id.isin(region.event_ids), "case_id"])) == 3
+    )
+    _assert_order_and_starts(events, first.modified)
+
+
+def test_automatic_center_cannot_leave_the_selected_current_time_range():
+    events = _events(
+        ("a", "a0", 5), ("a", "a1", 5), ("b", "b0", 5), ("b", "b1", 5), ("c", "c0", 12)
+    )
+
+    with pytest.raises(ValueError, match="step 1.*minimum"):
+        inject_patterns(events, [Batching(2, 2)], seed=0, case_ids=["a", "b"])
+
+
+def test_automatic_center_samples_all_optimal_ticks_by_interval_length():
+    events = _events(
+        ("a", "a0", 0), ("a", "a1", 3), ("b", "b0", 0), ("b", "b1", 3), ("c", "c0", 20)
+    )
+    events["timestamp"] = events["timestamp"].dt.as_unit("s")
+    recipe = [Batching(2, 2)]
+    centers = [
+        inject_patterns(events, recipe, seed=seed).effective_recipe[0].parameters.center
+        for seed in range(80)
+    ]
+
+    # Both cases can move in [0, 2] and [4, 20]. The second interval contains 17 of 20 ticks.
+    assert all(_at(0) <= center <= _at(20) and center != _at(3) for center in centers)
+    assert any(_at(4) < center < _at(20) for center in centers)
+    assert sum(center >= _at(4) for center in centers) > 55
+    assert any(center <= _at(2) for center in centers)
+    assert (
+        inject_patterns(events, recipe, seed=0).effective_recipe[0].parameters.center == centers[0]
+    )
+
+
+def test_automatic_center_uses_the_current_range_after_a_gap():
+    events = _events(
+        ("a", "a0", 10),
+        ("a", "a1", 10),
+        ("b", "b0", 10),
+        ("b", "b1", 10),
+        ("c", "c0", 0),
+        ("d", "d0", 11),
+    )
+    result = inject_patterns(events, [TemporalGap("10s", _at(10)), Batching(2, 2)], seed=2)
+
+    assert _at(20) < result.effective_recipe[1].parameters.center <= _at(21)
+    assert _times(result.modified)["a0"] == _times(result.modified)["b0"] == _at(20)
+
+
+def test_batch_can_fill_an_earlier_gap_and_invalidates_only_that_region():
+    events = _events(("a", "a0", 0), ("a", "a1", 8), ("b", "b0", 1), ("b", "b1", 9))
+    gap = TemporalGap("4s", _at(8))
+    recipe = [gap, Batching(2, 2, center=_at(9))]
+    before_batch = inject_patterns(events, [gap], seed=2)
+    result = inject_patterns(events, recipe, seed=2)
+
+    assert _times(result.modified) == {"a0": _at(0), "a1": _at(9), "b0": _at(1), "b1": _at(9)}
+    assert [(region.kind, region.steps) for region in result.regions] == [("batching", (2,))]
+    (failure,) = result.invalidated
+    assert failure.step == 1
+    _assert_order_and_starts(before_batch.modified, result.modified)
+
+
+def test_batch_region_moves_with_a_later_gap_and_keeps_its_members():
+    events = _events(("a", "a0", 0), ("a", "a1", 7), ("b", "b0", 1), ("b", "b1", 8))
+    recipe = [Batching(2, 2, center=_at(5)), TemporalGap("3s", _at(5))]
+    result = inject_patterns(events, recipe, seed=2)
+
+    batch, gap = result.regions
+    assert (batch.kind, batch.start, batch.end) == ("batching", _at(8), _at(8))
+    assert set(batch.event_ids) == {"a1", "b1"}
+    assert (gap.kind, gap.start, gap.end) == ("temporal_gap", _at(5), _at(8))
+    assert result.invalidated == ()
+
+
+@pytest.mark.parametrize("minimum", [2, 4])
+def test_second_batch_preserves_case_starts_and_rechecks_earlier_batch_size(minimum):
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 3),
+        ("b", "b0", 4),
+        ("b", "b1", 8),
+        ("c", "c0", 4),
+        ("c", "c1", 9),
+        ("d", "d0", 1),
+        ("d", "d1", 3),
+        ("e", "e0", 4),
+        ("e", "e1", 10),
+    )
+    gap = TemporalGap("2s", _at(3))
+    first_batch = Batching(5, minimum, center=_at(7))
+    second_batch = Batching(2, 2, center=_at(5))
+    before_first = inject_patterns(events, [gap], seed=4).modified
+    before_second = inject_patterns(events, [gap, first_batch], seed=4).modified
+    result = inject_patterns(events, [gap, first_batch, second_batch], seed=4)
+
+    _assert_order_and_starts(before_first, before_second)
+    _assert_order_and_starts(before_second, result.modified)
+    assert _times(before_second)["a1"] == _at(7)
+    assert _times(result.modified)["a1"] == _at(5)
+    assert {region.kind for region in result.regions} == {"temporal_gap", "batching"}
+    by_step = {region.steps: region for region in result.regions}
+    assert set(by_step[3,].event_ids) == {"a1", "d1"}
+    if minimum == 2:
+        assert set(by_step[2,].event_ids) == {"b1", "c1", "e1"}
+        assert (by_step[2,].start, by_step[2,].end) == (_at(7), _at(7))
+        assert result.invalidated == ()
+    else:
+        assert (2,) not in by_step
+        assert [failure.step for failure in result.invalidated] == [2]
+
+
+def test_adjacent_valid_gap_contributions_form_one_final_region():
+    events = _events(("a", "a0", 0), ("a", "a1", 10))
+    recipe = [TemporalGap("2s", _at(10)), TemporalGap("3s", _at(12))]
+    result = inject_patterns(events, recipe, seed=3)
+
+    (region,) = result.regions
+    assert (region.start, region.end, region.steps) == (_at(10), _at(15), (1, 2))
+    assert region.event_ids == ("a0", "a1")
+
+
+def test_batch_is_invalid_when_its_members_return_to_their_pre_batch_times():
+    events = _events(("a", "a0", 0), ("a", "a1", 4), ("b", "b0", 1), ("b", "b1", 4))
+    recipe = [Batching(2, 2, "1s", _at(5)), Batching(2, 2, center=_at(4))]
+    result = inject_patterns(events, recipe, seed=3)
+
+    assert_frame_equal(result.modified, events)
+    (region,) = result.regions
+    assert region.steps == (2,)
+    assert [failure.step for failure in result.invalidated] == [1]
+
+
+def test_identical_final_batches_share_one_region_with_both_steps():
+    events = _events(("a", "a0", 0), ("a", "a1", 8), ("b", "b0", 1), ("b", "b1", 9))
+    recipe = [Batching(2, 2, center=_at(6)), Batching(2, 2, center=_at(4))]
+    result = inject_patterns(events, recipe, seed=3)
+
+    (region,) = result.regions
+    assert (region.kind, region.start, region.end) == ("batching", _at(4), _at(4))
+    assert set(region.event_ids) == {"a1", "b1"}
+    assert region.steps == (1, 2)
+    assert result.invalidated == ()
+
+
+def test_later_gap_translates_earlier_gap_without_absorbing_natural_space():
+    events = _events(("a", "a0", 0), ("a", "a1", 6), ("a", "a2", 10))
+    recipe = [TemporalGap("2s", _at(10)), TemporalGap("3s", _at(6))]
+    result = inject_patterns(events, recipe, seed=3)
+
+    first, second = result.regions
+    assert (first.start, first.end, first.event_ids) == (_at(13), _at(15), ("a1", "a2"))
+    assert (second.start, second.end, second.event_ids) == (_at(6), _at(9), ("a0", "a1"))
+
+
+def test_gap_can_refine_the_resolution_of_a_loaded_event_log(tmp_path):
+    from dotted_charts.data.event_logs import load_event_log
+
+    path = tmp_path / "events.csv"
+    path.write_text(
+        "case_id,activity,timestamp\na,start,2025-01-01T00:00:00Z\na,end,2025-01-01T00:00:01Z\n"
+    )
+    events = load_event_log(path, source_group="process").events
+    result = inject_patterns(events, [TemporalGap("1ns", _at(1))], seed=3)
+
+    assert result.modified.timestamp.tolist() == [_at(0), _at(1) + pd.Timedelta("1ns")]
+    assert_frame_equal(result.original, events)
+
+
+def test_effective_recipe_replays_a_seeded_combination_on_the_selected_cases():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 4),
+        ("a", "a2", 6),
+        ("b", "b0", 0),
+        ("b", "b1", 4),
+        ("b", "b2", 8),
+        ("c", "c0", 0),
+        ("c", "c1", 4),
+        ("c", "c2", 9),
+        ("d", "d0", 0),
+        ("d", "d1", 6),
+        ("d", "d2", 10),
+    )
+    run = inject_patterns(events, [TemporalGap("4s"), Batching(3, 2, "2s")], seed=27, case_count=3)
+    replay = inject_patterns(
+        events,
+        [step.parameters for step in run.effective_recipe],
+        seed=run.seed,
+        case_ids=run.selected_case_ids,
+    )
+
+    assert_frame_equal(replay.modified, run.modified)
+    assert replay.regions == run.regions
+    assert replay.invalidated == run.invalidated
+
+
+def _assert_order_and_starts(before, after):
+    ordered = after.sort_values(["case_id", "timestamp", "source_row"])
+    assert ordered.event_id.tolist() == before.event_id.tolist()
+    assert (
+        ordered.groupby("case_id").first()["timestamp"].to_dict()
+        == before.groupby("case_id").first()["timestamp"].to_dict()
+    )

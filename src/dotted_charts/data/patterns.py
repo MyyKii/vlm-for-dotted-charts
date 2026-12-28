@@ -1,0 +1,445 @@
+"""Inject ordered time patterns into the normalized event table."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from itertools import pairwise
+from typing import Literal
+
+import numpy as np
+import pandas as pd
+
+_UNITS = ("s", "ms", "us", "ns")
+_MAX_TICK = np.iinfo(np.int64).max
+
+
+@dataclass(frozen=True)
+class TemporalGap:
+    duration: str | pd.Timedelta
+    cutoff: str | pd.Timestamp | None = None
+
+
+@dataclass(frozen=True)
+class Batching:
+    size: int
+    min_size: int
+    jitter: str | pd.Timedelta = "0s"
+    center: str | pd.Timestamp | None = None
+
+
+@dataclass(frozen=True)
+class AppliedInjection:
+    parameters: TemporalGap | Batching
+    moved_count: int
+
+
+@dataclass(frozen=True)
+class PatternRegion:
+    kind: Literal["temporal_gap", "batching"]
+    start: pd.Timestamp
+    end: pd.Timestamp
+    event_ids: tuple[str, ...]
+    steps: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class InvalidatedPattern:
+    step: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class InjectionResult:
+    original: pd.DataFrame
+    modified: pd.DataFrame
+    regions: tuple[PatternRegion, ...]
+    effective_recipe: tuple[AppliedInjection, ...]
+    selected_case_ids: tuple[str, ...]
+    seed: int
+    invalidated: tuple[InvalidatedPattern, ...]
+
+
+@dataclass
+class _Gap:
+    start: int
+    end: int
+
+
+@dataclass
+class _Batch:
+    before: dict[int, int]
+    min_size: int
+    jitter: int
+
+
+def inject_patterns(
+    events: pd.DataFrame,
+    recipe: Sequence[TemporalGap | Batching],
+    *,
+    seed: int,
+    case_ids: Sequence[str] | None = None,
+    case_count: int | None = None,
+) -> InjectionResult:
+    """Apply a recipe to complete cases from a Module 1 event table."""
+    rng = np.random.default_rng(seed)
+    selected = _select_cases(events, case_ids, case_count, rng.spawn(1)[0])
+    original = events.loc[events["case_id"].isin(selected)].copy()
+    modified = original.copy()
+    if not recipe:
+        return InjectionResult(original, modified, (), (), selected, seed, ())
+
+    steps, unit = _prepare_recipe(recipe, original["timestamp"].dt.unit)
+    try:
+        times = original["timestamp"].dt.as_unit(unit).array.asi8.copy()
+    except (ValueError, OverflowError) as error:
+        raise ValueError(f"Event timestamps cannot be represented at {unit} resolution") from error
+
+    cases = original["case_id"].to_numpy()
+    source_rows = original["source_row"].to_numpy()
+    applied = []
+    pending: list[_Gap | _Batch] = []
+    for step_number, step in enumerate(steps, start=1):
+        # Replay uses the same step stream even when the case selection is now explicit.
+        step_rng = rng.spawn(1)[0]
+        try:
+            if isinstance(step, TemporalGap):
+                gap, moved = _inject_gap(times, step, unit, step_rng)
+                for earlier in pending:
+                    _shift_pattern(earlier, gap.start, gap.end - gap.start)
+                pending.append(gap)
+                applied.append(
+                    AppliedInjection(replace(step, cutoff=_timestamp(gap.start, unit)), moved)
+                )
+            else:
+                batch, center = _inject_batch(times, cases, source_rows, step, unit, step_rng)
+                pending.append(batch)
+                applied.append(
+                    AppliedInjection(
+                        replace(step, center=_timestamp(center, unit)), len(batch.before)
+                    )
+                )
+        except (ValueError, OverflowError) as error:
+            raise ValueError(f"Injection step {step_number}: {error}") from error
+
+    modified["timestamp"] = pd.DatetimeIndex(times.view(f"datetime64[{unit}]"), tz="UTC").array
+    regions, invalidated = _final_regions(times, original["event_id"].to_numpy(), pending, unit)
+    return InjectionResult(original, modified, regions, tuple(applied), selected, seed, invalidated)
+
+
+def _select_cases(
+    events: pd.DataFrame,
+    case_ids: Sequence[str] | None,
+    case_count: int | None,
+    rng: np.random.Generator,
+) -> tuple[str, ...]:
+    available = sorted(events["case_id"].unique())
+    if case_ids is not None:
+        if case_count is not None:
+            raise ValueError("Select cases with either case_ids or case_count")
+        requested = set(case_ids)
+        if not requested or len(requested) != len(case_ids) or not requested.issubset(available):
+            raise ValueError("case_ids must contain distinct existing cases")
+        return tuple(sorted(requested))
+    if case_count is not None:
+        if (
+            not isinstance(case_count, (int, np.integer))
+            or isinstance(case_count, bool)
+            or not 1 <= case_count <= len(available)
+        ):
+            raise ValueError("case_count must be a positive integer no greater than the case count")
+        return tuple(sorted(rng.choice(available, size=case_count, replace=False).tolist()))
+    return tuple(available)
+
+
+def _prepare_recipe(
+    recipe: Sequence[TemporalGap | Batching], unit: str
+) -> tuple[list[TemporalGap | Batching], str]:
+    steps = []
+    for step_number, step in enumerate(recipe, start=1):
+        try:
+            if isinstance(step, TemporalGap):
+                duration = pd.Timedelta(step.duration)
+                if pd.isna(duration) or duration <= pd.Timedelta(0):
+                    raise ValueError("gap duration must be positive")
+                position = _utc_parameter(step.cutoff)
+                steps.append(TemporalGap(duration, position))
+            elif isinstance(step, Batching):
+                duration = pd.Timedelta(step.jitter)
+                if pd.isna(duration) or duration < pd.Timedelta(0):
+                    raise ValueError("jitter must be non-negative")
+                if (
+                    not isinstance(step.size, (int, np.integer))
+                    or not isinstance(step.min_size, (int, np.integer))
+                    or not 2 <= step.min_size <= step.size
+                ):
+                    raise ValueError("batch sizes must be integers with 2 <= min_size <= size")
+                position = _utc_parameter(step.center)
+                steps.append(Batching(step.size, step.min_size, duration, position))
+            else:
+                raise ValueError("expected TemporalGap or Batching")
+
+            if position is not None and _UNITS.index(position.unit) > _UNITS.index(unit):
+                unit = position.unit
+            for finer_unit in _UNITS[_UNITS.index(unit) :]:
+                try:
+                    duration.as_unit(finer_unit, round_ok=False)
+                except ValueError:
+                    continue
+                unit = finer_unit
+                break
+            else:
+                raise ValueError("duration is not representable at the working resolution")
+        except (ValueError, OverflowError, TypeError) as error:
+            raise ValueError(f"Injection step {step_number}: {error}") from error
+    return steps, unit
+
+
+def _utc_parameter(value: str | pd.Timestamp | None) -> pd.Timestamp | None:
+    if value is None:
+        return None
+    stamp = pd.Timestamp(value)
+    if pd.isna(stamp) or stamp.tzinfo is None:
+        raise ValueError("cutoff and center must be timezone-aware timestamps")
+    return stamp.tz_convert("UTC")
+
+
+def _ticks(value: pd.Timestamp | pd.Timedelta, unit: str) -> int:
+    return int(value.as_unit(unit, round_ok=False).asm8.view("i8"))
+
+
+def _timestamp(ticks: int, unit: str) -> pd.Timestamp:
+    return pd.Timestamp(ticks, unit=unit, tz="UTC")
+
+
+def _inject_gap(
+    times: np.ndarray, step: TemporalGap, unit: str, rng: np.random.Generator
+) -> tuple[_Gap, int]:
+    if not len(times):
+        raise ValueError("gap requires events on both sides of the cutoff")
+    if step.cutoff is None:
+        event_times = np.unique(times)
+        if len(event_times) < 2:
+            raise ValueError("gap requires at least two distinct event times")
+        start = int(rng.choice(event_times[1:]))
+        last = int(event_times[-1])
+        suffix = times >= start
+    else:
+        suffix = times >= _ticks(step.cutoff, unit)
+        start = int(np.min(times, where=suffix, initial=_MAX_TICK))
+        last = int(times.max())
+
+    moved = np.count_nonzero(suffix)
+    if not 0 < moved < len(times):
+        raise ValueError("gap requires events on both sides of the cutoff")
+    duration = _ticks(step.duration, unit)
+    if last + duration > _MAX_TICK:
+        raise ValueError("gap shift exceeds the timestamp range")
+    np.add(times, duration, out=times, where=suffix)
+    return _Gap(start, start + duration), moved
+
+
+def _inject_batch(
+    times: np.ndarray,
+    cases: np.ndarray,
+    source_rows: np.ndarray,
+    step: Batching,
+    unit: str,
+    rng: np.random.Generator,
+) -> tuple[_Batch, int]:
+    if not len(times):
+        raise ValueError("batch requires events from distinct cases")
+    jitter = _ticks(step.jitter, unit)
+    candidates: dict[str, list[tuple[int, int, int]]] = {}
+    for row in range(1, len(times)):
+        case = cases[row]
+        if case == cases[row - 1]:
+            lower = int(times[row - 1]) + int(source_rows[row - 1] > source_rows[row])
+            upper = _MAX_TICK
+            if row + 1 < len(times) and case == cases[row + 1]:
+                upper = int(times[row + 1]) - int(source_rows[row] > source_rows[row + 1])
+            if lower < times[row] or times[row] < upper:
+                candidates.setdefault(case, []).append((row, lower, upper))
+
+    if step.center is None:
+        # Choosing the center must not consume the random draws used for event placement.
+        center = _choose_center(
+            times, candidates, jitter, step.size, step.min_size, rng.spawn(1)[0]
+        )
+    else:
+        center = _ticks(step.center, unit)
+
+    eligible = []
+    for events in candidates.values():
+        options = []
+        for row, lower, upper in events:
+            current = int(times[row])
+            if current < center:
+                low, high = max(lower, center - jitter, current + 1), min(upper, center)
+            elif current > center:
+                low, high = max(lower, center), min(upper, center + jitter, current - 1)
+            else:
+                continue
+            if low <= high:
+                options.append((row, low, high))
+        if options:
+            eligible.append(options)
+
+    size = min(step.size, len(eligible))
+    if size < step.min_size:
+        raise ValueError(f"batch center can move {size} cases, below minimum {step.min_size}")
+    before = {}
+    for case_index in rng.choice(len(eligible), size=size, replace=False):
+        options = eligible[case_index]
+        row, low, high = options[rng.integers(len(options))]
+        before[row] = int(times[row])
+        times[row] = rng.integers(low, high, endpoint=True)
+    return _Batch(before, step.min_size, jitter), center
+
+
+def _choose_center(
+    times: np.ndarray,
+    candidates: dict[str, list[tuple[int, int, int]]],
+    jitter: int,
+    size: int,
+    min_size: int,
+    rng: np.random.Generator,
+) -> int:
+    first, last = int(times.min()), int(times.max())
+    changes: dict[int, int] = {}
+    for events in candidates.values():
+        intervals = []
+        for row, lower, upper in events:
+            current = int(times[row])
+            if lower < current:
+                intervals.append((max(first, lower - jitter), min(last, current - 1)))
+            if current < upper:
+                intervals.append((max(first, current + 1), min(last, upper + jitter)))
+
+        # Merge a case's closed intervals before counting how many cases can move.
+        merged: list[tuple[int, int]] = []
+        for start, end in sorted(intervals):
+            if start > end:
+                continue
+            if merged and start <= merged[-1][1] + 1:
+                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            else:
+                merged.append((start, end))
+        for start, end in merged:
+            changes[start] = changes.get(start, 0) + 1
+            changes[end + 1] = changes.get(end + 1, 0) - 1
+
+    active = best = 0
+    optimal = []
+    for (start, change), (stop, _) in pairwise(sorted(changes.items())):
+        active += change
+        score = min(active, size)
+        if score > best:
+            best, optimal = score, []
+        if score == best and score >= min_size:
+            optimal.append((start, stop))
+    if best < min_size:
+        raise ValueError(f"no batch center within the log can move the minimum of {min_size} cases")
+
+    # A single offset weights each half-open interval by its number of representable ticks.
+    total = sum(stop - start for start, stop in optimal)
+    offset = int(rng.integers(total, dtype=np.uint64))
+    for start, stop in optimal:
+        length = stop - start
+        if offset < length:
+            return start + offset
+        offset -= length
+    raise AssertionError("batch center offset exceeds the optimal intervals")
+
+
+def _shift_pattern(pattern: _Gap | _Batch, cutoff: int, duration: int) -> None:
+    if isinstance(pattern, _Gap):
+        if pattern.start >= cutoff:
+            pattern.start += duration
+        if pattern.end > cutoff:
+            pattern.end += duration
+    else:
+        for row, before in pattern.before.items():
+            if before >= cutoff:
+                pattern.before[row] = before + duration
+
+
+def _batch_region(
+    times: np.ndarray, event_ids: np.ndarray, batch: _Batch, step: int, unit: str
+) -> PatternRegion | None:
+    members = sorted(
+        (int(times[row]), row) for row, before in batch.before.items() if times[row] != before
+    )
+    left = best_start = best_size = 0
+    for right, (time, _) in enumerate(members):
+        while time - members[left][0] > 2 * batch.jitter:
+            left += 1
+        if right - left + 1 > best_size:
+            best_start, best_size = left, right - left + 1
+    if best_size < batch.min_size:
+        return None
+    group = members[best_start : best_start + best_size]
+    return PatternRegion(
+        "batching",
+        _timestamp(group[0][0], unit),
+        _timestamp(group[-1][0], unit),
+        tuple(event_ids[row] for _, row in group),
+        (step,),
+    )
+
+
+def _final_regions(
+    times: np.ndarray, event_ids: np.ndarray, pending: list[_Gap | _Batch], unit: str
+) -> tuple[tuple[PatternRegion, ...], tuple[InvalidatedPattern, ...]]:
+    ordered = None
+    valid_gaps = []
+    invalidated = []
+    batches: dict[tuple[pd.Timestamp, pd.Timestamp, tuple[str, ...]], PatternRegion] = {}
+    for step, pattern in enumerate(pending, start=1):
+        if isinstance(pattern, _Batch):
+            region = _batch_region(times, event_ids, pattern, step, unit)
+            if region is None:
+                invalidated.append(
+                    InvalidatedPattern(step, "too few moved events remain in the batch window")
+                )
+            else:
+                key = (region.start, region.end, region.event_ids)
+                if key in batches:
+                    region = replace(region, steps=(*batches[key].steps, step))
+                batches[key] = region
+            continue
+        gap = pattern
+        if ordered is None:
+            order = np.argsort(times, kind="stable")
+            ordered = times[order]
+        if gap.start <= int(ordered[0]) or gap.end > int(ordered[-1]):
+            invalidated.append(InvalidatedPattern(step, "gap lacks boundary events"))
+            continue
+        left, right = ordered.searchsorted([gap.start, gap.end])
+        if left == right:
+            valid_gaps.append((gap.start, gap.end, step))
+        else:
+            invalidated.append(InvalidatedPattern(step, "gap is no longer empty"))
+
+    merged = []
+    for start, end, step in sorted(valid_gaps):
+        if merged and start <= merged[-1][1]:
+            previous_start, previous_end, steps = merged[-1]
+            steps.append(step)
+            merged[-1] = (previous_start, max(previous_end, end), steps)
+        else:
+            merged.append((start, end, [step]))
+    regions = list(batches.values())
+    for start, end, steps in merged:
+        boundary = ordered.searchsorted(start)
+        left = ordered.searchsorted(ordered[boundary - 1])
+        right = ordered.searchsorted(ordered[boundary], side="right")
+        ids = tuple(event_ids[order[left:right]])
+        regions.append(
+            PatternRegion(
+                "temporal_gap",
+                _timestamp(start, unit),
+                _timestamp(end, unit),
+                ids,
+                tuple(sorted(steps)),
+            )
+        )
+    return tuple(sorted(regions, key=lambda region: region.steps)), tuple(invalidated)
