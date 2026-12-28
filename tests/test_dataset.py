@@ -1,10 +1,12 @@
 import json
+from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
+from multiprocessing import get_context
 from pathlib import Path
 from shutil import copytree
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from huggingface_hub import HfApi
@@ -15,17 +17,123 @@ from dotted_charts.data.dataset import (
     Chart,
     ChartGroup,
     GenerationProvenance,
+    Review,
     consolidate_reviews,
     download_dataset,
     load_dataset,
+    load_reviewer_reviews,
     publish_candidate,
     publish_reviews,
+    save_reviewer_review,
     write_dataset,
 )
 
 _BASE = "a" * 40
 _RELEASE = "b" * 40
 _REVIEWERS = ("r1", "r2", "r3", "r4")
+
+
+def test_local_review_can_be_saved_reopened_and_corrected(tmp_path):
+    root = _candidate(tmp_path)
+    dataset = load_dataset(root, revision=_BASE)
+    work = tmp_path / "submissions"
+    _write_reviews(work, {"r2": _reviews(root)["r2"]})
+    other_file = (work / "r2.jsonl").read_bytes()
+    original_image = (root / "images/p1-original.png").read_bytes()
+    chart = dataset.groups[0].charts[0]
+    approved = Review(chart.id, chart.sha256, _BASE, "approved", "No visible pattern", ())
+
+    saved = save_reviewer_review(dataset, work, "r1", approved, previous={})
+    assert saved == {chart.id: approved}
+    assert load_reviewer_reviews(dataset, work, "r1") == saved
+    correction = Review(chart.id, chart.sha256, _BASE, "excluded", "Chart is unreadable", ())
+    save_reviewer_review(dataset, work, "r1", correction, previous=saved)
+
+    assert load_reviewer_reviews(dataset, work, "r1") == {chart.id: correction}
+    assert (work / "r2.jsonl").read_bytes() == other_file
+    assert (root / "images/p1-original.png").read_bytes() == original_image
+    assert not list((root / "reviews").iterdir())
+    with pytest.raises(ValueError, match="changed"):
+        save_reviewer_review(dataset, work, "r1", approved, previous=saved)
+    remaining = dataset.groups[0].charts[1]
+    save_reviewer_review(
+        dataset,
+        work,
+        "r1",
+        Review(remaining.id, remaining.sha256, _BASE, "approved", "Checked", ()),
+        previous={chart.id: correction},
+    )
+    reviewed = consolidate_reviews(dataset, work, expected_revision=_BASE)
+    assert reviewed.reviews[chart.id] == correction
+
+
+def _pause_review_before_replace(root, work, review, at_replace, release):
+    original_replace = Path.replace
+
+    def paused_replace(path, target):
+        at_replace.set()
+        if not release.wait(10):
+            raise TimeoutError("Timed out waiting for the competing save")
+        return original_replace(path, target)
+
+    with patch.object(Path, "replace", paused_replace):
+        save_reviewer_review(load_dataset(root, revision=_BASE), work, "r1", review, previous={})
+
+
+def test_concurrent_local_saves_cannot_overwrite_first_writer(tmp_path):
+    root = _candidate(tmp_path)
+    dataset = load_dataset(root, revision=_BASE)
+    work = tmp_path / "submissions"
+    chart = dataset.groups[0].charts[0]
+    first = Review(chart.id, chart.sha256, _BASE, "approved", "First review", ())
+    second = replace(first, reason="Competing review")
+    context = get_context("spawn")
+    at_replace, release = context.Event(), context.Event()
+    writer = context.Process(
+        target=_pause_review_before_replace, args=(root, work, first, at_replace, release)
+    )
+    writer.start()
+    try:
+        assert at_replace.wait(10)
+        with pytest.raises(ValueError, match="being saved"):
+            save_reviewer_review(dataset, work, "r1", second, previous={})
+    finally:
+        release.set()
+        writer.join(10)
+        if writer.is_alive():
+            writer.terminate()
+            writer.join()
+
+    assert writer.exitcode == 0
+    with pytest.raises(ValueError, match="changed"):
+        save_reviewer_review(dataset, work, "r1", second, previous={})
+    assert load_reviewer_reviews(dataset, work, "r1") == {chart.id: first}
+
+
+@pytest.mark.parametrize("problem", ["assignment", "revision", "hash", "release", "dataset-root"])
+def test_local_review_rejects_writes_outside_its_candidate_contract(tmp_path, problem):
+    root = _candidate(tmp_path)
+    dataset = load_dataset(root, revision=_BASE)
+    work = tmp_path / "submissions"
+    chart = dataset.groups[0].charts[0]
+    review = Review(chart.id, chart.sha256, _BASE, "approved", "Reviewed", ())
+    reviewer = "r1"
+    if problem == "assignment":
+        reviewer = "r2"
+    elif problem == "revision":
+        review = replace(review, reviewed_revision=_RELEASE)
+    elif problem == "hash":
+        review = replace(review, image_sha256="1" * 64)
+    elif problem == "release":
+        _write_reviews(root / "reviews", _reviews(root))
+        dataset = load_dataset(root, revision=_RELEASE, require_reviewed=True)
+    else:
+        work = root / "reviews"
+
+    with pytest.raises(ValueError):
+        save_reviewer_review(dataset, work, reviewer, review, previous={})
+
+    assert not work.exists() or not list(work.iterdir())
 
 
 def _png(color, *, description=None):

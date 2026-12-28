@@ -25,7 +25,7 @@ Die Reihenfolge darf bei begründetem fachlichem Bedarf nach Freigabe angepasst 
 - [x] 2. Pattern Injection (PI)
 - [x] 3. Chart Rendering und Annotationen (CR)
 - [x] 4. Dataset Management und Hugging Face (DS, HI)
-- [ ] 5. Gradio Review Dashboard (RV, DS)
+- [x] 5. Gradio Review Dashboard (RV, DS)
 - [ ] 6. Gemeinsame Bild- und Vorhersageschnittstellen (MT-01 bis MT-03)
 - [ ] 7. Evaluation und Baselines (EV)
 - [ ] 8. DINOv3 (DI, MT, HW)

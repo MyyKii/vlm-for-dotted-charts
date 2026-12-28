@@ -132,6 +132,19 @@ Each pair has one responsible reviewer. Unclear cases are resolved within the te
 
 Confirmed negative charts and hard-negative regions remain part of the research dataset. New training runs use only fully resolved, approved samples.
 
+Start the dashboard from the project directory with a local dataset and its full Hugging Face commit SHA.
+
+```sh
+uv run python -m dotted_charts.review.app \
+  --dataset /path/to/dataset --revision "$REVISION" \
+  --reviews-dir /path/to/local-reviews
+```
+
+Open `http://127.0.0.1:7860` and select your reviewer ID. Add `--repo owner/dataset` to download that exact revision into the local dataset directory. Published reviews are read-only in the dashboard. For a candidate, the dashboard stores your JSONL file in the separate local review directory and resumes at your first open chart.
+Keep the review directory on a local filesystem. The dashboard keeps a small `.lock` file per reviewer there to coordinate saves across processes.
+
+Toggle overlays to compare proposals with the clean image. Use **Box wählen** to select a box by clicking it. Use **Box hinzufügen** or **Box neu setzen**, then click two opposite corners in the active chart. Check or edit the original-pixel coordinates, pattern class and classification, then select **Box übernehmen**. Resolve or discard each proposal before approving the chart. Enter a short reason before saving an approval or exclusion. Save or discard your draft before reloading or closing the page.
+
 ### Dataset Storage
 
 The local dataset and private Hugging Face repository use the same layout:

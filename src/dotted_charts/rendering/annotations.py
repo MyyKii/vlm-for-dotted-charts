@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from itertools import pairwise
 from math import ceil, floor
-from typing import Literal
+from typing import Literal, Protocol
 
 import numpy as np
 import pandas as pd
@@ -26,7 +26,15 @@ class AnnotationProposal:
     issues: tuple[_Issue, ...] = ()
 
 
-def draw_overlay(png: bytes, proposals: Sequence[AnnotationProposal]) -> bytes:
+class _OverlayBox(Protocol):
+    @property
+    def kind(self) -> str: ...
+
+    @property
+    def bbox(self) -> Box | None: ...
+
+
+def draw_overlay(png: bytes, proposals: Sequence[_OverlayBox]) -> bytes:
     """Draw proposal boxes on a copy of the clean image for inspection."""
     with Image.open(BytesIO(png)) as image, BytesIO() as output:
         overlay = image.convert("RGB")

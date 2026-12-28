@@ -1,9 +1,11 @@
 """Local dataset records, integrity checks, and revision-bound publication."""
 
 import json
+import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
+from fcntl import LOCK_EX, LOCK_NB, flock
 from hashlib import sha256
 from io import BytesIO
 from math import isfinite
@@ -176,7 +178,80 @@ def consolidate_reviews(dataset: Dataset, directory: Path, *, expected_revision:
     _check_hash(expected_revision, 40, "review base revision")
     if dataset.reviews or dataset.revision not in (None, expected_revision):
         raise ValueError("consolidation requires the unreviewed dataset at the expected revision")
-    return _load_reviews(dataset, Path(directory), expected_revision, required=True)
+    return _load_reviews(dataset, Path(directory), expected_revision, required=True, local=True)
+
+
+def load_reviewer_reviews(dataset: Dataset, directory: Path, reviewer: str) -> dict[str, Review]:
+    """Load one reviewer's partial local work against an exact candidate revision."""
+    path = _local_review_path(dataset, directory, reviewer)
+    if not path.exists() and not path.is_symlink():
+        return {}
+    return _read_review_file(path, _assigned_charts(dataset), dataset.revision)
+
+
+def save_reviewer_review(
+    dataset: Dataset,
+    directory: Path,
+    reviewer: str,
+    review: Review,
+    *,
+    previous: Mapping[str, Review],
+) -> dict[str, Review]:
+    """Replace one local review after checking assignment, image, and previously read records."""
+    path = _local_review_path(dataset, directory, reviewer)
+    assigned = _assigned_charts(dataset)
+    chart = _validate_bound_review(review, assigned, reviewer, dataset.revision)
+    read_chart_png(dataset, chart)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep a stable lock inode while the review file itself is replaced.
+    lock = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_NOFOLLOW | os.O_RDONLY, 0o600)
+    try:
+        try:
+            flock(lock, LOCK_EX | LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("The local reviewer file is being saved. Try again.") from error
+        current = (
+            _read_review_file(path, assigned, dataset.revision)
+            if path.exists() or path.is_symlink()
+            else {}
+        )
+        if current != previous:
+            raise ValueError("The local reviewer file changed. Reload the dashboard before saving.")
+        updated = {**current, review.chart_id: review}
+        with TemporaryDirectory(dir=path.parent) as scratch:
+            staged = Path(scratch) / path.name
+            staged.write_text(
+                "".join(_json_line(asdict(item)) for item in updated.values()), encoding="utf-8"
+            )
+            staged.replace(path)
+    finally:
+        os.close(lock)
+    return updated
+
+
+def read_chart_png(dataset: Dataset, chart: Chart) -> bytes:
+    """Read clean chart bytes and verify they still match the loaded dataset record."""
+    if (dataset.root / "images").is_symlink():
+        raise ValueError("image directory must not be a symlink")
+    data = _read_file(dataset.root / _image_path(chart))
+    _check_image_hash(chart, data)
+    return data
+
+
+def _local_review_path(dataset: Dataset, directory: Path, reviewer: str) -> Path:
+    if dataset.reviews or dataset.revision is None:
+        raise ValueError("local reviews require an unreviewed candidate with a known revision")
+    _check_hash(dataset.revision, 40, "review base revision")
+    if reviewer not in dataset.assignments.reviewers:
+        raise ValueError("unknown reviewer")
+    directory = Path(directory)
+    if (
+        directory.resolve().is_relative_to(dataset.root.resolve())
+        or directory.is_symlink()
+        or (directory.exists() and not directory.is_dir())
+    ):
+        raise ValueError("local reviews need a regular directory outside the dataset")
+    return directory / f"{reviewer}.jsonl"
 
 
 def download_dataset(
@@ -367,7 +442,7 @@ def _validate_charts(dataset: Dataset, read: Callable[[Path], bytes]) -> None:
                 if set(proposal.issues) - {"clipped", "out_of_view", "insufficient_context"}:
                     raise ValueError(f"invalid proposal issue for chart {chart.id}")
                 if proposal.bbox is not None:
-                    _check_box(proposal.bbox, chart)
+                    validate_box(proposal.bbox, chart)
                 elif not proposal.issues:
                     raise ValueError(
                         f"proposal without a box requires a diagnosis for chart {chart.id}"
@@ -509,8 +584,7 @@ def _duration(value: object) -> pd.Timedelta:
 def _rgb_hash(chart: Chart, data: bytes) -> bytes:
     if any(type(size) is not int or size <= 0 for size in (chart.width, chart.height)):
         raise ValueError(f"invalid image dimensions for chart {chart.id}")
-    if sha256(data).hexdigest() != chart.sha256:
-        raise ValueError(f"image checksum mismatch for chart {chart.id}")
+    _check_image_hash(chart, data)
     try:
         with Image.open(BytesIO(data)) as image:
             if image.format != "PNG" or image.size != (chart.width, chart.height):
@@ -522,7 +596,12 @@ def _rgb_hash(chart: Chart, data: bytes) -> bytes:
         raise ValueError(f"cannot decode chart {chart.id}") from error
 
 
-def _check_box(box: Box, chart: Chart) -> None:
+def _check_image_hash(chart: Chart, data: bytes) -> None:
+    if sha256(data).hexdigest() != chart.sha256:
+        raise ValueError(f"image checksum mismatch for chart {chart.id}")
+
+
+def validate_box(box: Box, chart: Chart) -> None:
     if (
         isinstance(box, (tuple, list))
         and len(box) == 4
@@ -622,7 +701,9 @@ def _parse_group(row: dict) -> ChartGroup:
         raise ValueError("invalid chart group record") from error
 
 
-def _load_reviews(dataset: Dataset, directory: Path, base: str | None, required: bool) -> Dataset:
+def _load_reviews(
+    dataset: Dataset, directory: Path, base: str | None, required: bool, *, local: bool = False
+) -> Dataset:
     if base is not None:
         _check_hash(base, 40, "review base revision")
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
@@ -631,28 +712,49 @@ def _load_reviews(dataset: Dataset, directory: Path, base: str | None, required:
     reviews = {}
     if directory.exists():
         for path in sorted(directory.iterdir()):
+            if local and path.suffix == ".lock" and path.stem in dataset.assignments.reviewers:
+                continue
             if path.suffix != ".jsonl" or path.stem not in dataset.assignments.reviewers:
                 raise ValueError(f"unknown reviewer file: {path.name}")
-            for record in _read_jsonl(path):
-                review = _parse_review(record)
-                if review.chart_id not in assigned or review.chart_id in reviews:
-                    raise ValueError(f"unknown or duplicate chart review: {review.chart_id}")
-                chart, reviewer = assigned[review.chart_id]
-                if path.stem != reviewer:
-                    raise ValueError(f"wrong reviewer for chart {chart.id}")
-                _check_hash(review.reviewed_revision, 40, "review revision")
-                if base is None:
-                    base = review.reviewed_revision
-                if review.reviewed_revision != base or review.image_sha256 != chart.sha256:
-                    raise ValueError(
-                        f"stale revision or image checksum in review of chart {chart.id}"
-                    )
-                _validate_review(review, chart)
-                reviews[chart.id] = review
+            loaded = _read_review_file(path, assigned, base)
+            if base is None and loaded:
+                base = next(iter(loaded.values())).reviewed_revision
+            reviews.update(loaded)
     if required and reviews.keys() != assigned.keys():
         missing = ", ".join(sorted(assigned.keys() - reviews.keys())[:5])
         raise ValueError(f"missing reviews for chart(s): {missing}")
     return replace(dataset, reviews=reviews, review_base_revision=base)
+
+
+def _read_review_file(
+    path: Path, assigned: dict[str, tuple[Chart, str]], base: str | None
+) -> dict[str, Review]:
+    reviews = {}
+    for record in _read_jsonl(path):
+        review = _parse_review(record)
+        if review.chart_id in reviews:
+            raise ValueError(f"duplicate chart review: {review.chart_id}")
+        _validate_bound_review(review, assigned, path.stem, base)
+        base = review.reviewed_revision
+        reviews[review.chart_id] = review
+    return reviews
+
+
+def _validate_bound_review(
+    review: Review, assigned: dict[str, tuple[Chart, str]], reviewer: str, base: str | None
+) -> Chart:
+    if review.chart_id not in assigned:
+        raise ValueError(f"unknown chart review: {review.chart_id}")
+    chart, expected_reviewer = assigned[review.chart_id]
+    if reviewer != expected_reviewer:
+        raise ValueError(f"wrong reviewer for chart {chart.id}")
+    _check_hash(review.reviewed_revision, 40, "review revision")
+    if (
+        base is not None and review.reviewed_revision != base
+    ) or review.image_sha256 != chart.sha256:
+        raise ValueError(f"stale revision or image checksum in review of chart {chart.id}")
+    validate_review(review, chart)
+    return chart
 
 
 def _assigned_charts(dataset: Dataset) -> dict[str, tuple[Chart, str]]:
@@ -682,7 +784,7 @@ def _parse_review(row: dict) -> Review:
     return review
 
 
-def _validate_review(review: Review, chart: Chart) -> None:
+def validate_review(review: Review, chart: Chart) -> None:
     if review.decision not in ("approved", "excluded"):
         raise ValueError(f"review of chart {chart.id} requires an approved or excluded decision")
     if not isinstance(review.reason, str) or not review.reason.strip():
@@ -700,7 +802,7 @@ def _validate_review(review: Review, chart: Chart) -> None:
             and annotation.visibility is None
         ):
             raise ValueError(f"unresolved or invalid annotation for chart {chart.id}")
-        _check_box(annotation.bbox, chart)
+        validate_box(annotation.bbox, chart)
         key = (annotation.kind, annotation.bbox)
         if key in seen:
             raise ValueError(f"duplicate or contradictory annotation for chart {chart.id}")
