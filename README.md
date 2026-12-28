@@ -2,372 +2,230 @@
 
 **LMU Munich · Winter Semester 2026/27 · Research project (work in progress)**
 
-This project investigates whether fine-tuned **Vision-Language Models (VLMs)** can detect, localize, and explain visual patterns in **Process Mining Dotted Charts**. The planned approach uses **Qwen3.5-9B** with parameter-efficient **QLoRA** fine-tuning; larger models may be considered depending on GPU availability.
+This project investigates how reliably vision-language models (VLMs) and visual detection models can identify and localize process patterns in Dotted Charts.
 
-## Background and Research Goal
+## Research Goal
 
-Event logs record activities, timestamps, and case identifiers from business processes. A **Dotted Chart** visualizes these events as points—typically with time on the horizontal axis, cases on the vertical axis, and colors representing activities. It makes temporal and operational patterns visible, including:
+Event logs record activities, timestamps, and case identifiers. A Dotted Chart visualizes these events as colored points, with time on the horizontal axis and cases on the vertical axis.
 
-- **Temporal gaps:** Periods with unusually few or no recorded events.
+Our current research focuses on two pattern classes:
 
-- **Batching:** Multiple events occurring around the same time.
+- **Temporal Gap:** An unusually empty time interval between visible events.
+- **Batching:** A concentration of events from multiple cases around the same time.
 
-- **Case delays / outliers:** Cases with unexpectedly long intervals between activities.
+We compare Qwen-based vision-language models with a DINOv3-based object detector. The immediate objective is visual pattern detection and bounding-box localization. Natural-language explanations and causal process analysis are outside the current implementation scope.
 
-- **Workload spikes:** Concentrations of activity within a short period.
+## Research Pipeline
 
-Recognizing such patterns in a dense chart can require significant manual inspection. Our central research question is:
+```mermaid
+flowchart TD
+    A["Event logs (CSV / XES / XES.GZ)"] --> B["Loading and preprocessing"]
+    B --> C["Pattern injection"]
+    C --> D["Chart rendering and annotation proposals"]
+    D --> E["Private Hugging Face dataset"]
+    E --> F["Local Gradio review"]
+    F --> G["Reviewed dataset with fixed splits"]
+    G --> S["Train"]
+    G --> V["Validation"]
+    G --> T["Held-out test"]
+    S --> H["Frozen DINOv3 + CNN head"]
+    S --> I["Qwen: LoRA / QLoRA"]
+    V -.->|Checkpoint selection| H
+    V -.->|Checkpoint selection| I
+    H --> J["Inference and saved predictions"]
+    I --> J
+    Q["Qwen: zero-shot / few-shot"] --> J
+    S -.->|Few-shot examples from train only| Q
+    T -->|Images only| J
+    T -->|Reviewed ground truth| K["Shared evaluation"]
+    J --> K
+    H -.-> L["Weights & Biases"]
+    I -.-> L
+    J -.-> L
+    K --> L
+```
 
-> Can a fine-tuned Vision-Language Model reliably detect, locate, and explain process anomalies and operational patterns in Process Mining Dotted Charts?
+## Data Generation and Review
 
-The initial focus is on **visual detection, localization (bounding boxes), and evidence-based interpretation**. A visual gap alone, for example, does not establish that a system outage occurred.
+### Event Logs and Pattern Injection
 
-## Proposed Approach
+CSV, XES and XES.GZ event logs are loaded locally or downloaded via HTTP(S). Pandas and PM4Py are used for in-memory processing, preserving event identities, additional attributes and deterministic ordering. Timestamps are normalized to UTC; timezone-naive timestamps require an explicit source timezone. Invalid required values are rejected rather than silently dropped. Parquet export is optional. Original source files and compressed archives remain unchanged.
 
-1. **Event-log preparation:** Load synthetic or real logs (e.g., XES/CSV and BPI Challenge data) and store standardized event logs internally as Parquet.
+Temporal gaps are introduced by shifting events after a selected cutoff. Batches are created by synchronizing eligible events across distinct cases while preserving within-case order. Multiple injections may be combined, provided their final annotations remain correct.
 
-2. **Pattern injection:** Programmatically introduce controlled temporal gaps, batches, or delays and record what changed.
+### Chart Rendering
 
-3. **Chart generation and annotation:** Render Dotted Charts and map known patterns to bounding boxes in image coordinates.
+- Default resolution: **2400 × 1200 pixels**, configurable.
+- Full charts and selectable time windows.
+- Consistent axes, case ordering and activity colors within chart pairs.
+- UTC time axis and neutral case numbers.
+- Automatic pattern bounding boxes in original PNG pixel coordinates.
+- Optional natural-gap proposals, with a configurable minimum duration of 30 minutes.
 
-4. **Training data preparation:** Convert annotated charts into image–instruction–response examples.
+Model input images remain free of annotation overlays. Overlays are generated separately for review and qualitative evaluation.
 
-5. **VLM fine-tuning:** Prototype with **Qwen3.5-9B** and 4-bit QLoRA; consider larger models only after assessing GPU requirements.
+### Human-in-the-loop Review
 
-6. **Inference and evaluation:** Predict patterns and bounding boxes on unseen charts; visualize results, measure detection/localization quality, and track experiments with MLflow.
+Four team members review assigned chart pairs in a local Gradio application:
 
-We intend to compare performance against **zero-shot Qwen3.5-9B** (optionally Qwen3-VL-8B-Instruct as an additional baseline) and assess generalization from synthetic or modified logs to real-world data. Dataset choices, chart views, annotation conventions, and training settings are still under investigation.
+1. Inspect original and modified charts side by side.
+2. Approve, correct or exclude charts and their annotations.
+3. Add, remove or adjust bounding boxes visually or through pixel coordinates.
+4. Save review decisions and short reasons in individual local JSONL files.
+
+Each pair has one responsible reviewer. Unclear cases are resolved within the team or excluded; a mandatory second review is not required. One designated maintainer consolidates and publishes the review results. Reviews are tied to the chart ID, image checksum and dataset revision to prevent mismatched annotations.
+
+Confirmed negative charts and hard-negative regions remain part of the research dataset. New training runs use only fully resolved, approved samples.
+
+### Dataset Storage
+
+The proposed private Hugging Face dataset layout is:
+
+```text
+dotted-charts-dataset/
+├── images/
+├── charts.jsonl
+├── splits.json
+├── assignments.json
+├── reviews/
+│   └── <reviewer>.jsonl
+└── README.md
+```
+
+Train, validation and test splits are fixed at source-process-group level to avoid leakage between related charts. Both charts of a pair belong to the same split. Dataset releases are identified by their Hugging Face commit revision. Chart IDs, image dimensions, checksums and annotation coordinates are checked before publication.
+
+GitHub stores source code, configurations, documentation and small test fixtures. Large datasets, credentials, model weights and generated training artifacts are kept outside the Git repository. Data may only be uploaded to external services when its use and publication are authorized.
+
+## Model Approaches
+
+| | DINOv3 | Qwen |
+|---|---|---|
+| Approach | Frozen visual backbone with trainable CNN detection head | Vision-language model with structured JSON predictions |
+| Model | Configurable DINOv3 backbone | Qwen3.5-9B by default, configurable |
+| Training | Focal Loss and Smooth L1 regression | LoRA or 4-bit QLoRA (NF4 on the CUDA baseline) |
+| Image input | Prefer 2400 × 1200 pixels | Original image, configurable pixel budget of 2,880,000 by default |
+| Inference | Class scores and bounding boxes | Pattern labels and normalized bounding boxes |
+
+DINOv3 features are computed at runtime; caching is introduced only when justified by measured performance. Qwen experiments include zero-shot, few-shot, fine-tuned and matched adapter-off control conditions. The preferred fine-tuning stack is Transformers, PEFT and TRL, with bitsandbytes for the CUDA NF4 baseline. Unsloth remains an optional alternative.
+
+Both approaches use the same reviewed dataset and return predictions in original PNG pixel coordinates, with the origin at the top left and boxes represented as `[x_min, y_min, x_max, y_max]`. Qwen grounding coordinates on the 0–1000 scale are converted back to original pixels using the effective image transformation.
+
+### Hardware and Training
+
+Device configuration is designed around `auto`, `cuda`, `mps` and `cpu`.
+
+- **NVIDIA CUDA:** DINOv3 training and inference, Qwen inference, LoRA and NF4 QLoRA.
+- **Apple Silicon (Metal/MPS):** DINOv3 training and inference, Qwen inference, LoRA and QLoRA using a compatible backend.
+- **CPU:** Development, data processing and small tests.
+
+Apple Silicon QLoRA support is an implementation target and must be verified for the concrete model, quantization method and installed library versions. An MLX-based alternative may be considered if necessary. Backend or quantization differences must be documented rather than silently substituted.
+
+Training uses configurable epochs, optional step limits, batch size, gradient accumulation, learning rate and precision. LoRA rank, alpha and target modules are configurable. The best and last checkpoints are retained. Single-device training is the default; native multi-GPU support may be added when needed.
+
+## Evaluation and Experiment Tracking
+
+The same reviewed evaluation samples and evaluation protocol are used for both model approaches.
+
+- **Chart-level:** Class-wise precision, recall and F1, independent of localization quality.
+- **Instance-level:** Class-wise precision, recall and F1 at IoU thresholds of 0.50 and 0.75, using one-to-one matching.
+- **Checkpoint selection:** Instance-level macro-F1 (equal weight per pattern class) at IoU ≥ 0.50 on the validation split.
+- **Baselines:** Always-positive and always-negative chart-level classifiers.
+- **Error analysis:** False positives on negative charts and hard-negative regions, invalid model responses and qualitative bounding-box comparisons.
+
+Test data is reserved for final evaluation and must not influence training, few-shot selection, hyperparameters or checkpoint selection. Invalid model responses are scored as empty predictions and reported separately; missing or duplicate sample IDs are evaluation errors. Saved predictions can be evaluated again without rerunning inference.
+
+**Weights & Biases** is the experiment tracking service. Training, inference and evaluation use separate, linked runs in a shared private project. Runs record dataset and model revisions, Git commit, effective configuration, metrics, hardware and selected artifacts.
+
+Tracking supports online, offline and disabled modes. Selected heads, adapters, predictions and evaluation artifacts can be logged; full base-model weights and duplicate datasets are not uploaded by default. Local checkpoints, predictions and evaluation results remain available independently of W&B.
 
 ## Repository Structure
 
-The repository separates **source code (`src/`)** from **datasets and generated artifacts (`data/`)**. Source modules and tests are being implemented incrementally.
 ```text
 vlm-for-dotted-charts/
-├── docs/
-│   ├── blueprint.md         # Research goals, architecture, and methodology
-│   ├── project_log.md       # Progress, decisions, challenges, and tasks
-│   └── change_logs/         # Technical change history
-├── src/                     # Python source code
-│   ├── data/                # Event-log processing and pattern injection
-│   ├── evaluation/          # Model evaluation and result analysis
-│   ├── rendering/           # Dotted Chart generation and coordinate mapping
-│   └── training/            # VLM fine-tuning and training pipelines
-├── data/                    # Datasets and generated artifacts
-│   ├── raw/                 # Original event logs (XES, CSV)
-│   ├── processed/           # Standardized/modified logs (Parquet) and metadata
-│   └── generated/
-│       ├── charts/          # Rendered Dotted Chart images (PNG)
-│       └── annotations/     # Reviewed dataset manifests and bounding boxes (JSON)
-├── tests/                   # Automated tests
-├── AGENTS.md                # Shared coding-agent instructions
-├── CLAUDE.md                # Shared coding-agent instructions
-├── .gitignore               # Files excluded from version control
-├── makefile                 # Formatting, linting, testing, coverage
-├── pyproject.toml           # Project metadata and tool configuration
-└── README.md                # Project documentation
+├── src/
+│   └── dotted_charts/
+│       ├── data/
+│       │   ├── event_logs.py
+│       │   ├── patterns.py
+│       │   ├── generate.py
+│       │   └── dataset.py
+│       ├── rendering/
+│       │   ├── charts.py
+│       │   └── annotations.py
+│       ├── review/
+│       │   ├── app.py
+│       │   └── annotations.py
+│       ├── models/
+│       │   ├── dino.py
+│       │   ├── qwen.py
+│       │   ├── image_space.py
+│       │   └── predictions.py
+│       ├── evaluation.py
+│       └── tracking.py
+├── experiments/
+│   ├── dino/
+│   ├── qwen/
+│   ├── series/
+│   └── protocol.yaml
+├── notebooks/
+│   └── evaluation.ipynb
+├── tests/
+├── AGENTS.md
+├── CLAUDE.md
+├── .gitignore
+├── makefile
+├── pyproject.toml
+├── uv.lock
+└── README.md
 ```
 
-### Directory Overview
+Local data directories and generated artifacts are excluded from Git as appropriate. The layout reflects the planned module organization of the research project.
 
-| Directory | Purpose |
-|---|---|
-| `docs/blueprint.md` | Overarching research objectives, conceptual architecture, methodology, and evaluation strategy. |
-| `docs/project_log.md` | Living record of team progress, meetings, decisions, and next steps. |
-| `docs/change_logs/` | Technical change logs for meaningful implementation and configuration changes. |
-| `src/data/` | Code for loading, preprocessing, and injecting patterns into event logs. |
-| `src/rendering/` | Code for generating Dotted Charts and mapping pattern locations to image coordinates. |
-| `src/training/` | Code for preparing training inputs and fine-tuning Qwen3.5-9B. |
-| `src/evaluation/` | Code for evaluating model predictions, localization accuracy, and generalization. |
-| `data/raw/` | Original event logs, preserved without modification. |
-| `data/processed/` | Standardized and pattern-injected event logs in Parquet format, with JSON metadata. |
-| `data/generated/charts/` | Rendered Dotted Chart images used for VLM training and evaluation. |
-| `data/generated/annotations/` | Reviewed dataset manifests with ground-truth labels and bounding boxes (JSON). |
-| `tests/` | Automated tests for the processing, rendering, training, and evaluation components. |
+## Development
 
-**Documentation:** The [Technical Blueprint](docs/blueprint.md) defines the project's overarching research direction and conceptual approach. The [Project Log](docs/project_log.md) records team progress, research findings, decisions, and next steps discussed during team meetings.
+### Environment
 
-**Data management:** The `src/` directory contains version-controlled Python code, while `data/` contains input datasets and generated artifacts. Large datasets, model weights, and training outputs are excluded from Git through `.gitignore`. The data directories can be populated locally or recreated by the pipeline.
+The development stack uses Python, uv, pytest, Ruff and GNU Make. Python compatibility and platform-specific dependencies are managed through `pyproject.toml` and `uv.lock`.
 
-## Getting Started
+Standard setup and validation commands, once the corresponding project dependencies are configured:
 
-### 1. Prerequisites
-
-- **Git** for version control.
-
-- **Python 3.11** for the local development environment. The version used for GPU training must also be compatible with the cluster and ML dependencies.
-
-- **pip** (version 25.1 or newer for dependency groups) to install dependencies from `pyproject.toml`.
-
-- **GNU Make** to use the commands defined in `makefile` (optional; the tools can also be run directly).
-
-- For GPU training: a compatible PyTorch/CUDA environment and access to suitable hardware. **CPU-only setup is sufficient for documentation, basic data processing, and unit tests**, but not practical for the planned large-model fine-tuning.
-
-The current `pyproject.toml` identifies the project as `vlm-for-dotted-charts` and declares Python `>=3.11`.
-
-### 2. Clone the Repository
-
-Copy the HTTPS or SSH clone URL from the repository's hosting page:
 ```bash
 git clone <REPOSITORY_URL>
 cd vlm-for-dotted-charts
+uv sync
+
+uv run ruff format --check .
+uv run ruff check .
+uv run pytest
 ```
 
-Replace `<REPOSITORY_URL>` with the actual URL. If the locally created directory has another name, change into that directory instead.
+Use the available makefile targets for development shortcuts. GPU-specific environments must be validated on the target hardware.
 
-### 3. Create a Virtual Environment
+### Design Principles
 
-From the repository root, create an isolated Python 3.11 environment:
-```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-```
+- Prefer direct, function-oriented implementations and simple dataclasses.
+- Use established libraries instead of custom infrastructure.
+- Introduce abstractions only for concrete current requirements.
+- Validate at system boundaries without redundant checks.
+- Test observable behavior and scientific correctness.
+- Keep experiment configurations small and explicit.
+- Use Git, Hugging Face and W&B revisions for reproducibility.
+- Keep experiment artifacts and configurations available for reproducible comparisons.
 
-On Windows (PowerShell), activate it with `.venv\Scripts\Activate.ps1` instead.
+### Team Workflow
 
-Install the dependencies:
-```bash
-python -m pip install --upgrade pip
-python -m pip install -e .
-python -m pip install --group dev
-```
+Use dedicated branches and pull requests for shared changes. Reference GitHub issues or task IDs where applicable and use [Conventional Commits](https://www.conventionalcommits.org/) for readable Git history.
 
-Verify that the environment is active:
-```bash
-python --version
-python -m pytest
-```
+Research decisions affecting datasets, annotation rules, training conditions or evaluation protocols should be agreed within the team and documented in the relevant experiment configuration or protocol.
 
-If `tests/` does not yet contain test cases, pytest may report that no tests were collected.
-
-> **GPU note:** A general `pip install -e .` does not guarantee a CUDA-enabled PyTorch build suitable for your GPU. Check the [official PyTorch installation selector](https://pytorch.org/get-started/locally/) and the target cluster configuration before starting GPU training.
-
-### 4. Dependency and Tool Configuration
-
-The repository uses `pyproject.toml` as its primary dependency and tool configuration:
-
-**`pyproject.toml`** defines:
-
-- `[project]`: Project name, Python compatibility, and runtime dependencies.
-
-- `[dependency-groups]`: Development dependencies such as pytest, pytest-cov, and Ruff.
-
-- `[tool.ruff]` and `[tool.pytest.ini_options]`: Formatting, linting, and test configuration.
-
-Install runtime dependencies with `pip install -e .` and development tools with `pip install --group dev` (pip ≥25.1). Avoid maintaining a second, independent dependency list.
-
-Dependencies are currently not fully pinned. Once the training stack works on the target GPUs, record compatible versions in a lockfile to improve reproducibility.
-
-## Preparing Event Logs
-
-Event-log preparation supports local `.xes`/`.csv` files and HTTP(S) downloads.
-After the editable installation above, prepare a log from the repository root:
-
-```bash
-python scripts/prepare_event_log.py \
-    --input data/raw/receipt.xes \
-    --output data/processed/receipt.parquet
-```
-
-To download a source into `data/raw/` and prepare it through the same pipeline:
-
-```bash
-python scripts/prepare_event_log.py \
-    --url "https://example.org/event_log.xes" \
-    --output data/processed/event_log.parquet
-```
-
-Provide exactly one of `--input` or `--url`. The download uses the URL's filename;
-use `--filename receipt.xes` (or a `.csv`/`.xes.gz` name) for endpoints without a
-usable filename. Filenames must start with a letter, number, or underscore and
-contain only letters/numbers/underscores, spaces, dots, and hyphens. Paths and
-unsupported extensions are rejected. Downloads stream with timeouts and are
-published only after completion; failed transfers leave no partial source files.
-Existing downloads require `--overwrite`, which also permits replacing processed
-outputs. The JSON metadata records `source_url` alongside the checksum of the
-downloaded local file. Completed sources remain available if log validation fails.
-
-Gzip-compressed XES downloads are extracted automatically. For example:
-
-```bash
-python scripts/prepare_event_log.py \
-    --url "https://data.4tu.nl/file/533f66a4-8911-4ac7-8612-1235d65d1f37/3276db7f-8bee-4f2b-88ee-92dbffb5a893" \
-    --filename BPI_Challenge_2012.xes.gz \
-    --output data/processed/BPI_Challenge_2012.parquet \
-    --dataset-id bpic2012
-```
-
-Both `BPI_Challenge_2012.xes.gz` and `BPI_Challenge_2012.xes` are retained under
-`data/raw/`. The pipeline processes the extracted `.xes`, whose checksum is
-recorded in metadata alongside the original URL. Both raw destinations require
-`--overwrite` if either already exists. Failed downloads or extraction leave no
-incomplete files and preserve existing files. Use the extracted `.xes` for later
-local `--input` runs. Only gzip-compressed XES is extracted; other archive formats
-and compressed CSV are unsupported.
-
-For CSV files, map the source columns and specify the timezone of naive dates:
-
-```bash
-python scripts/prepare_event_log.py \
-    --input data/raw/receipt.csv \
-    --output data/processed/receipt.parquet \
-    --case-id-column case_id \
-    --activity-column activity \
-    --timestamp-column timestamp \
-    --source-timezone Europe/Berlin
-```
-
-Use `--csv-separator ';'` for semicolon-separated input and `--timestamp-format`
-for non-ISO dates (for example, `'%d.%m.%Y %H:%M'`). Run
-`python scripts/prepare_event_log.py --help` for all options. Failures return a
-nonzero exit status; successful runs report event/case/activity counts, the UTC
-time range, and both output paths.
-
-The pipeline preserves raw files and optional event attributes, normalizes
-timestamps to UTC, and orders events by case, time, and original source position.
-Naive timestamps require an explicit source timezone; invalid dates and ambiguous
-or nonexistent local times fail. Duplicated event combinations are reported and
-retained. Existing outputs require `--overwrite`.
-
-Outputs are **Parquet** and a same-stem **JSON** sidecar containing checksums,
-configuration, counts, schema/storage version, and software versions. Source
-`identity:id` values are preserved; otherwise `source-row:N` IDs are generated.
-Pair event IDs with metadata's `source_sha256` across logs. `@@source_row` retains
-the original zero-based order. Dataset IDs default to the source filename stem;
-use `--dataset-id` and `--split-group-id` to associate related extracts with their
-shared source group. This phase does not assign train/validation/test splits.
-
-Reload a validated DataFrame for pattern injection or rendering:
-
-```python
-from data.event_logs.storage import load_processed_event_log
-
-events = load_processed_event_log("data/processed/receipt.parquet")
-```
-
-Reloading verifies the sidecar, checksum, schema, event counts, and UTC timestamps.
-Scalar optional attributes are supported; conversions that change values or
-dtypes fail before outputs are published. See the
-[Phase 1 event-log preparation documentation](docs/event_log_preparation.md)
-for the reusable module interfaces and current limitations.
-
-## Dotted Chart Detection Experiments
-
-The DINOv3 and Qwen workflows share one reviewed chart manifest and one
-pixel-space evaluator for Temporal Gap and Batching. `scripts/run_chart_experiment.py`
-validates datasets, trains a detection head or Qwen adapter, runs inference,
-and scores saved predictions. See the [experiment guide](docs/dotted_chart_experiments.md)
-for the smoke test, model comparison, and held-out workflow.
-
-## Development Workflow
-
-### Formatting, Linting, and Tests
-
-Code quality tools are configured in `pyproject.toml`. After activating the virtual environment, run the following checks before committing:
-```bash
-ruff format --check .                    # Check formatting without changes
-ruff check .                            # Check lint rules
-python -m pytest                        # Run tests
-python -m pytest --cov=. --cov-report=term-missing
-```
-
-The repository's `makefile` also provides shortcuts:
-```bash
-make ruff    # Format and auto-fix lint issues
-make check   # Format, auto-fix, and run tests
-make cov     # Run tests with coverage
-```
-
-**Note:** `make ruff` and `make check` run `ruff format` and `ruff check --fix`, so they **modify source files**. Review the diff before committing. The lowercase filename `makefile` is recognized automatically by GNU Make.
-
-### Working Together
-
-For experimental features and changes to shared code, use a dedicated branch. Reference the corresponding **GitHub Issue** (and task ID, if applicable) to link implementation work to its assignment.
-```bash
-git switch main
-git pull
-git switch -c feat/t-02-pattern-injection
-```
-
-Implement, test, commit, and push your work:
-```bash
-git add <CHANGED_FILES>
-git commit -m "feat(data): add temporal gap injection (T-02)"
-git push -u origin feat/t-02-pattern-injection
-```
-
-Then open a pull request for review or integration, referencing the relevant task (`T-XX`) and, where applicable, the underlying research decision (`D-XX`).
-
-The team may allow small documentation or configuration fixes directly on `main`. However, **research decisions affecting datasets, annotation schemas, training strategies, or evaluation criteria must be discussed and documented in the Project Log**.
-
-### Branch Naming Conventions
-
-Use lowercase, descriptive branch names grouped by purpose. Include the corresponding task ID when available. Avoid personal names or ambiguous labels such as `name_test_123`.
-
-**Format:** `<type>/<task-id>-<short-description>`
-
-| Type | Purpose | Example |
-|---|---|---|
-| `feat` | New functionality | `feat/t-02-pattern-injection` |
-| `fix` | Bug fixes | `fix/t-03-bbox-coordinate-mapping` |
-| `chore` | Maintenance, tooling, or dependencies | `chore/update-dependencies` |
-| `refactor` | Code restructuring without changing behavior | `refactor/t-01-event-log-parser` |
-| `docs` | Documentation work | `docs/update-blueprint` |
-
-Task IDs are optional for changes that are not associated with an assigned task.
-
-### Commit Naming (Conventional Commits)
-
-Follow the [Conventional Commits](https://www.conventionalcommits.org/) convention for a consistent and readable Git history.
-
-**Format:** `<type>(<optional-scope>): <short imperative description> (T-XX)`
-
-| Type | Description | Example |
-|---|---|---|
-| `feat` | A new feature | `feat(data): add temporal gap injection (T-02)` |
-| `fix` | A bug fix | `fix(rendering): correct bounding box offsets (T-03)` |
-| `docs` | Documentation only | `docs(blueprint): clarify annotation approach (D-02)` |
-| `refactor` | Code restructuring without changing behavior | `refactor(data): simplify event log loading (T-01)` |
-| `test` | Tests added or corrected | `test(rendering): add coordinate mapping tests (T-03)` |
-| `chore` | Maintenance or dependency updates | `chore(deps): update development dependencies` |
-| `ci` | CI/CD configuration | `ci: add pull request checks` |
-
-**Commit message rules:**
-
-1. Use the imperative mood (`add`, not `added` or `adds`).
-
-2. Aim for a subject line of no more than 50–72 characters.
-
-3. Start the description after the colon with a lowercase letter.
-
-4. Do not end the subject line with a period.
-
-5. Reference the relevant task to the issues when available.
-
-6. Avoid vague messages such as `fixed stuff`.
-
-## Current Priorities
-
-1. Select suitable synthetic and real event logs.
-
-2. Define initial pattern classes and ground-truth annotation rules.
-
-3. Agree on a reproducible baseline Dotted Chart view and training-data interface.
-
-4. Verify pixel-coordinate mapping after chart rendering and model image preprocessing.
-
-5. Run zero-shot Qwen3.5-9B and a small QLoRA training smoke test on the available GPU infrastructure.
-
-See [`docs/blueprint.md`](docs/blueprint.md) for the planned implementation phases, candidate training parameters, evaluation approach, and unresolved decisions.
-
-Record agreed research or architecture decisions in [`docs/decisions.md`](docs/decisions.md).
-
-## Further Reading
-
-- [Qwen3-VL model and examples](https://github.com/QwenLM/Qwen3-VL)
-
-- [Hugging Face TRL: SFTTrainer](https://huggingface.co/docs/trl/sft_trainer)
+## Resources
 
 - [PM4Py](https://processintelligence.solutions/pm4py)
-- [MLflow documentation](https://mlflow.org/docs/latest/)
-
-- [PyTorch installation](https://pytorch.org/get-started/locally/)
+- [Hugging Face Hub](https://huggingface.co/docs/hub)
+- [Gradio](https://www.gradio.app/docs)
+- [DINOv3](https://github.com/facebookresearch/dinov3)
+- [Hugging Face Transformers](https://huggingface.co/docs/transformers)
+- [PEFT](https://huggingface.co/docs/peft)
+- [TRL](https://huggingface.co/docs/trl)
+- [PyTorch](https://pytorch.org/)
+- [Weights & Biases](https://docs.wandb.ai/)

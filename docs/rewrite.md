@@ -1,0 +1,127 @@
+# Greenfield Rewrite – Entwicklungs- und Abnahmeprozess
+
+Dieses Dokument regelt ausschließlich den Ablauf der Neuimplementierung. [requirements.md](requirements.md) definiert die fachlichen Anforderungen und Zielarchitektur, [AGENTS.md](../AGENTS.md) die dauerhaften Projektregeln. Der Prozess ist modell- und harnessunabhängig.
+
+**Ziel:** Die einfachste vollständige, verständliche und wissenschaftlich korrekte Implementierung. Keine festen Zeilenbudgets und kein Vergleich mit der bisherigen Codebase.
+
+Die Neuimplementierung wird aus den abgestimmten Anforderungen und den bereits abgenommenen neuen Modulen abgeleitet. Alten Code auch über die Git-Historie nur nach ausdrücklicher Freigabe lesen oder übernehmen. Historische Forschungsartefakte gemäß requirements.md erhalten; keine Legacy-Infrastruktur auf Verdacht.
+
+## 1. Startprüfung
+
+Vor der ersten Modulplanung, ohne Dateiänderungen:
+
+1. AGENTS.md, requirements.md und dieses Dokument lesen. Aktuellen Branch, Git-Status, vorhandene Projektdateien und Python-/uv-Umgebung prüfen. Keine erneute umfassende Repository-Analyse.
+2. Alle installierten Skills (insbesondere unter `~/.agents/skills/`) inventarisieren und mit der tatsächlich verfügbaren nativen Skill-Liste abgleichen. Je Skill die Erreichbarkeit und Lesbarkeit seiner `SKILL.md` prüfen. Bei den benötigten Skills auch die tatsächliche Abrufbarkeit der Anweisungen nachweisen.
+3. Kompakt berichten: Skill, native Discovery, Lesbarkeit, geprüfte Aktivierung, ggf. manueller Fallback oder Einschränkung. Vorhandene Verzeichnisse allein sind kein Aktivierungsnachweis.
+4. Bei einem notwendigen, weder nativ noch manuell abrufbaren Skill anhalten und nachfragen. Fehlende optionale Skills dokumentieren. Manuelles Lesen ist als Fallback erlaubt. Keine eigenständige Installation oder Änderung von Skills.
+
+Den Preflight einmal pro Setup durchführen; nach relevanten Änderungen oder in einer neuen Sitzung bei Bedarf den Zugriff erneut prüfen. Nicht alle Skill-Inhalte dauerhaft laden. Pro Phase nur die benötigten Skills tatsächlich lesen und anwenden.
+
+## 2. Empfohlene Modulfolge
+
+Die Reihenfolge darf bei begründetem fachlichem Bedarf nach Freigabe angepasst werden. Die IDs verweisen auf requirements.md. Ein Häkchen bedeutet persönliche Abnahme, nicht nur fertigen Code.
+
+- [ ] 1. Minimaler Projektaufbau und Event Logs (A, EL, QA)
+- [ ] 2. Pattern Injection (PI)
+- [ ] 3. Chart Rendering und Annotationen (CR)
+- [ ] 4. Dataset Management und Hugging Face (DS, HI)
+- [ ] 5. Gradio Review Dashboard (RV, DS)
+- [ ] 6. Gemeinsame Bild- und Vorhersageschnittstellen (MT-01 bis MT-03)
+- [ ] 7. Evaluation und Baselines (EV)
+- [ ] 8. DINOv3 (DI, MT, HW)
+- [ ] 9. Qwen und Fine-Tuning (QW, MT, HW)
+- [ ] 10. Weights & Biases und Experimentkonfiguration (EX)
+- [ ] 11. End-to-End-Abnahme (alle MUST-Anforderungen, HI, QA)
+
+Evaluation vor dem Modelltraining, damit die Validierungsmetrik für die Checkpoint-Auswahl verfügbar ist. Lokale Experimentresultate müssen bereits vor der W&B-Integration nutzbar sein.
+
+## 3. Wiederholbarer Modulzyklus
+
+### A. Entwurf und Simplicity Gate – vor der Implementierung
+
+Lies die relevanten Anforderungen und prüfe die Schnittstellen der bereits abgenommenen Module. Erstelle einen kompakten Modulauftrag:
+
+- Modul, Requirement-IDs und fachlicher Umfang.
+- Einfachste ausreichende Lösung: Kernfunktionen, Eingaben/Ausgaben, Datenfluss und benötigte Dateien.
+- Geeignete Bibliotheksfunktionen und Begründung tatsächlich benötigter Abstraktionen.
+- Überprüfbare Akzeptanzkriterien und passende Verhaltenstests.
+- Offene Entscheidungen, nachweisbare technische Grenzen und ggf. notwendige Abweichungen.
+
+Hinterfrage den Entwurf auf vermeidbare Komplexität (Abschnitt 4), bevor Code entsteht. Nutze `grilling` bei echten Unklarheiten; verifiziere relevante Bibliotheks-/Hardware-Annahmen. Keine vollständigen internen APIs oder spekulativen Erweiterungen entwerfen.
+
+**Anhalten und persönliche Freigabe des Modulauftrags abwarten.**
+
+### B. Implementierung
+
+- Ausschließlich das freigegebene Modul in kleinen, unabhängig überprüfbaren Funktionseinheiten umsetzen. Innerhalb des Moduls selbstständig vorgehen; keine Einzelgenehmigung für jede Funktion.
+- TDD für fachliche Algorithmen und Datenverträge: Verhaltenstest formulieren, sinnvollen Fehlschlag prüfen, minimal implementieren, Test bestehen lassen und vereinfachen. Für übrige Funktionalität gezielte Verhaltenstests.
+- Relevante Tests zwischen den Funktionseinheiten ausführen. Kleine reversible Details selbst entscheiden.
+- Fachliche Änderungen, zusätzliche Abhängigkeiten, wesentliche Architekturänderungen oder zusätzliche Infrastruktur vor Umsetzung freigeben lassen. Bei Ressourcenbedarf und externen Aktionen die Projektregeln und Freigabegrenzen beachten.
+- Keine zusätzlichen Agenten, Swarms oder Orchestrierungsengine ohne Freigabe. Bestehende Änderungen und Daten schützen; keine eigenmächtigen Git-Commits, Pushes oder destruktiven Aktionen.
+
+### C. Simplification Pass und Selbstreview – nach der Implementierung
+
+Prüfe den tatsächlichen Code, die Tests und den aktuellen Diff, nicht nur den eigenen Ergebnisbericht.
+
+1. Unnötige Abstraktionen, Wrapper, Duplikate, veraltete Helfer, Sonderfälle, Konfigurationsparameter und persistierte Zwischenstände entfernen. Einfachere Bibliothekslösungen und direkte Kontrollflüsse erneut prüfen.
+2. Fachliche und wissenschaftliche Korrektheit, Datenverträge und relevante Randfälle gegen die Anforderungen prüfen. Tests sollen Verhalten statt Implementierungsdetails absichern.
+3. Konkrete Probleme mit einfacher, korrekter Lösung beheben. Bei wissenschaftlich kritischer Logik, komplexen Änderungen oder begründeten Zweifeln ein unabhängiges Review vorschlagen; nur nach Freigabe durchführen.
+4. Relevante Tests nach jeder Korrektur wiederholen. Keine neuen Anforderungen aus bloßen Review-Vorschlägen ableiten.
+
+### D. Deterministische Validierung
+
+Vor der Modulabnahme ausführen (aus dem Repository, mit der Projektumgebung):
+
+```bash
+uv run ruff format --check .
+uv run ruff check .
+uv run pytest <relevante-testpfade>
+```
+
+Den pytest-Platzhalter durch die tatsächlichen Testpfade ersetzen. `make check` kann die direkten Befehle ersetzen, sofern es dieselben nicht-mutierenden Prüfungen und die erforderlichen Tests ausführt. Formatierungskorrekturen bei Bedarf separat durchführen. Fehler gezielt beheben, erneut prüfen; bei echten Blockern anhalten.
+
+Integrationstests, große Downloads, reale Hardwaretests und längere Trainingsläufe separat behandeln. Nicht ausgeführte Prüfungen und nicht verifizierte Fähigkeiten ausdrücklich melden, niemals als bestanden markieren.
+
+### E. Abschlussbericht und persönliche Abnahme
+
+Kompakt im Chat berichten: implementierte Funktionen/Requirement-IDs, betroffene Dateien, durchgeführte Vereinfachungen, verbleibende notwendige Komplexität, tatsächliche Testergebnisse und offene Punkte.
+
+Abnahmekriterien für jedes Modul:
+
+- Freigegebener Umfang und fachliche Akzeptanzkriterien erfüllt.
+- Simplicity Gate, Simplification Pass und Selbstreview durchgeführt; keine konkret vermeidbare wesentliche Komplexität.
+- Relevante Skills angewandt und deterministische Prüfungen bestanden. Fehlende Nachweise oder Abweichungen müssen ausdrücklich akzeptiert werden.
+- Ein ggf. vereinbartes unabhängiges Review abgeschlossen; relevante Findings behoben bzw. ausdrücklich akzeptiert.
+- Persönliche Freigabe erhalten.
+
+**Anhalten.** Erst nach der persönlichen Abnahme das Modul in Abschnitt 2 abhaken und mit der Planung des nächsten Moduls beginnen. Keine weiteren Statusdateien oder verpflichtenden Changelogs pro Teilschritt.
+
+## 4. Verbindliche Regeln gegen Overengineering
+
+Jede zusätzliche Funktion, Klasse, Abstraktion, Konfiguration, Abhängigkeit oder persistierte Datenstruktur muss ein konkretes gegenwärtiges Problem lösen oder zur Erfüllung einer Anforderung notwendig sein.
+
+- Funktionsorientiert, einfache Dataclasses und notwendige Framework-Klassen; direkte Daten- und Kontrollflüsse.
+- Keine spekulativen Features, generischen Frameworks, Factories, Registries oder Vorbereitung späterer Module ohne unmittelbaren Bedarf.
+- Keine Wrapper, die lediglich Parameter weiterreichen; geeignete native Bibliotheksfunktionen statt eigener Infrastruktur.
+- Keine redundanten Datenmodelle, Validierungen, Konfigurationen oder Zwischenstände. Fachliche Grenzen und notwendige Sicherheits- und Integritätsprüfungen erhalten.
+- Keine unnötige Verschachtelung, versteckter Zustand oder undurchsichtige Kurzschreibweisen. Kleine Wiederholung ist besser als eine verfrühte Abstraktion.
+- Komplexität qualitativ nach Verantwortung der Module, Abhängigkeiten, Datenformaten, Zuständen, Parametern und eigener Infrastruktur beurteilen. Keine Code-Golf-Optimierung, keine Entfernung notwendiger Tests oder Domänenlogik.
+
+## 5. Skills je Entwicklungsphase
+
+Die folgenden Skills gezielt für die jeweilige Aufgabe anwenden; nicht nur auflisten. Die zum konkreten Auftrag benötigten Skills sind Voraussetzung, die bedarfsabhängigen optional.
+
+| Phase | Skills |
+|---|---|
+| Entwurf | `codebase-design`, `principle-model-the-domain` |
+| Simplicity Gate und Simplification Pass | `principle-subtract-before-you-add`, `principle-minimize-reader-load`; bei fraglicher Prämisse `principle-attack-the-premise` |
+| Umsetzung | `principle-sequence-verifiable-units`; `tdd` für fachliche Algorithmen und Datenverträge |
+| Datenverträge und Schnittstellen | `principle-boundary-discipline`, `principle-type-system-discipline` |
+| Review und Testqualität | `code-review`, `principle-test-behavior-not-implementation` |
+| Bedarfsabhängig | `grilling` für offene Entscheidungen, `diagnosing-bugs` für Fehler, `blast-radius` für Auswirkungen, `unslop` ausschließlich für Prosa und Dokumentation |
+
+## 6. Gesamtabnahme
+
+Die Neuimplementierung ist abgeschlossen, wenn alle Module persönlich abgenommen und sämtliche übergreifenden Abnahmekriterien aus requirements.md erfüllt sind. Vollständige lokale Testsuite und nicht-mutierende Ruff-Prüfungen ausführen, End-to-End-Pipeline sowie erforderliche Hardware- und wissenschaftliche Nachweise prüfen. Verbleibende Einschränkungen ausdrücklich freigeben lassen.
+
+Nach Abschluss gilt dieses Dokument als historische Prozessinformation; Anforderungen und dauerhafte Projektregeln bleiben in ihren jeweiligen Dokumenten.

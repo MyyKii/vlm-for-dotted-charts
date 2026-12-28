@@ -1,4 +1,3 @@
-
 [build-system]
 requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
@@ -6,37 +5,39 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vlm-for-dotted-charts"
 version = "0.1.0"
-description = "Fine-tuning Vision-Language Models for Dotted Chart Understanding in Process Mining"
-requires-python = ">=3.11"
+description = "Visual pattern detection and localization in Process Mining Dotted Charts"
+requires-python = ">=3.13"
 
 dependencies = [
     # Deep Learning
     "torch",
     "torchvision",
 
-    # Vision-Language Models and Fine-Tuning
-    "huggingface-hub>=1.27.0",
+    # Models and Fine-Tuning
+    "huggingface-hub",
     "transformers",
     "accelerate",
     "peft",
     "trl",
-    "bitsandbytes",
-    "qwen-vl-utils>=0.0.14",
 
     # Event Log Processing
-    "pm4py>=2.7",
-    "pandas>=3.0",
+    "pm4py",
+    "pandas",
     "pyarrow",
     "requests",
 
     # Data Processing and Visualization
-    "datasets",
+    "numpy",
+    "scipy",
     "pillow",
     "matplotlib",
-    "scipy",
+    "datasets",
+
+    # Annotation and Review
+    "gradio",
 
     # Experiment Tracking
-    "mlflow",
+    "wandb",
 ]
 
 [dependency-groups]
@@ -45,14 +46,16 @@ dev = [
     "pytest-cov",
     "ruff",
 ]
-notebook = ["jupyterlab", "ipympl", "ipywidgets"]
+notebook = [
+    "jupyterlab",
+]
+quantization = [
+    "bitsandbytes",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = false
-
-[tool.setuptools.package-data]
-"data.pattern_injection" = ["configs/*.json"]
 
 [tool.ruff]
 line-length = 100

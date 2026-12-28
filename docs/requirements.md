@@ -1,0 +1,247 @@
+# Anforderungen – Visual Pattern Detection in Dotted Charts
+
+Diese Spezifikation beschreibt das fachlich erforderliche Verhalten des Forschungsprojekts, unabhängig von früheren Implementierungen. Die README gibt den Projektüberblick; AGENTS.md definiert dauerhafte Arbeitsregeln; [rewrite.md](rewrite.md) regelt ausschließlich die Neuimplementierung.
+
+**Status:** Abgestimmte Anforderungen als Grundlage der Umsetzung, keine Behauptung bereits implementierter Funktionalität.
+
+**Prioritäten:** MUST = erforderlich; SHOULD = bevorzugt, Abweichungen begründen; COULD = optional bei nachgewiesenem Nutzen. Die Akzeptanzkriterien sind unmittelbar in den Anforderungen enthalten. Bei Widersprüchen oder offenen fachlichen Entscheidungen vor Umsetzung nachfragen.
+
+## 1. Forschungsziel und Umfang
+
+Untersucht wird, wie zuverlässig Vision-Language-Models und visuelle Detection-Modelle sichtbare Prozessmuster in Dotted Charts erkennen und lokalisieren.
+
+**MUST:** Die aktuell unterstützten Pattern-Klassen sind ausschließlich `temporal_gap` und `batching`. Verglichen werden Qwen (Zero-Shot, Few-Shot und Fine-Tuning) und ein DINOv3-Detektor mit eingefrorenem Backbone. Die Modelle erhalten saubere Chart-Bilder ohne Ground Truth, Injection-Metadaten oder Review-Overlays. Visuelle Muster sind kein Beweis für operationale Ursachen.
+
+**Nicht-Ziele:** weitere Pattern-Klassen, Training von natürlichsprachlichen Erklärungen, Ursachenanalyse, generische Modellframeworks, eigene Server-/Datenbank-Infrastruktur für Review, eigene Dataset-/Modell-Registries und Schema-Migrationssysteme, automatische Hyperparametersuche, verpflichtende Zweitreviews.
+
+## 2. Architektur und Datenfluss
+
+```mermaid
+flowchart TD
+    RAW["Event Logs"] --> PREP["Loading & Preprocessing"]
+    PREP --> INJ["Pattern Injection"]
+    INJ --> RENDER["Rendering & Annotation Proposals"]
+    RENDER --> HF["Private Hugging Face Dataset"]
+    HF --> REVIEW["Local Gradio Review"]
+    REVIEW --> RELEASE["Reviewed Dataset"]
+    RELEASE --> TRAIN["Train"]
+    RELEASE --> VAL["Validation"]
+    RELEASE --> TEST["Test"]
+    TRAIN --> DINO["DINOv3 + CNN Head"]
+    TRAIN --> QWEN["Qwen LoRA / QLoRA"]
+    TRAIN -->|Few-shot examples| BASE["Qwen Zero / Few Shot"]
+    VAL -.->|Checkpoint selection| DINO
+    VAL -.->|Checkpoint selection| QWEN
+    DINO --> INF["Inference"]
+    QWEN --> INF
+    BASE --> INF
+    TEST -->|Images| INF
+    INF --> EVAL["Evaluation"]
+    TEST -->|Ground truth| EVAL
+    DINO -.-> WB["Weights & Biases"]
+    QWEN -.-> WB
+    INF -.-> WB
+    EVAL --> WB
+```
+
+**MUST A-01:** Die Pipeline sowie ihre fachlichen Teilbereiche sind unabhängig ausführbar und überprüfbar. Keine eigene Orchestrierungsengine. Modelle teilen nur tatsächlich gemeinsame Datenverträge und Funktionen.
+
+**MUST A-02:** Funktionsorientierter Python-Code mit einfachen Dataclasses und notwendigen Framework-Klassen. Direkte Datenflüsse, möglichst zustandslose Transformationen, relevante Typhinweise, verständliche Namen und Validierung fachlicher Eingaben und Modellvorhersagen an den jeweiligen Grenzen. Native Bibliotheksfunktionen bevorzugen; keine spekulativen Factories, Registries, Wrapper, Klassenhierarchien oder allgemeinen Trainer.
+
+**SHOULD A-03:** Idiomatisches Python verwenden: Context Manager, Comprehensions, Generatoren, Decorators, Closures, enumerate/zip, Unpacking, lambda/key, lru_cache, := und *args/**kwargs nur dort, wo sie tatsächlichen Mehrwert bieten. Vektorisierung bei sinnvoller Datenverarbeitung. Lesbarkeit vor Kürze; keine verpflichtende Verwendung einzelner Sprachmittel.
+
+### Zielstruktur
+
+```text
+vlm-for-dotted-charts/
+├── src/
+│   └── dotted_charts/
+│       ├── __init__.py
+│       ├── data/
+│       │   ├── __init__.py
+│       │   ├── event_logs.py
+│       │   ├── patterns.py
+│       │   ├── generate.py
+│       │   └── dataset.py
+│       ├── rendering/
+│       │   ├── __init__.py
+│       │   ├── charts.py
+│       │   └── annotations.py
+│       ├── review/
+│       │   ├── __init__.py
+│       │   ├── app.py
+│       │   └── annotations.py
+│       ├── models/
+│       │   ├── __init__.py
+│       │   ├── dino.py
+│       │   ├── qwen.py
+│       │   ├── image_space.py
+│       │   └── predictions.py
+│       ├── evaluation.py
+│       └── tracking.py
+├── experiments/
+│   ├── dino/
+│   ├── qwen/
+│   ├── series/
+│   └── protocol.yaml
+├── notebooks/
+│   └── evaluation.ipynb
+├── tests/
+├── docs/
+│   ├── requirements.md
+│   └── rewrite.md
+├── AGENTS.md
+├── CLAUDE.md
+├── README.md
+├── pyproject.toml
+├── uv.lock
+├── .gitignore
+└── makefile
+```
+
+Die fachlichen Unterpakete sind gewünscht; konkrete Dateigrenzen sind ein begründbarer Ausgangspunkt, keine starre Vorgabe. Ein Modul muss eine eigene Verantwortung haben. Keine leeren Dateien, Platzhalterklassen oder vorbereiteten Erweiterungspunkte. Reusable Logik verbleibt in src/, CLI- und Job-Einstiegspunkte bleiben dünn. generate.py verbindet Laden, Injection und Rendering für die Datengenerierung; dataset.py verantwortet Datenmodell, Zugriff, Konsolidierung und Release-Prüfung. rendering/annotations.py erzeugt Vorschläge und Overlays, review/annotations.py bearbeitet und prüft Reviews. Gemeinsame fachliche Logik nicht mehrfach definieren.
+
+## 3. Event-Log-Verarbeitung (EL)
+
+- **MUST EL-01 – Laden:** Lokale CSV, XES und XES.GZ sowie HTTP(S)-Downloads unterstützen. Pandas und PM4Py verwenden. Abweichende Quellspalten explizit zuordnen; String-IDs einschließlich führender Nullen unverändert erhalten. Zusätzliche Event-Attribute erhalten.
+- **MUST EL-02 – Datenvertrag:** Einfache interne Spalten `case_id`, `activity`, `timestamp`, `event_id`, `source_row`. Vorhandene geeignete Event-IDs bewahren, andernfalls deterministisch aus Quellposition ableiten; Eindeutigkeit im Kontext der Quelle. Bei gleichen Zeitpunkten ursprüngliche Reihenfolge erhalten. Deterministisch nach Case und Zeit sortieren.
+- **MUST EL-03 – Zeit:** UTC intern. Aware Timestamps korrekt konvertieren; bei naiven Timestamps explizite Quellzeitzone verlangen. Fehlende, ungültige oder mehrdeutige Pflichtwerte mit verständlichem Fehler ablehnen. Keine stillschweigende Zeilentilgung oder Entfernung fachlich gültiger Duplikate. Bei XES nachweisen, dass der Parser keine implizit falsche Zeitzone vergibt.
+- **MUST EL-04 – Quellen:** Raw-Dateien nicht automatisch überschreiben. Downloads müssen vollständig sein, bevor sie als gültige Quelldatei vorliegen. Bei XES.GZ nur das Originalarchiv dauerhaft behalten; Dekompression temporär oder direkt. Quellreferenz, Prüfsumme, Quellprozessgruppe und effektive Parameter erhalten.
+- **MUST EL-05 – Verarbeitung:** DataFrame standardmäßig im Speicher; Parquet-Export bei Bedarf ermöglichen. Keine obligatorischen Zwischenexports, separaten Schema-/Storage-Versionen, redundanten Metadaten-Sidecars oder obligatorischen Roundtrip-Prüfungen bei jedem Speichervorgang.
+
+Akzeptanz: CSV und XES mit zusätzlichen Attributen, Zeitzonen, gleichzeitigen und doppelten Events liefern korrekte, stabile Daten; fehlerhafte Pflichtwerte und unvollständige Downloads werden abgelehnt; ein optionaler Export verliert keine benötigten Daten.
+
+## 4. Pattern Injection (PI)
+
+- **MUST PI-01 – Direkte Parameter:** Keine Pattern-Kataloge, Preset-Registries oder eigenen Versionsmechanismen. Einfache geordnete Rezepte erlauben null, eine oder mehrere Injections; vollständige Cases per Seed oder explizit auswählen. Originaler DataFrame bleibt unverändert. Anzahl, Identitäten, Case-, Activity- und sonstige Nicht-Zeitattribute bleiben erhalten.
+- **MUST PI-02 – Temporal Gap:** Alle Events ab einem geeigneten internen Cutoff um eine positive Dauer verschieben. Automatische (Seed) oder manuelle Positionierung. Relevante Events vor und nach dem Gap; übrige Zeitpunkte unverändert. Finale leere Zeitregion zurückgeben.
+- **MUST PI-03 – Batching:** Geeignete Zentren automatisch oder manuell bestimmen. Parameter: gewünschte Event-Anzahl, akzeptable Mindestanzahl, Jitter, optionales Zentrum, Seed. Maximal ein geeignetes, verschiebbares Event pro ausgewähltem Case; erste Case-Events bei Batch-Auswahl schützen. Flexible Batch-Größe und zeitlich zulässige Positionen; Reihenfolge innerhalb jedes Cases erhalten. Tatsächliche beteiligte Events und Region zurückgeben.
+- **MUST PI-04 – Kombinationen:** Mehrfachänderungen desselben Events und mehrere Patterns zulassen. Regionen aus dem finalen Event Log berechnen bzw. überprüfen. Ein später zerstörtes Pattern darf nicht als gültige Annotation ausgegeben werden. Unmögliche Kombinationen verständlich melden; keine pauschalen Überlappungsverbote.
+- **MUST PI-05 – Ausgabe:** Veränderten DataFrame, finale Regionen, relevante Event-IDs, effektives Rezept/Parameter und Seed für Rendering und Reproduzierbarkeit bereitstellen. Direkter Übergang zum Rendering; optionaler Parquet-Export des veränderten Event Logs, kein obligatorisches Changes-Parquet, keine Variantenhierarchie und keine Rückwärtsrekonstruktion.
+- **COULD PI-06:** Dry Run, wenn er einen konkreten Arbeitsablauf vereinfacht.
+
+Akzeptanz: Seeded und manuelle Injections sind reproduzierbar; Eingabe und Nicht-Zeitattribute bleiben unverändert; Event-Reihenfolgen und tatsächliche Gap-/Batch-Regionen stimmen auch nach kombinierten Injections.
+
+## 5. Chart Rendering und Vorschläge (CR)
+
+- **MUST CR-01 – Ansichten:** Vollständige Charts und manuell wählbare Zeitfenster; Original und modifizierten Chart vergleichbar darstellen. Gleiche relevante Cases, Case-Reihenfolge (deterministisch aus dem Original, vorzugsweise nach Case-Startzeit), Zeitachsengrenzen, aktivitätsabhängige Farbzuordnung, Auflösung und Layout je Paar. UTC-Zeitachse und neutrale Case-Nummern; ursprüngliche Case-IDs ausschließlich intern. Kein automatischer Pattern-Fokus-Modus erforderlich.
+- **MUST CR-02 – Darstellung:** Matplotlib, ggf. NumPy/Pillow. Standard 2400 × 1200 Pixel, konfigurierbar. Minimale Style-Parameter (Auflösung, Markergröße, Alpha, Palette; DPI falls benötigt).
+- **MUST CR-03 – Koordinaten:** Kanonische Bounding Box `[x_min, y_min, x_max, y_max]` in Original-PNG-Pixeln, Ursprung links oben, positive Fläche, innerhalb des Bildes. Tatsächliche Transformation des finalen Rasters verwenden.
+- **MUST CR-04 – Vorschläge:** Direkt aus finalen Regionen und sichtbaren Events ableiten. Gaps: zeitliche Breite und Höhe des relevanten Plotbereichs; Batches: tatsächliche beteiligte sichtbare Marker inklusive Markerradius. Abgeschnittene, außerhalb liegende oder kontextarme Vorschläge erkennbar machen, keine unsichtbaren positiven Boxen erfinden.
+- **MUST CR-05 – Bildausgabe:** Saubere PNGs, Overlays ausschließlich auf Kopien für Review/Evaluation. Relevante Bild- und Generationsinformationen zentral im Dataset ablegen; keine separate umfangreiche Rendering-Sidecar-/View-ID-Hierarchie oder nachträgliche Rekonstruktion vollständiger Rendering-Kontexte für das Review.
+- **MUST CR-06 – Optionale Heuristik:** Natural-Gap-Vorschläge aus benachbarten sichtbaren Zeitpunkten, konfigurierbare Mindestdauer 30 Minuten. Keine Duplikate zu injizierten Gaps. Auch Original- und Kontrollcharts können natürliche positive Patterns enthalten. Heuristik ist abschaltbar und keine automatische Ground Truth.
+
+Akzeptanz: Dimensionen und gepaarte Achsen stimmen, Marker und Boxen entsprechen dem tatsächlichen PNG, Zeitfenster und Clipping werden korrekt berücksichtigt. Clean PNGs enthalten keine Overlays.
+
+## 6. Dataset Management (DS)
+
+- **MUST DS-01 – Speicherung:** Private Hugging-Face-Dataset-Repository für Bilder, Chart-Daten, veröffentlichte Reviews und Zuordnungen. JSONL für Chart- und Review-Daten; JSON für feste Splits/Assignments. GitHub enthält Code, Konfiguration, Dokumentation und kleine nicht-sensitive Fixtures; keine großen Artefakte oder Credentials.
+- **MUST DS-02 – Datenmodell:** Chart-ID (gleich Sample-ID), optionale Pair-ID, Pfad, Dimensionen, Bildprüfsumme, Rolle (Original/Modified/Control), Quellprozessgruppe, Annotation-Vorschläge und effektive Generationsprovenance. Notwendige fachliche Objekte: Chart, Chart-Paar, Pattern-Annotation, Review, daraus abgeleiteter Trainingssample, Prediction. Keine redundanten persistenten Manifeste. Gemeinsame Informationen nach Möglichkeit nur einmal speichern.
+- **MUST DS-03 – Provenance:** Quellidentität und Hash, Seed, ausgewählte Cases, geordnetes Injection-Rezept, effektive Parameter, Zeitfenster, Rendering-Einstellungen und relevanter Git-/Softwarestand müssen nachvollziehbar sein. Git-Commit für Code/Protokoll, konkrete HF-Commit-Revision für Daten, W&B-Referenzen für Experimente. Keine eigene mehrstufige Schema-, Storage-, Annotation- oder Dataset-Versionierung.
+- **MUST DS-04 – Splits:** Feste Train/Validation/Test-Splits nach Quellprozessgruppen. Verwandte Logs, Ausschnitte, Varianten und Chart-Paare dürfen nicht über Splits verteilt werden; keine starren Split-Verhältnisse erzwingen. Identische dekodierte RGB-Bilder über Split-Grenzen hinweg erkennen, auch bei unterschiedlicher PNG-Kodierung. Teamweiter Zugriff auf Testcharts ist erlaubt; Split/Protokoll vor finalem Vergleich einfrieren. Testdaten nie für Training, Few-Shot, Prompt-/Hyperparametertuning oder Checkpoint-Auswahl.
+- **MUST DS-05 – Release:** IDs, Pfade, Bildhashes, Dimensionen, Boxen, vollständige Review-/Reviewer- und Split-Zuordnungen, Paar- und Quellgruppenkonsistenz prüfen. Neue Trainingsdaten nur aus vollständig aufgelösten freigegebenen Samples ableiten. Veröffentlichung muss eine konkrete Datenrevision erzeugen.
+- **MUST DS-06 – Zugriff:** Nur autorisierte Daten/Attribute extern speichern; keine Raw-Logs, vertraulichen Attribute, Credentials oder unzulässigen Artefakte automatisch publizieren. Dataset-Zugriff über vorhandene HF-Mechanismen. Kein eigener Benutzer- oder Rechteverwaltungsdienst.
+
+Dataset-Zielstruktur:
+
+```text
+images/
+charts.jsonl
+splits.json
+assignments.json
+reviews/<reviewer>.jsonl
+README.md
+```
+
+Akzeptanz: Ein veröffentlichter Datensatzstand ist reproduzierbar ladbar; fehlende oder inkonsistente Reviews, doppelte IDs, falsche Bilder und Split-Leakage werden vor Freigabe erkannt.
+
+## 7. Human-in-the-loop Review (RV)
+
+- **MUST RV-01 – Lokal:** Gradio statt Review-Notebook; lokal starten, standardmäßig Loopback und keine öffentlichen Share-Links. Vier Teammitglieder. Original/Modified nebeneinander, optionale Overlays, Navigation und abgeleiteter Review-Fortschritt.
+- **MUST RV-02 – Bearbeitung:** Chart/Annotation freigeben, korrigieren oder ausschließen; kurze Begründung; Boxen visuell wählen/hinzufügen/korrigieren/löschen, Klasse ändern, Pixelkoordinaten direkt bearbeiten. Speicherung in Originalpixeln unabhängig von der Anzeigegröße.
+- **MUST RV-03 – Zuordnung:** Pro Paar genau ein verantwortlicher Reviewer, beide Charts prüfen, kein Pflicht-Zweitreview. Feste Aufteilung über vier Personen. Je Person lokale JSONL-Datei; nur eine verantwortliche Person konsolidiert, validiert und publiziert. Strittige Fälle im Team klären oder ausschließen. Reviewer benötigen standardmäßig nur Lesezugriff auf den veröffentlichten Datensatz.
+- **MUST RV-04 – Bindung:** Review bindet Chart-ID, Bildhash und zugrunde liegende HF-Revision. Keine Übernahme auf ausgetauschte Bilder. Korrekturen verändern Annotationen, nicht PNGs. Publikation gegen den erwarteten Datenstand prüfen, damit zwischenzeitliche Änderungen nicht stillschweigend überschrieben werden.
+- **MUST RV-05 – Semantik:** Fehlendes Review = offen; freigegeben bzw. ausgeschlossen. Korrekturen sind freigegebene Charts mit aktualisierten Annotationen. Bestätigt sichtbare oder teilweise sichtbare Patterns mit gültiger Box sind positive Instanzen; verworfene Vorschläge sind keine Ziele. Hard Negatives sind bestätigte klassenbezogene negative Regionen. Freigegeben ohne positive Instanz = gültiger negativer Chart. Offen/ausgeschlossen ist nicht negativ.
+- **MUST RV-06 – Unsicherheit:** Neue Reviews müssen eindeutig aufgelöst sein; historische Unsicherheit erhalten, nicht automatisch umdeuten. Keine eigene komplexe Review-State-Machine, Datenbank, Locking-Infrastruktur oder Live-Synchronisation.
+
+Akzeptanz: Jeder Reviewer kann seine zugewiesenen Paare lokal vollständig bearbeiten, seine Arbeit wieder aufnehmen und ohne überschreibende Schreibkonflikte abgeben. Konsolidierung weist inkonsistente oder unvollständige Datensätze zurück.
+
+## 8. Gemeinsamer Modell- und Trainingsvertrag (MT)
+
+- **MUST MT-01 – Samples:** Aus freigegebenen Charts und Reviews ableiten. Positive Zielboxen auch bei bestätigter Teil-Sichtbarkeit; vollständig bestätigte negative Charts und Hard Negatives erhalten. Keine ungeklärten Samples in neuen Trainingsläufen; keine dafür eigens implementierte Ignore-Mask-Infrastruktur notwendig.
+- **MUST MT-02 – Bildraum:** Gemeinsame korrekte Transformationen für Resize, optional Crop/Padding/Letterbox und inverse Abbildung; effektive Rastergröße berücksichtigen. Keine mehrfachen Implementierungen derselben Koordinatenlogik.
+- **MUST MT-03 – Predictions:** Modellunabhängiges Format: Chart-ID, Pattern-Klasse, Original-Pixel-Box, optional Confidence/Erklärung, Status und Fehlerinformation. Gespeicherte Predictions mit konkretem Modelllauf, HF-Revision und Protokoll verknüpfen; erneute Evaluation ohne erneute Inferenz. Rohantworten und Fehler für Qwen erhalten.
+- **MUST MT-04 – Training:** Konfigurierbare Modell-ID/Revision, Seed, Device, Precision, Auflösung/Pixelbudget, Batch Size, Gradient Accumulation, Learning Rate, Epochen und optionales Step-Limit. Modellabhängige Parameter gezielt ergänzen. Epochenbasiertes Training mit Validierung; besten und letzten Checkpoint lokal speichern (EV-03).
+- **SHOULD MT-05 – Implementierung:** DINO und Qwen getrennte direkte Trainingspfade; ggf. PyTorch DataLoader/Loop für DINO und nativer Trainer für Qwen. Einzel-GPU als Standard; native Multi-GPU-Mechanismen erst bei tatsächlichem Bedarf. Keine generische Training- oder Distributed-Engine.
+
+## 9. Hardware und Backends (HW)
+
+- **MUST HW-01:** Device `auto`, `cuda`, `mps`, `cpu` konfigurierbar; Precision/Quantisierung getrennt einstellen. Kein stiller Wechsel des Devices, der Precision, Quantisierung oder Trainingsmethode.
+- **MUST HW-02:** CUDA-Ziel: DINO Training/Inferenz, Qwen Inferenz, LoRA und 4-Bit-NF4-QLoRA. Apple-Silicon-Ziel: DINO Training/Inferenz, Qwen Inferenz, LoRA und QLoRA über Metal/MPS bzw. einen tatsächlich kompatiblen Apple-Silicon-Backend-Pfad. CPU für kleine Checks und Datenverarbeitung. Hardware-Unterstützung ist erst nach erfolgreicher Verifikation bestätigt.
+- **SHOULD HW-03:** Zunächst gemeinsamer PyTorch-/Transformers-/PEFT-Pfad. Falls QLoRA auf Apple Silicon damit nicht realisierbar ist, nach belastbarer Prüfung und Freigabe minimale MLX-LM-/MLX-VLM-Alternative für das konkrete Modell untersuchen. Nicht-NF4-Quantisierung ausdrücklich als andere Versuchsbedingung dokumentieren; keine zweite Trainingspipeline auf Verdacht.
+- **MUST HW-04:** Je behaupteter Training-Backend-/Modellbedingung auf tatsächlicher Hardware prüfen: Modell laden, Forward Pass, endlicher Loss, realer Optimizer-Step mit sinnvollen Gradienten nur der vorgesehenen Parameter, Speichern/Laden von Head bzw. Adapter und gültige Inferenz. Laufzeit/Speicher messen (CUDA-VRAM bzw. Apple Unified Memory/MPS). Nicht überprüfbare Hardwarebedingungen offen dokumentieren; keine erfundene Unterstützung.
+
+## 10. DINOv3 (DI)
+
+- **MUST DI-01:** Konfigurierbarer eingefrorener DINOv3-Backbone (geeignete ViT-B/L/H+-Varianten nach Hardware/Verfügbarkeit); trainierbarer CNN-Head. Bewährte fachliche Architektur mit räumlichen Patch-Features, kompaktem CNN-Head mit lokalen Faltungsoperationen, Klassifikation pro Klasse und Boxregression erhalten. Modellarchitektur nicht allein zur Reduzierung der Codegröße verändern. Bestehende fachliche Zielzuordnung pro Klasse zu geeigneten freien Patches erhalten, sofern korrekt.
+- **MUST DI-02:** Bevorzugt 2400 × 1200, konfigurierbar. Patchgrößen und Modellvoraussetzungen respektieren, passende Resize/Letterbox/Normalisierung und korrekte Boxtransformationen.
+- **MUST DI-03:** Focal Loss für Klassifikation, Smooth L1 für Box-Regression. Hard Negatives als bestätigte negative Lernsignale; zusätzliche Spezial-Losses/Gewichte nur mit experimenteller Begründung.
+- **MUST DI-04:** Features standardmäßig zur Laufzeit. Konfigurierbare Confidence Thresholds und klassenbezogene NMS. Originalpixel-Predictions. Trainierten Head mit Modellrevision und Klassenmapping speichern; eingefrorenen Backbone nicht pro Run erneut speichern.
+- **COULD DI-05:** Feature-Cache nur bei messbarem Engpass und korrekter Zuordnung zum Backbone, Bild und Preprocessing.
+
+Akzeptanz: Backbone bleibt frozen; korrekte Zielzuordnung und endlicher Loss, Gradient am Head, korrektes Laden des Heads und gültige Predictions aus kleinen Trainings-/Inferenztests.
+
+## 11. Qwen (QW)
+
+- **MUST QW-01:** Bevorzugt `Qwen/Qwen3.5-9B`, Modell-ID und Revision konfigurierbar. Processor/Modellrevision konsistent halten, natives Chat-Template in Training/Inferenz. Transformers + PEFT + TRL bevorzugen; BitsAndBytes für unterstützte Quantisierungsbackends. Unsloth optional bei nachweisbarem Mehrwert für Modell und Hardware.
+- **MUST QW-02:** Zero-Shot, Few-Shot, Fine-Tuning und passende Adapter-on/off-Kontrollen. Adaptervergleiche bei gleichem Basismodell/Revisionsstand, Quantisierung, Prompt und übrigen Inferenzparametern. Few-Shot-Beispiele nur aus Train, verwendete IDs und Reihenfolge dokumentieren.
+- **MUST QW-03:** Strukturierte JSON-Ausgabe `{"patterns":[{"label":"temporal_gap","bbox_2d":[120,80,260,900]}]}`, bei keinem Pattern `{"patterns":[]}`. Normalisierung 0–1000 bezogen auf tatsächlich verarbeiteten Input; inverse Transformation in Original-PNG-Pixel. Keine erzwungene Erklärung als Trainingsziel, keine erfundenen validen Antworten.
+- **MUST QW-04:** Originalauflösung bevorzugen, `max_pixels=2880000` konfigurierbar. Nativen Processor und tatsächliches verarbeitetes Raster verwenden und dokumentieren; korrekte Rücktransformation nach Crop/Resize/Padding.
+- **MUST QW-05:** 4-Bit-NF4-QLoRA (historische Bedingung inkl. Double Quantization) und optionale BF16-LoRA-Bedingung. LoRA Rank, Alpha, Target Modules und ggf. Dropout konfigurierbar; historische Baseline r=8, alpha=16, Sprachmodellprojektionen q_proj/v_proj beibehalten als Experimentkonfiguration. Learning Rate, Compute Precision und Quantisierung konfigurierbar.
+- **MUST QW-06:** Korrekter multimodaler Input, konsistentes Chat-Template, korrekte Zuordnung von Prompt und Assistant-Antwort, Assistant-only-Loss und kausale Label-Verschiebung. Nur beabsichtigte Adapterparameter trainieren. Bestehende manuelle Token-/Label-Logik nicht ungeprüft mit nativem Trainer kombinieren. Adapter und zugehörige Basismodell-/Processor-Revision korrekt speichern und laden. Deployment-Hardware gemäß HW prüfen.
+
+Akzeptanz: Positive/negative JSON-Targets, Output-Parsing inklusive Fehlerfällen, Boxtransformationen, tatsächlicher Trainingsschritt mit geeignetem Loss/Gradient und wieder ladbarer Adapter. Native Trainer-Verwendung ersetzt Eigenlogik nur, wenn der multimodale Vertrag erfüllt bleibt.
+
+## 12. Evaluation (EV)
+
+- **MUST EV-01 – Chart-Level:** Je Klasse TP/FP/FN, Precision, Recall, F1 anhand des Vorkommens einer Klasse pro Chart, unabhängig von Lokalisierung.
+- **MUST EV-02 – Instance-Level:** Je Klasse TP/FP/FN, Precision, Recall, F1 bei IoU ≥ 0.50 und separat IoU ≥ 0.75. One-to-One-Matching pro Chart und Klasse, separat bei beiden IoU-Schwellen: zuerst Zahl gültiger Matches maximieren, dann Gesamt-IoU (z. B. SciPy linear_sum_assignment). Doppelte Predictions nicht mehrfach als TP zählen.
+- **MUST EV-03 – Best Checkpoint:** Höchster Instance-Level Macro-F1 bei IoU ≥ 0.50 ausschließlich auf Validation. Beide Klassen gleich gewichten; Behandlung fehlender positiver Klassen transparent dokumentieren und nicht aussagekräftige Splits markieren. Letzten Checkpoint zusätzlich erhalten.
+- **MUST EV-04 – Fehler/Negatives:** Anzahl bestätigter negativer Charts, negative Charts mit FP, negative FP je Klasse. Hard-Negative-Regionen pro Klasse, Regionen mit FP, FP-Anzahl, False-Alarm-Rate (Anteil betroffener Regionen; ohne Regionen nicht definiert). Eine beim primären Matching nicht bereits positiv gematchte Prediction derselben Klasse mit IoU ≥ 0.50 zur Hard-Negative-Region zählt nach bisherigem Protokoll; jede Prediction nur einmal als Hard-Negative-FP zählen.
+- **MUST EV-05 – Baselines:** Always-Positive und Always-Negative auf Chart-Level, ohne synthetische Lokalisierungsboxen.
+- **MUST EV-06 – Vollständigkeit:** Gleiche eindeutige freigegebene Sample-IDs und Protokoll für vergleichbare Runs. Fehlende, unbekannte oder doppelte Predictions = Konsistenzfehler. Ungültige Modellantworten gemäß historischer Regel als leere Predictions scoren, separat mit Fehlerdetails/Output-Validität ausweisen (insbesondere bei negativen Charts). Keine stillschweigenden Auslassungen.
+- **MUST EV-07 – Analyse:** Per-Chart Matches/Fehler nachvollziehbar, gespeicherte Predictions ohne Re-Inferenz auswertbar. Overlays auf Bildkopien für Ground Truth, Predictions, Fehlstellen und Hard Negative FP. Kompaktes Evaluationsnotebook bei Bedarf, kein duplizierter Scoring-Code. Keine zusätzlichen Metriken wie mAP ohne Forschungsfrage.
+
+Akzeptanz: Testfälle mit bekannten TP/FP/FN und IoU reproduzieren erwartete Scores, Matching lässt keine Mehrfach-TP zu, negative und Hard-Negative-Auswertung funktioniert. Historisches Protokoll ist anhand verfügbarer Artefakte nachrechenbar.
+
+## 13. Experiment Tracking und Konfiguration (EX)
+
+- **MUST EX-01:** Weights & Biases statt MLflow, gemeinsames privates Projekt. Native Trainer-Anbindung und direkte SDK-Aufrufe, kleines tracking.py nur für gemeinsam benötigte Funktionalität. Kein eigener Tracking-Client, keine alternative Experimentdatenbank oder zusätzliche Registry.
+- **MUST EX-02:** Separate verknüpfte Runs für Training, Inferenz, Evaluation, z. B. über Gruppen/Run-/Artefakt-Referenzen. Gespeicherte Predictions unabhängig evaluierbar.
+- **MUST EX-03:** Effektive Konfiguration und Provenance: Modellansatz, Modell/Processor/Revision, Trainingsmethode, Quantisierung, Git-Commit, HF-Dataset-Commit, Split, Seed, Prompt, Few-Shot-Konfiguration und -IDs in verwendeter Reihenfolge, ursprüngliche und effektive Rastergröße, relevante Hyperparameter, Hardware/Device/Backend, Precision, Batch/Accumulation/effective Batch Size, Laufzeit, Speichermetriken, relevante Softwareversionen und Evaluationsprotokoll. Training Loss, Validation Loss (sofern verfügbar), LR, relevante Validierungsmetriken einschließlich primärem Macro-F1 loggen; bei Evaluation sämtliche EV-Metriken und Anzahl gültiger/ungültiger Modellantworten.
+- **MUST EX-04:** Best/Last Checkpoints, Run-Konfigurationen, Predictions und Evaluation lokal erhalten; ausgewählte Heads, Adapter, Predictions, Reports/Visualisierungen in W&B als Artefakte. Keine automatische Publikation von Raw-Logs, vollständigen Basisgewichten, redundanten HF-Daten, allen Zwischencheckpoints oder Geheimnissen.
+- **MUST EX-05:** Konfigurierbare Modi online/offline/disabled. Offline später synchronisierbar, disabled ohne Verlust fachlicher Funktionalität. Tracking-Fehler sichtbar machen, lokale Ergebnisse erhalten. Kosten/Account-Limits vor tatsächlichen Uploads prüfen.
+- **SHOULD EX-06:** Flache verständliche Konfigurationen in experiments/dino, experiments/qwen, experiments/series und protocol.yaml, z. B. Baseline, Zero-/Few-Shot, QLoRA/LoRA. CLI-Overrides nur bei Bedarf, effektive Werte speichern. Keine Konfigurationsvererbung, dynamische Plugin-Registrierung oder konkurrierenden Quellebenen.
+
+Akzeptanz: Training, Inferenz und erneute Evaluation sind anhand konkreter Revisionen und persistierter Ergebnisse nachvollziehbar. Reproduzierbarkeit bedeutet nachvollziehbare und vergleichbare Versuchsbedingungen, nicht bitgenau gleiche Trainingsergebnisse über Geräte und numerische Backends hinweg. Offline und deaktiviertes Tracking benötigen keine Remote-Verbindung; Tests verwenden kleine lokale Daten bzw. Mocks. Online-Veröffentlichung nur mit Autorisierung.
+
+## 14. Historische Forschungsergebnisse (HI)
+
+**MUST HI-01:** Soweit verfügbar, historische PNGs, Annotationen inklusive Unsicherheit, Split-Zuordnungen, Reviews, Predictions, Heads, Adapter, Konfigurationen und Evaluationsergebnisse bewahren. Frühere Zero-Shot, Few-Shot, DINO, QLoRA- und Adapter-off-Bedingungen bleiben nachvollziehbar. Einmalige Konvertierung zulässig, keine permanente Legacy-API oder zusätzliche Migrationsebene. Alte PNGs müssen nicht bitgenau neu erzeugbar sein; Originalartefakte plus erneute Auswertung genügen. Neue Daten müssen reproduzierbar erzeugbar sein.
+
+**MUST HI-02:** Fehlende historische Artefakte als Einschränkung dokumentieren. Lokale Daten anderer Rechner nicht als verfügbar voraussetzen. Keine automatischen Löschungen, Umdeutungen unsicherer Labels oder Überschreiben der einzigen Kopie.
+
+## 15. Entwicklung, Abhängigkeiten und Qualität (QA)
+
+- **MUST QA-01:** Python/uv mit pyproject.toml und uv.lock; Python 3.13 als gewählte Entwicklungsbasis. Nutzung auf Apple Silicon und CUDA-Umgebungen einschließlich geeigneter universitärer GPU-Cluster, ggf. Kaggle; dieselben fachlichen Einstiegspunkte. Tatsächlich kompatible Abhängigkeiten prüfen; neue Pakete nur bei fachlichem Nutzen, nicht benötigte entfernen. Bei Bedarf Entwicklungs-, Review-, Trainings- und plattformspezifische Abhängigkeiten getrennt halten.
+- **SHOULD QA-02:** Pandas, PM4Py, NumPy, Matplotlib, Pillow, PyArrow bei Parquet, Requests bzw. geeignete vorhandene Download-Bibliothek, HF Hub/Datasets bei Bedarf, Gradio, PyTorch, Transformers, PEFT, TRL, unterstützte Quantisierung, SciPy und W&B. pytest/Ruff für Entwicklung. Kein zweiter Dependency-Manager oder duplizierte Paketliste.
+- **MUST QA-03:** Relevante verhaltensorientierte Tests für EL, PI, CR, DS, RV, MT, HW, DI, QW, EV und EX. Normale Suite klein, deterministisch, offline, CPU-fähig; echte Modell-/Hardware- und Integrationstests separat. Keine großen Modell-Downloads, Veränderungen externer Services oder langen Trainingsläufe in normalen Tests. make check führt die vereinbarten nicht-mutierenden Tests/Lint-/Formatprüfungen aus, sobald eingerichtet.
+- **MUST QA-04:** Keine Behauptung erfolgreich ausgeführter Tests oder verfügbarer Backends ohne Nachweis. Befehle und Schnittstellen dokumentieren, wenn sie tatsächlich existieren. Kleine nicht-sensitive Fixtures dürfen getrackt werden; andere Daten/Artefakte nicht.
+- **MUST QA-05:** Kein Weglassen wissenschaftlich notwendiger Tests oder Schutzmechanismen zur Reduktion der Codegröße. Vermeide mehrfaches Validieren derselben intern bereits garantierten Eigenschaft, nicht die fachlich erforderlichen Prüfungen.
+
+## 16. Übergreifende Abnahme
+
+Alle MUST-Anforderungen werden erfüllt oder eine konkrete Abweichung wird ausdrücklich durch den Projektverantwortlichen akzeptiert. SHOULD-Abweichungen werden begründet; COULD-Funktionen sind keine Pflicht.
+
+Abgenommen wird eine funktionierende End-to-End-Pipeline mit überprüften Datenverträgen, verwendbaren Review-Ergebnissen, reproduzierbarer Modellkonfiguration und konsistenter Evaluation. Die Dokumentation muss für alle vier Teammitglieder verständlich sein; die praktische Nutzbarkeit und die Hardware-Tests müssen nachvollziehbar bestätigt sein; nicht verfügbare Hardware oder historische Daten werden als Einschränkung aufgeführt.
+

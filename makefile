@@ -1,13 +1,20 @@
-.PHONY: check ruff cov
+.PHONY: check lint format fix test cov
 
-check:
-	ruff format
-	ruff check --fix
-	pytest
+check: lint test
+	uv run ruff format --check .
 
-ruff: 
-	ruff format
-	ruff check --fix
+lint:
+	uv run ruff check .
+
+format:
+	uv run ruff format .
+
+fix:
+	uv run ruff check --fix .
+	uv run ruff format .
+
+test:
+	uv run pytest
 
 cov:
-	pytest --cov=. --cov-report=term-missing
+	uv run pytest --cov=src --cov-report=term-missing
