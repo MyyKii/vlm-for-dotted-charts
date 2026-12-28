@@ -51,6 +51,28 @@ flowchart TD
 
 CSV, XES and XES.GZ event logs are loaded locally or downloaded via HTTP(S). Pandas and PM4Py are used for in-memory processing, preserving event identities, additional attributes and deterministic ordering. Timestamps are normalized to UTC; timezone-naive timestamps require an explicit source timezone. Invalid required values are rejected rather than silently dropped. Parquet export is optional. Original source files and compressed archives remain unchanged.
 
+After `uv sync`, run Python with `uv run python` to use the event-log functions:
+
+```python
+from dotted_charts.data.event_logs import load_event_log, write_event_log_parquet
+
+log = load_event_log(
+    "data/events.csv",
+    source_group="order-fulfillment",
+    columns={"case_id": "case", "activity": "action", "timestamp": "recorded_at"},
+    source_timezone="Europe/Berlin",
+)
+write_event_log_parquet(log.events, "data/events.parquet")  # Optional
+```
+
+CSV uses UTF-8 and comma-separated fields. Event timestamps use ISO 8601 date and time values. The `columns` mapping uses canonical names as keys and source field names as values. For standard XES, the loader uses the trace `concept:name` for `case_id`, the event `concept:name` for `activity`, and `time:timestamp` for `timestamp`. Trace attributes are prefixed with `case:` for explicit mappings. Supported XES attributes include strings, IDs, dates, integers, floats, booleans and lists. Additional date attributes retain their original text. Unsupported structures and malformed attributes fail with an error identifying the affected element or key.
+
+The table contains `case_id`, `activity`, `timestamp`, `event_id`, and `source_row`, followed by additional attributes. `source_row` is the zero-based event position before sorting. The loader uses a supplied `event_id` or XES `identity:id` when present. Otherwise it derives IDs from `source_row`. The result also records the source reference, SHA-256 of the original file, source-process group, and effective mapping and timezone.
+
+For a URL, pass `download_to` with a new `.csv`, `.xes`, or `.xes.gz` path in an existing directory. Downloads require a valid `Content-Length` and receipt of the full declared body. The loader rejects responses with `Transfer-Encoding`, including `chunked`. The source appears at the destination after streaming and validation succeed.
+
+Optional Parquet export supports the attribute types PyArrow can represent natively. An unsupported attribute fails the export and leaves the destination uncreated. Use `pandas.read_parquet(path, dtype_backend="pyarrow")` when reading nullable integer attributes to preserve their integer values.
+
 Temporal gaps are introduced by shifting events after a selected cutoff. Batches are created by synchronizing eligible events across distinct cases while preserving within-case order. Multiple injections may be combined, provided their final annotations remain correct.
 
 ### Chart Rendering

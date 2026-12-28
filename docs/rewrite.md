@@ -21,7 +21,7 @@ Den Preflight einmal pro Setup durchführen; nach relevanten Änderungen oder in
 
 Die Reihenfolge darf bei begründetem fachlichem Bedarf nach Freigabe angepasst werden. Die IDs verweisen auf requirements.md. Ein Häkchen bedeutet persönliche Abnahme, nicht nur fertigen Code.
 
-- [ ] 1. Minimaler Projektaufbau und Event Logs (A, EL, QA)
+- [x] 1. Minimaler Projektaufbau und Event Logs (A, EL, QA)
 - [ ] 2. Pattern Injection (PI)
 - [ ] 3. Chart Rendering und Annotationen (CR)
 - [ ] 4. Dataset Management und Hugging Face (DS, HI)

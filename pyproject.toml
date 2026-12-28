@@ -22,6 +22,7 @@ dependencies = [
 
     # Event Log Processing
     "pm4py",
+    "lxml",
     "pandas",
     "pyarrow",
     "requests",
