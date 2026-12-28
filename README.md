@@ -134,7 +134,7 @@ Confirmed negative charts and hard-negative regions remain part of the research 
 
 ### Dataset Storage
 
-The proposed private Hugging Face dataset layout is:
+The local dataset and private Hugging Face repository use the same layout:
 
 ```text
 dotted-charts-dataset/
@@ -147,9 +147,17 @@ dotted-charts-dataset/
 └── README.md
 ```
 
-Train, validation and test splits are fixed at source-process-group level to avoid leakage between related charts. Both charts of a pair belong to the same split. Dataset releases are identified by their Hugging Face commit revision. Chart IDs, image dimensions, checksums and annotation coordinates are checked before publication.
+`generate_charts` takes the loaded `EventLog`, an approved source alias, the code commit, and the generation parameters. Pass its results to `write_dataset` with fixed source-group splits and reviewer assignments. `charts.jsonl` has one record per pair or individual control. Its provenance contains zero-based case positions in the full log's sorted case IDs. Replay uses the original source verified by its SHA-256, the stored positions, and the effective recipe. Restore explicit timestamp units with `Timestamp.as_unit()` when recreating the effective cutoffs or centers. For custom source columns, keep the exact load configuration in an authorized location and supply its stable reference as `load_config_ref`.
+
+`load_dataset` validates a local folder offline. Chart IDs, PNG paths, dimensions, hashes, original-pixel boxes, assignments and split consistency are checked. Split leakage also checks decoded RGB pixels, so PNG encoding differences do not hide identical images. Freeze the reviewed HF commit and the evaluation protocol's Git commit before model comparisons. The test split is reserved for final evaluation.
+
+Assign each pair to one of the four reviewers and controls individually. Each reviewer supplies a `reviews/<reviewer>.jsonl` file with a final `approved` or `excluded` decision per assigned chart. An approved review can replace proposed annotations with corrected positives and hard negatives. An approved review with no positives is a confirmed negative. Missing reviews remain open. `consolidate_reviews` validates complete submissions without writing to the source dataset.
+
+For authorized publication, `publish_candidate` requires an initialized private repository with no existing dataset files. It preserves any existing repository README and passes the validated file bytes directly to the SDK. `publish_reviews` uses the same Hub client to load the exact review-base commit and to publish only the new review files. Both calls require the expected parent SHA. Load a published commit with `download_dataset`, or reopen its local folder with `load_dataset`. Use `require_reviewed=True` to require complete reviews and pass `review_base_revision` when checking against a known basis. A review keeps the original basis SHA after the release receives its own commit SHA. A local folder alone does not authenticate its HF origin.
 
 GitHub stores source code, configurations, documentation and small test fixtures. Large datasets, credentials, model weights and generated training artifacts are kept outside the Git repository. Data may only be uploaded to external services when its use and publication are authorized.
+
+Historical artifacts have not been inventoried from an authorized collection. Their availability, including files held on other machines, is unverified. Keep originals and uncertain annotations in their existing archive. Historical uncertainty stays outside new training releases until a separate, authorized review resolves it.
 
 ## Model Approaches
 

@@ -1,0 +1,112 @@
+from io import BytesIO
+
+import pandas as pd
+import pytest
+from matplotlib import rc_context, rcParams
+from PIL import Image
+
+from dotted_charts.data.dataset import Assignments, load_dataset, write_dataset
+from dotted_charts.data.event_logs import load_event_log
+from dotted_charts.data.generate import generate_charts
+from dotted_charts.data.patterns import TemporalGap
+from dotted_charts.rendering.charts import ChartStyle
+
+
+@pytest.mark.parametrize(
+    "ambient_style",
+    [{}, {"axes.grid": True, "text.color": "purple", "font.family": "monospace"}],
+    ids=["default", "changed-style"],
+)
+def test_generated_pair_round_trip_keeps_clean_bytes_and_effective_provenance(
+    tmp_path, ambient_style
+):
+    raw = tmp_path / "private-source.csv"
+    raw.write_text(
+        "case_id,activity,timestamp,secret\n"
+        "private-case-01,start,2025-01-01T10:00:00Z,private-value\n"
+        "private-case-02,end,2025-01-01T11:00:00Z,private-value\n"
+        "private-case-02,finish,2025-01-01T12:00:00Z,private-value\n",
+        encoding="utf-8",
+    )
+    log = load_event_log(raw, source_group="orders")
+    generated = generate_charts(
+        log,
+        generation_id="view-01",
+        source_ref="source-01",
+        git_commit="a" * 40,
+        seed=7,
+        recipe=[TemporalGap("30min", "2025-01-01T11:00:00.000000001Z")],
+        style=ChartStyle(width=321, height=179),
+        natural_gaps=True,
+        window=("2025-01-01T09:00:00Z", "2025-01-01T13:00:00Z"),
+    )
+    root = tmp_path / "dataset"
+    assignments = Assignments(("r1", "r2", "r3", "r4"), {"view-01": "r1"}, {})
+    write_dataset(root, [generated], splits={"orders": "train"}, assignments=assignments)
+    loaded = load_dataset(root)
+
+    (group,) = loaded.groups
+    assert group == generated[0]
+    assert [chart.role for chart in group.charts] == ["original", "modified"]
+    assert group.provenance.case_ordinals == (0, 1)
+    assert group.provenance.source_sha256 == log.source_sha256
+    assert group.provenance.recipe[0]["cutoff"] == "2025-01-01T12:00:00+00:00"
+    assert group.provenance.recipe[0]["cutoff_unit"] == "ns"
+    assert group.provenance.window == ("2025-01-01T09:00:00+00:00", "2025-01-01T13:00:00+00:00")
+    for chart, png in zip(group.charts, generated[1], strict=True):
+        assert (root / chart.path).read_bytes() == png
+        with Image.open(BytesIO(png)) as image:
+            assert image.size == (321, 179)
+    metadata = (root / "charts.jsonl").read_text()
+    assert len(metadata.splitlines()) == 1
+    for private in ("private-case", "private-value", "private-source.csv"):
+        assert private not in metadata
+    assert loaded.reviews == {}
+    provenance = group.provenance
+    step = provenance.recipe[0]
+    original_cases = sorted(log.events["case_id"].unique())
+    with rc_context(ambient_style):
+        before = {key: rcParams[key] for key in ambient_style}
+        _, replayed_pngs = generate_charts(
+            log,
+            generation_id="view-01",
+            source_ref="source-01",
+            git_commit="a" * 40,
+            seed=provenance.seed,
+            recipe=[
+                TemporalGap(
+                    step["duration"], pd.Timestamp(step["cutoff"]).as_unit(step["cutoff_unit"])
+                )
+            ],
+            case_ids=[original_cases[index] for index in provenance.case_ordinals],
+            style=ChartStyle(width=321, height=179),
+            natural_gaps=True,
+            window=provenance.window,
+        )
+        assert {key: rcParams[key] for key in ambient_style} == before
+    assert replayed_pngs == generated[1]
+    with pytest.raises(FileExistsError):
+        write_dataset(root, [generated], splits=loaded.splits, assignments=assignments)
+
+
+def test_custom_source_columns_require_an_approved_configuration_reference(tmp_path):
+    raw = tmp_path / "source.csv"
+    raw.write_text("secret_case,activity,timestamp\na,start,2025-01-01T10:00:00Z\n")
+    log = load_event_log(raw, source_group="orders", columns={"case_id": "secret_case"})
+    config = dict(
+        generation_id="control",
+        source_ref="source-01",
+        git_commit="a" * 40,
+        seed=3,
+        style=ChartStyle(width=321, height=179),
+    )
+    with pytest.raises(ValueError, match="load_config_ref"):
+        generate_charts(log, **config)
+
+    (group, pngs) = generate_charts(log, load_config_ref="approved-mapping-01", **config)
+    assert group.provenance.load_config_ref == "approved-mapping-01"
+    assert group.provenance.source_columns is None
+    assert group.pair_id is None
+    assert len(pngs) == 1
+    assert group.charts[0].role == "control"
+    assert log.events.timestamp.iloc[0] == pd.Timestamp("2025-01-01T10:00:00Z")
