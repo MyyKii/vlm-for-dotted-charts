@@ -1,0 +1,199 @@
+"""Render comparable dotted chart pairs with Matplotlib Agg."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from io import BytesIO
+
+import numpy as np
+import pandas as pd
+from matplotlib import colormaps
+from matplotlib.axes import Axes
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.colors import to_rgb
+from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter, MaxNLocator
+from PIL import Image
+
+from dotted_charts.data.patterns import PatternRegion
+from dotted_charts.rendering.annotations import AnnotationProposal, _propose_annotations
+
+# A binary-exact conversion from integer pixels to inches also works for odd image sizes.
+_DPI = 128
+_PLOT = (0.12, 0.22, 0.78, 0.70)
+_TICKS_PER_SECOND = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}
+
+
+@dataclass(frozen=True)
+class ChartStyle:
+    width: int = 2400
+    height: int = 1200
+    marker_diameter_pt: float = 3.0
+    alpha: float = 0.8
+    palette: Sequence[str] | None = None
+
+
+@dataclass(frozen=True)
+class RenderedChart:
+    png: bytes
+    proposals: tuple[AnnotationProposal, ...]
+
+
+def render_chart_pair(
+    original: pd.DataFrame,
+    modified: pd.DataFrame,
+    *,
+    regions: Sequence[PatternRegion] = (),
+    window: tuple[str | pd.Timestamp, str | pd.Timestamp] | None = None,
+    style: ChartStyle = ChartStyle(),
+    natural_gaps: bool = False,
+    natural_gap_min: str | pd.Timedelta = "30min",
+) -> tuple[RenderedChart, RenderedChart]:
+    """Render two clean PNGs and separate proposals from normalized event tables."""
+    if any(type(size) is not int or size <= 0 for size in (style.width, style.height)):
+        raise ValueError("width and height must be positive integer pixel dimensions")
+    if not np.isfinite(style.marker_diameter_pt) or style.marker_diameter_pt <= 0:
+        raise ValueError("marker_diameter_pt must be finite and positive")
+    if not 0 < style.alpha <= 1:
+        raise ValueError("alpha must be in (0, 1]")
+    starts = original.groupby("case_id", sort=True)["timestamp"].min().sort_values(kind="stable")
+    rows = {case_id: number for number, case_id in enumerate(starts.index, start=1)}
+    if rows.keys() != set(modified["case_id"]):
+        raise ValueError("the chart pair must contain the same cases")
+    colors = _activity_colors(original, modified, style.palette)
+    origin, end = _time_bounds(original, modified, window)
+    span = _elapsed(pd.DatetimeIndex([end]), origin)[0]
+    limits = (0.0, span) if span else (-0.5, 0.5)
+    threshold = pd.Timedelta(natural_gap_min) if natural_gaps else None
+    if threshold is not None and (pd.isna(threshold) or threshold <= pd.Timedelta(0)):
+        raise ValueError("natural_gap_min must be a positive duration")
+
+    def render(frame: pd.DataFrame, injected: Sequence[PatternRegion]) -> RenderedChart:
+        figure = Figure(
+            figsize=(style.width / _DPI, style.height / _DPI), dpi=_DPI, facecolor="white"
+        )
+        canvas = FigureCanvasAgg(figure)
+        ax = figure.add_axes(_PLOT, facecolor="white")
+        radius = canvas.get_renderer().points_to_pixels(style.marker_diameter_pt) / 2
+        if 2 * (radius + 1) >= min(ax.bbox.width, ax.bbox.height):
+            raise ValueError("marker diameter leaves no usable plot area at this resolution")
+        ax.set_xlim(*(_pad_limits(limits, radius + 1, ax.bbox.width) if window is None else limits))
+        ax.set_ylim(*_pad_limits((0.5, max(len(rows), 1) + 0.5), radius + 1, ax.bbox.height))
+        ax.set_xlabel("UTC", fontsize=8)
+        ax.set_ylabel("Case", fontsize=8)
+        ax.tick_params(labelsize=7)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=5 if style.width >= 600 else 3))
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda tick, _: _utc_tick(origin, tick)))
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=6, integer=True, min_n_ticks=1))
+        if not rows:
+            ax.set_yticks([])
+
+        x = _elapsed(pd.DatetimeIndex(frame["timestamp"]), origin)
+        y = frame["case_id"].map(rows).to_numpy()
+        ax.scatter(
+            x,
+            y,
+            c=frame["activity"].map(colors).tolist(),
+            marker="o",
+            s=style.marker_diameter_pt**2,
+            edgecolors="none",
+            linewidths=0,
+            alpha=style.alpha,
+            clip_on=True,
+            zorder=3,
+        )
+        canvas.draw()
+        proposals = ()
+        if injected or threshold is not None:
+            centers = _display_points(ax, x, y)
+
+            def to_pixel_x(times: pd.DatetimeIndex) -> np.ndarray:
+                seconds = _elapsed(times, origin)
+                return _display_points(ax, seconds, np.zeros_like(seconds))[:, 0]
+
+            proposals = _propose_annotations(
+                frame,
+                injected,
+                centers,
+                to_pixel_x,
+                ax.bbox,
+                radius,
+                canvas.get_width_height()[1],
+                threshold,
+            )
+        with BytesIO() as output:
+            Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("RGB").save(
+                output, format="PNG"
+            )
+            return RenderedChart(output.getvalue(), proposals)
+
+    return render(original, ()), render(modified, regions)
+
+
+def _display_points(ax: Axes, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    points = ax.transData.transform(np.column_stack((x, y)))
+    # The affine transform can round an exact window endpoint a fraction of a pixel outside.
+    for limit, edge in zip(ax.get_xlim(), (ax.bbox.x0, ax.bbox.x1), strict=True):
+        points[x == limit, 0] = edge
+    return points
+
+
+def _activity_colors(
+    original: pd.DataFrame, modified: pd.DataFrame, palette: Sequence[str] | None
+) -> dict[str, tuple[float, float, float]]:
+    activities = sorted(set(original["activity"]) | set(modified["activity"]))
+    if palette is None:
+        source = (
+            colormaps["tab20"].colors
+            if len(activities) <= 20
+            else colormaps["turbo"](np.linspace(0, 1, num=len(activities)))
+        )
+    else:
+        source = palette
+    colors = [to_rgb(color) for color in source[: len(activities)]]
+    if len(colors) < len(activities):
+        raise ValueError("palette must provide a color for each activity")
+    if palette is not None and len(activities) <= 256 and len(set(colors)) < len(activities):
+        raise ValueError("palette must provide a distinct color for each activity")
+    return dict(zip(activities, colors, strict=True))
+
+
+def _time_bounds(
+    original: pd.DataFrame,
+    modified: pd.DataFrame,
+    window: tuple[str | pd.Timestamp, str | pd.Timestamp] | None,
+) -> tuple[pd.Timestamp, pd.Timestamp]:
+    if window is None:
+        if original.empty:
+            raise ValueError("an empty chart pair requires an explicit time window")
+        return (
+            min(original["timestamp"].min(), modified["timestamp"].min()),
+            max(original["timestamp"].max(), modified["timestamp"].max()),
+        )
+    start, end = (pd.Timestamp(value) for value in window)
+    if start.tzinfo is None or end.tzinfo is None or start >= end:
+        raise ValueError("window must contain two increasing timezone-aware timestamps")
+    return start.tz_convert("UTC"), end.tz_convert("UTC")
+
+
+def _pad_limits(limits: tuple[float, float], margin: float, pixels: float) -> tuple[float, float]:
+    low, high = limits
+    pad = (high - low) * margin / (pixels - 2 * margin)
+    return low - pad, high + pad
+
+
+def _elapsed(times: pd.DatetimeIndex, origin: pd.Timestamp) -> np.ndarray:
+    # Subtract whole seconds before casting to float to retain submicrosecond differences.
+    scale = _TICKS_PER_SECOND[times.unit]
+    seconds, fraction = np.divmod(times.asi8, scale)
+    origin_scale = _TICKS_PER_SECOND[origin.unit]
+    origin_second, origin_fraction = divmod(int(origin.asm8.view("i8")), origin_scale)
+    return (seconds - origin_second) + (fraction / scale - origin_fraction / origin_scale)
+
+
+def _utc_tick(origin: pd.Timestamp, elapsed: float) -> str:
+    scale = _TICKS_PER_SECOND[origin.unit]
+    second, fraction = divmod(int(origin.asm8.view("i8")), scale)
+    tick_seconds, ns = divmod(round((elapsed + fraction / scale) * 1_000_000_000), 1_000_000_000)
+    stamp = pd.Timestamp(second + tick_seconds, unit="s", tz="UTC")
+    suffix = f".{ns:09d}".rstrip("0") if ns else ""
+    return stamp.strftime("%Y-%m-%d\n%H:%M:%S") + suffix

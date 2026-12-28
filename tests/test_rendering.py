@@ -1,0 +1,262 @@
+from io import BytesIO
+
+import numpy as np
+import pandas as pd
+import pytest
+from PIL import Image
+
+from dotted_charts.data.patterns import Batching, PatternRegion, TemporalGap, inject_patterns
+from dotted_charts.rendering.annotations import draw_overlay
+from dotted_charts.rendering.charts import ChartStyle, render_chart_pair
+
+_START = pd.Timestamp("2025-01-01T00:00:00Z")
+_STYLE = ChartStyle(width=401, height=241, marker_diameter_pt=5, alpha=1, palette=("red", "blue"))
+
+
+def _at(minutes):
+    return _START + pd.Timedelta(minutes=minutes)
+
+
+def _events(*rows):
+    frame = pd.DataFrame(rows, columns=["case_id", "event_id", "minute", "activity"])
+    frame["timestamp"] = _START + pd.to_timedelta(frame.pop("minute"), unit="min")
+    frame["source_row"] = range(len(frame))
+    return frame.sort_values(["case_id", "timestamp", "source_row"], ignore_index=True)
+
+
+def _pixels(png):
+    with Image.open(BytesIO(png)) as image:
+        return np.asarray(image.convert("RGB"))
+
+
+def _ink_box(png, color):
+    pixels = _pixels(png)
+    channel, other = (0, 2) if color == "red" else (2, 0)
+    rows, cols = np.where(pixels[:, :, channel] > pixels[:, :, other].astype(int) + 32)
+    return (cols.min(), rows.min(), cols.max() + 1, rows.max() + 1)
+
+
+def test_pair_uses_shared_time_scale_colors_and_case_order_from_original():
+    events = _events(("z-early", "e", 10, "A"), ("a-late", "l", 50, "B"))
+    modified = events.copy()
+    modified.loc[modified.event_id == "l", "timestamp"] = _at(80)
+
+    left, right = render_chart_pair(events, modified, style=_STYLE)
+
+    assert _pixels(left.png).shape == _pixels(right.png).shape == (241, 401, 3)
+    assert _ink_box(left.png, "red") == _ink_box(right.png, "red")
+    early, late, moved = (
+        _ink_box(left.png, "red"),
+        _ink_box(left.png, "blue"),
+        _ink_box(right.png, "blue"),
+    )
+    assert early[0] < late[0] < moved[0]
+    assert early[1] > late[1] == moved[1]
+
+
+def test_window_retains_rows_and_colors_when_some_cases_are_absent():
+    events = _events(("early", "e", 0, "A"), ("late", "l", 20, "B"))
+    modified = events.copy()
+    modified.loc[modified.event_id == "e", "timestamp"] = _at(22)
+    left, right = render_chart_pair(events, modified, window=(_at(18), _at(24)), style=_STYLE)
+
+    assert _ink_box(left.png, "blue") == _ink_box(right.png, "blue")
+    assert _ink_box(right.png, "red")[1] > _ink_box(right.png, "blue")[1]
+
+
+def test_pair_renders_257_activities_with_consistent_colors():
+    events = _events(*(("a", f"e{i}", i, f"activity-{i:03d}") for i in range(257)))
+    modified = events.copy()
+    modified.loc[modified.event_id == "e256", "timestamp"] = _at(259)
+    left, right = render_chart_pair(
+        events, modified, window=(_at(-1), _at(260)), style=ChartStyle(width=1801, height=241)
+    )
+    original_pixels, modified_pixels = _pixels(left.png), _pixels(right.png)
+
+    # Only the last marker moves, near the right edge of the shared plot.
+    np.testing.assert_array_equal(original_pixels[:, :1500], modified_pixels[:, :1500])
+    assert not np.array_equal(original_pixels, modified_pixels)
+    assert np.ptp(original_pixels[:, :1500].astype(int), axis=2).max() > 50
+
+
+def test_default_png_size_and_empty_window():
+    events = _events(("a", "one", 0, "A"))
+    left, right = render_chart_pair(events, events, window=(_at(10), _at(20)))
+
+    assert _pixels(left.png).shape == (1200, 2400, 3)
+    assert left == right
+    assert left.proposals == ()
+
+
+def test_submicrosecond_window_separates_distinct_events():
+    events = _events(("a", "one", 0, "A"), ("a", "two", 0, "B"))
+    events["timestamp"] = pd.DatetimeIndex([_START, _START + pd.Timedelta("1ns")]).as_unit("ns")
+    chart, _ = render_chart_pair(
+        events, events, window=(_START, _START + pd.Timedelta("2ns")), style=_STYLE
+    )
+
+    assert _ink_box(chart.png, "blue")[0] - _ink_box(chart.png, "red")[2] > 100
+
+
+def test_batch_box_encloses_the_actual_png_marker_pixels():
+    events = _events(
+        ("a", "a0", 0, "A"), ("a", "a1", 70, "B"), ("b", "b0", 5, "A"), ("b", "b1", 90, "B")
+    )
+    run = inject_patterns(events, [Batching(2, 2, center=_at(50))], seed=2)
+    _, chart = render_chart_pair(run.original, run.modified, regions=run.regions, style=_STYLE)
+
+    (proposal,) = chart.proposals
+    assert proposal.kind == "batching"
+    assert proposal.issues == ()
+    assert proposal.bbox == pytest.approx(_ink_box(chart.png, "blue"), abs=1)
+
+
+def test_gap_uses_injected_width_and_flags_a_crop_with_one_visible_flank():
+    events = _events(("c", "before", 0, "A"), ("c", "after", 20, "B"))
+    run = inject_patterns(events, [TemporalGap("20min", _at(20))], seed=1)
+    baseline, full = render_chart_pair(
+        run.original, run.modified, regions=run.regions, window=(_at(-5), _at(45)), style=_STYLE
+    )
+    _, partial = render_chart_pair(
+        run.original, run.modified, regions=run.regions, window=(_at(25), _at(45)), style=_STYLE
+    )
+    _, missing = render_chart_pair(
+        run.original, run.modified, regions=run.regions, window=(_at(25), _at(35)), style=_STYLE
+    )
+
+    assert baseline.proposals == ()
+    (gap,) = full.proposals
+    assert gap.issues == ()
+    after_box = _ink_box(full.png, "blue")
+    before_box = _ink_box(full.png, "red")
+    x_min, y_min, x_max, y_max = gap.bbox
+    assert x_max == pytest.approx((after_box[0] + after_box[2]) / 2, abs=1)
+    assert x_max - x_min == pytest.approx((after_box[0] - before_box[0]) / 2, abs=2)
+    assert y_min < after_box[1] < after_box[3] < y_max
+    (clipped,) = partial.proposals
+    assert clipped.bbox is not None
+    assert set(clipped.issues) == {"clipped", "insufficient_context"}
+    assert missing.proposals[0].bbox is None
+
+
+def test_batch_counts_visible_caps_but_requires_two_visible_cases():
+    events = _events(
+        ("a", "a0", 0, "A"),
+        ("a", "a1", 40, "B"),
+        ("b", "b0", 2, "A"),
+        ("b", "b1", 41, "B"),
+        ("c", "c0", 3, "A"),
+        ("c", "c1", 46, "B"),
+    )
+    batch = PatternRegion("batching", _at(40), _at(46), ("a1", "b1", "c1"), (1,))
+    _, partial = render_chart_pair(
+        events, events, regions=[batch], window=(_at(40.01), _at(42)), style=_STYLE
+    )
+    _, sparse = render_chart_pair(
+        events, events, regions=[batch], window=(_at(40.5), _at(42)), style=_STYLE
+    )
+    _, outside = render_chart_pair(
+        events, events, regions=[batch], window=(_at(10), _at(20)), style=_STYLE
+    )
+
+    (visible,) = partial.proposals
+    assert visible.issues == ("clipped",)
+    assert visible.bbox == pytest.approx(_ink_box(partial.png, "blue"), abs=1)
+    assert sparse.proposals[0].bbox is None
+    assert set(sparse.proposals[0].issues) == {"clipped", "insufficient_context"}
+    assert outside.proposals[0].bbox is None
+    assert outside.proposals[0].issues == ("out_of_view",)
+
+
+def test_batch_marker_cap_remains_visible_above_the_frame_and_is_clipped():
+    events = _events(
+        ("a", "a0", 0, "B"),
+        ("a", "a1", 40, "A"),
+        ("b", "b0", 3, "A"),
+        ("b", "b1", 41, "B"),
+    )
+    batch = PatternRegion("batching", _at(40), _at(41), ("a1", "b1"), (1,))
+    _, chart = render_chart_pair(
+        events, events, regions=[batch], window=(_at(40.023), _at(42)), style=_STYLE
+    )
+
+    (proposal,) = chart.proposals
+    assert proposal.issues == ("clipped",)
+    red, blue = _ink_box(chart.png, "red"), _ink_box(chart.png, "blue")
+    assert red[0] == proposal.bbox[0]
+    assert red[2] - red[0] <= 2  # A visible sliver, not an unclipped marker.
+    assert proposal.bbox == pytest.approx((red[0], blue[1], blue[2], red[3]), abs=1)
+
+
+def test_natural_gaps_use_consecutive_visible_times_and_a_configurable_threshold():
+    events = _events(
+        ("a", "one", 0, "A"), ("a", "two", 29, "A"), ("b", "three", 29, "A"), ("b", "four", 59, "B")
+    )
+    left, right = render_chart_pair(events, events, natural_gaps=True, style=_STYLE)
+    shorter, _ = render_chart_pair(
+        events, events, natural_gaps=True, natural_gap_min="29min", style=_STYLE
+    )
+    cropped, _ = render_chart_pair(
+        events, events, natural_gaps=True, window=(_at(30), _at(65)), style=_STYLE
+    )
+    disabled, _ = render_chart_pair(events, events, style=_STYLE)
+
+    (natural,) = left.proposals
+    assert natural.kind == "temporal_gap"
+    assert natural.origin == "natural"
+    assert natural.issues == ()
+    assert natural.bbox is not None
+    assert left == right
+    assert len(shorter.proposals) == 2
+    assert cropped.proposals == disabled.proposals == ()
+    assert disabled.png == left.png
+
+
+def test_window_end_counts_as_a_visible_natural_gap_boundary():
+    end = _START + pd.Timedelta(seconds=29)
+    events = _events(("a", "one", 0, "A"), ("b", "two", 1, "B"))
+    events.loc[events.event_id == "two", "timestamp"] = end
+    chart, _ = render_chart_pair(
+        events,
+        events,
+        window=(_START, end),
+        natural_gaps=True,
+        natural_gap_min="29s",
+        style=ChartStyle(width=317, height=241),
+    )
+
+    (proposal,) = chart.proposals
+    assert proposal.bbox is not None
+    assert proposal.issues == ()
+
+
+def test_injected_gap_suppresses_duplicate_only_in_modified_chart_and_overlay_is_separate():
+    events = _events(("a", "before", 0, "A"), ("a", "after", 35, "B"))
+    run = inject_patterns(events, [TemporalGap("20min", _at(35))], seed=2)
+    left, right = render_chart_pair(
+        run.original, run.modified, regions=run.regions, natural_gaps=True, style=_STYLE
+    )
+    _, clean = render_chart_pair(run.original, run.modified, style=_STYLE)
+
+    assert [proposal.origin for proposal in left.proposals] == ["natural"]
+    assert [proposal.origin for proposal in right.proposals] == ["injected"]
+    assert right.png == clean.png
+    overlay = draw_overlay(right.png, right.proposals)
+    assert not np.array_equal(_pixels(overlay), _pixels(right.png))
+    assert right.png == clean.png
+
+
+def test_injected_gap_without_a_box_does_not_suppress_a_visible_natural_gap():
+    events = _events(("a", "before", 0, "A"), ("a", "after", 35, "B"))
+    run = inject_patterns(events, [TemporalGap("1s", _at(35))], seed=2)
+
+    _, chart = render_chart_pair(
+        run.original, run.modified, regions=run.regions, natural_gaps=True, style=_STYLE
+    )
+
+    injected, natural = chart.proposals
+    assert injected.origin == "injected"
+    assert injected.bbox is None
+    assert injected.issues == ("insufficient_context",)
+    assert natural.origin == "natural"
+    assert natural.bbox is not None

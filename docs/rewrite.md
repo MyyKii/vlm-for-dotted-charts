@@ -23,7 +23,7 @@ Die Reihenfolge darf bei begründetem fachlichem Bedarf nach Freigabe angepasst 
 
 - [x] 1. Minimaler Projektaufbau und Event Logs (A, EL, QA)
 - [x] 2. Pattern Injection (PI)
-- [ ] 3. Chart Rendering und Annotationen (CR)
+- [x] 3. Chart Rendering und Annotationen (CR)
 - [ ] 4. Dataset Management und Hugging Face (DS, HI)
 - [ ] 5. Gradio Review Dashboard (RV, DS)
 - [ ] 6. Gemeinsame Bild- und Vorhersageschnittstellen (MT-01 bis MT-03)

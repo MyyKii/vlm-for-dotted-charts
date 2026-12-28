@@ -1,0 +1,171 @@
+"""Derive provisional pattern boxes from the rendered plot and visible markers."""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from io import BytesIO
+from itertools import pairwise
+from math import ceil, floor
+from typing import Literal
+
+import numpy as np
+import pandas as pd
+from matplotlib.transforms import Bbox
+from PIL import Image, ImageDraw
+
+from dotted_charts.data.patterns import PatternRegion
+
+Box = tuple[int, int, int, int]
+_Issue = Literal["clipped", "out_of_view", "insufficient_context"]
+
+
+@dataclass(frozen=True)
+class AnnotationProposal:
+    kind: Literal["temporal_gap", "batching"]
+    origin: Literal["injected", "natural"]
+    bbox: Box | None
+    issues: tuple[_Issue, ...] = ()
+
+
+def draw_overlay(png: bytes, proposals: Sequence[AnnotationProposal]) -> bytes:
+    """Draw proposal boxes on a copy of the clean image for inspection."""
+    with Image.open(BytesIO(png)) as image, BytesIO() as output:
+        overlay = image.convert("RGB")
+        draw = ImageDraw.Draw(overlay)
+        for proposal in proposals:
+            if proposal.bbox is not None:
+                left, top, right, bottom = proposal.bbox
+                color = "#d73027" if proposal.kind == "temporal_gap" else "#542788"
+                draw.rectangle((left, top, right - 1, bottom - 1), outline=color, width=2)
+        overlay.save(output, format="PNG")
+        return output.getvalue()
+
+
+def _propose_annotations(
+    events: pd.DataFrame,
+    regions: Sequence[PatternRegion],
+    centers: np.ndarray,
+    to_pixel_x: Callable[[pd.DatetimeIndex], np.ndarray],
+    plot: Bbox,
+    radius: float,
+    height: int,
+    natural_gap_min: pd.Timedelta | None,
+) -> tuple[AnnotationProposal, ...]:
+    x = centers[:, 0]
+    proposals = []
+    visible_injected_gaps = []
+    if regions:
+        # Case rows leave room for the full marker height. Only the time window cuts circles.
+        distance = np.maximum(0, np.maximum(plot.x0 - x, x - plot.x1))
+        visible = distance < radius
+        event_index = pd.Index(events["event_id"])
+        for region in regions:
+            rows = event_index.get_indexer(region.event_ids)
+            if (rows < 0).any():
+                raise ValueError(
+                    "a pattern region references event IDs absent from the modified chart"
+                )
+            visible_rows = rows[visible[rows]]
+            if region.kind == "batching":
+                proposal = _batch_proposal(
+                    events, rows, visible_rows, centers, distance, radius, plot, height
+                )
+            else:
+                flank_times = events["timestamp"].iloc[visible_rows]
+                left, right = to_pixel_x(pd.DatetimeIndex([region.start, region.end]))
+                proposal = _gap_proposal(
+                    left,
+                    right,
+                    plot,
+                    height,
+                    "injected",
+                    bool((flank_times < region.start).any()),
+                    bool((flank_times >= region.end).any()),
+                )
+                if natural_gap_min is not None and proposal.bbox is not None:
+                    visible_injected_gaps.append(region)
+            proposals.append(proposal)
+
+    if natural_gap_min is not None:
+        visible_times = pd.DatetimeIndex(
+            events.loc[(x >= plot.x0) & (x <= plot.x1), "timestamp"].unique()
+        ).sort_values()
+        ns_per_tick = pd.Timedelta(1, unit=visible_times.unit).value
+        min_ns = (
+            int(natural_gap_min.asm8.view("i8")) * pd.Timedelta(1, unit=natural_gap_min.unit).value
+        )
+        for index, (before, after) in enumerate(pairwise(visible_times.asi8)):
+            if (int(after) - int(before)) * ns_per_tick < min_ns:
+                continue
+            neighbors = visible_times[index : index + 2]
+            start, end = neighbors
+            if any(start < gap.end and gap.start < end for gap in visible_injected_gaps):
+                continue
+            left, right = to_pixel_x(neighbors)
+            proposals.append(_gap_proposal(left, right, plot, height, "natural", True, True))
+    return tuple(proposals)
+
+
+def _gap_proposal(
+    left: float,
+    right: float,
+    plot: Bbox,
+    height: int,
+    origin: Literal["injected", "natural"],
+    before: bool,
+    after: bool,
+) -> AnnotationProposal:
+    if right <= plot.x0 or left >= plot.x1:
+        return AnnotationProposal("temporal_gap", origin, None, ("out_of_view",))
+    issues: list[_Issue] = []
+    if left < plot.x0 or right > plot.x1:
+        issues.append("clipped")
+    left, right = max(left, plot.x0), min(right, plot.x1)
+    resolvable = right - left >= 1
+    if not (before and after and resolvable):
+        issues.append("insufficient_context")
+    box = (
+        _png_box(left, plot.y0, right, plot.y1, height)
+        if resolvable and (before or after)
+        else None
+    )
+    return AnnotationProposal("temporal_gap", origin, box, tuple(issues))
+
+
+def _batch_proposal(
+    events: pd.DataFrame,
+    rows: np.ndarray,
+    visible_rows: np.ndarray,
+    centers: np.ndarray,
+    distance: np.ndarray,
+    radius: float,
+    plot: Bbox,
+    height: int,
+) -> AnnotationProposal:
+    if not len(visible_rows):
+        return AnnotationProposal("batching", "injected", None, ("out_of_view",))
+    x, y = centers[visible_rows].T
+    left, right = x.min() - radius, x.max() + radius
+    issues: list[_Issue] = []
+    if len(visible_rows) < len(rows) or left < plot.x0 or right > plot.x1:
+        issues.append("clipped")
+    if events["case_id"].iloc[visible_rows].nunique() < 2:
+        return AnnotationProposal("batching", "injected", None, (*issues, "insufficient_context"))
+
+    # When a center lies outside the plot, the visible cap is shorter than the full circle.
+    half_height = np.sqrt(radius**2 - distance[visible_rows] ** 2)
+    box = _png_box(
+        max(left, plot.x0),
+        (y - half_height).min(),
+        min(right, plot.x1),
+        (y + half_height).max(),
+        height,
+    )
+    if box is None:
+        issues.append("insufficient_context")
+    return AnnotationProposal("batching", "injected", box, tuple(issues))
+
+
+def _png_box(left: float, bottom: float, right: float, top: float, height: int) -> Box | None:
+    if left >= right or bottom >= top:
+        return None
+    return floor(left), floor(height - top), ceil(right), ceil(height - bottom)

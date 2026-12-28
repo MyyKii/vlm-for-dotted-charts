@@ -102,6 +102,23 @@ Omitting case selection uses all cases. Set `case_ids` for an explicit selection
 
 Model input images remain free of annotation overlays. Overlays are generated separately for review and qualitative evaluation.
 
+Render the result of pattern injection directly in memory:
+
+```python
+from dotted_charts.rendering.charts import render_chart_pair
+
+original_chart, modified_chart = render_chart_pair(
+    result.original,
+    result.modified,
+    regions=result.regions,
+    natural_gaps=True,
+)
+```
+
+Each result contains clean PNG bytes in `.png` and unconfirmed annotations in `.proposals`. A `window=(start, end)` with timezone-aware endpoints keeps every selected case row and its original number. Cases are ordered from earliest at the bottom to latest at the top, based on the original log. Use `ChartStyle` to set the pixel dimensions, marker diameter in points, alpha, or activity palette. The default color scale is shared within the pair and can reuse colors for large activity sets.
+
+Proposal boxes use original PNG pixels with the top-left origin and exclusive right and bottom edges. A gap with only one visible flank can retain a flagged box. A batch needs visible contributing markers from at least two cases. Proposals without enough visible evidence can carry a reason and no box. Visibility uses the marker footprint in the plot, so coincident markers are considered geometrically visible. Natural-gap proposals are off by default. When enabled, set `natural_gap_min` to override the 30-minute threshold. An overlapping injected gap suppresses a natural proposal only if the injected proposal has a box. `draw_overlay(png, proposals)` in `dotted_charts.rendering.annotations` returns a separate image for inspection.
+
 ### Human-in-the-loop Review
 
 Four team members review assigned chart pairs in a local Gradio application:
