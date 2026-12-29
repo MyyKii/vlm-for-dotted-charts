@@ -189,7 +189,7 @@ Save a JSON configuration for your dataset. Replace `GIT_HEAD` with the full out
 
 - Sources accept `columns`, `source_timezone` and `download_to` as in `load_event_log()`. Relative source and download paths are resolved from the JSON directory.
 - Jobs accept `case_ids` or `case_count`, optional `case_start_window` and `case_event_window` for selection, a separate `window` for rendering, and `style` fields `width`, `height`, `marker_diameter_pt`, `alpha` and `palette`. Use `load_config_ref` with custom source-column mappings. Use two timezone-aware ISO 8601 strings for each time window. Omit `window` to render the full chart.
-- The recipe is applied in order. A gap accepts `duration` and optional `cutoff`; batching accepts `size`, `min_size`, optional `jitter`, `center`, `max_shift` and `injection_window`. An empty or omitted recipe produces one control. Choose case counts and pattern parameters that the source log can support.
+- The recipe is applied in order. A gap accepts `duration`, optional `cutoff` and optional half-open `injection_window`; batching accepts `size`, `min_size`, optional `jitter`, `center`, `max_shift` and `injection_window`. An empty or omitted recipe produces one control. Choose case counts and pattern parameters that the source log can support.
 
 ```sh
 mkdir -p datasets

@@ -1,0 +1,296 @@
+{
+  "git_commit": "bade3feb74581d5c8b809aa0540f432aed65eecf",
+  "sources": {
+    "bpic2012": {
+      "source": "../../data/raw/BPI_Challenge_2012.xes.gz",
+      "source_group": "bpic2012"
+    }
+  },
+  "jobs": [
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "gap-6h-30min",
+      "seed": 42,
+      "case_count": 100,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T14:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T14:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.8
+      },
+      "natural_gaps": true,
+      "recipe": [
+        {
+          "kind": "temporal_gap",
+          "duration": "30min",
+          "injection_window": [
+            "2011-10-17T09:00:00Z",
+            "2011-10-17T13:00:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "gap-24h-1h",
+      "seed": 42,
+      "case_count": 250,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.5
+      },
+      "natural_gaps": true,
+      "recipe": [
+        {
+          "kind": "temporal_gap",
+          "duration": "1h",
+          "injection_window": [
+            "2011-10-17T08:00:00Z",
+            "2011-10-17T16:30:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "gap-24h-2h",
+      "seed": 42,
+      "case_count": 250,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.5
+      },
+      "natural_gaps": true,
+      "recipe": [
+        {
+          "kind": "temporal_gap",
+          "duration": "2h",
+          "injection_window": [
+            "2011-10-17T08:00:00Z",
+            "2011-10-17T16:30:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "gap-72h-4h",
+      "seed": 42,
+      "case_count": 500,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.0
+      },
+      "natural_gaps": true,
+      "recipe": [
+        {
+          "kind": "temporal_gap",
+          "duration": "4h",
+          "injection_window": [
+            "2011-10-18T08:00:00Z",
+            "2011-10-18T17:00:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "batch-24h-30",
+      "seed": 42,
+      "case_count": 250,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.5
+      },
+      "natural_gaps": true,
+      "recipe": [
+        {
+          "kind": "batching",
+          "size": 30,
+          "min_size": 30,
+          "jitter": "30s",
+          "max_shift": "1h",
+          "injection_window": [
+            "2011-10-17T09:00:00Z",
+            "2011-10-17T16:30:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "batch-24h-50",
+      "seed": 42,
+      "case_count": 250,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.5
+      },
+      "natural_gaps": true,
+      "recipe": [
+        {
+          "kind": "batching",
+          "size": 50,
+          "min_size": 50,
+          "jitter": "2min",
+          "max_shift": "1h",
+          "injection_window": [
+            "2011-10-17T09:00:00Z",
+            "2011-10-17T16:30:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "batch-72h-50",
+      "seed": 42,
+      "case_count": 500,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.0
+      },
+      "natural_gaps": true,
+      "recipe": [
+        {
+          "kind": "batching",
+          "size": 50,
+          "min_size": 50,
+          "jitter": "2min",
+          "max_shift": "2h",
+          "injection_window": [
+            "2011-10-18T09:00:00Z",
+            "2011-10-18T17:00:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "combined-24h",
+      "seed": 42,
+      "case_count": 250,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.5
+      },
+      "natural_gaps": true,
+      "recipe": [
+        {
+          "kind": "temporal_gap",
+          "duration": "1h",
+          "injection_window": [
+            "2011-10-17T09:00:00Z",
+            "2011-10-17T12:00:00Z"
+          ]
+        },
+        {
+          "kind": "batching",
+          "size": 30,
+          "min_size": 30,
+          "jitter": "30s",
+          "max_shift": "1h",
+          "injection_window": [
+            "2011-10-17T13:00:00Z",
+            "2011-10-17T17:30:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "control-24h",
+      "seed": 43,
+      "case_count": 250,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.5
+      },
+      "natural_gaps": true,
+      "recipe": []
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "control-72h",
+      "seed": 43,
+      "case_count": 500,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.0
+      },
+      "natural_gaps": true,
+      "recipe": []
+    }
+  ],
+  "splits": {
+    "bpic2012": "train"
+  }
+}

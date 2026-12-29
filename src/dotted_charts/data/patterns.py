@@ -17,6 +17,7 @@ TimeWindow = tuple[str | pd.Timestamp, str | pd.Timestamp]
 class TemporalGap:
     duration: str | pd.Timedelta
     cutoff: str | pd.Timestamp | None = None
+    injection_window: TimeWindow | None = None
 
 
 @dataclass(frozen=True)
@@ -203,7 +204,8 @@ def _prepare_recipe(
                 if pd.isna(duration) or duration <= pd.Timedelta(0):
                     raise ValueError("gap duration must be positive")
                 position = _utc_parameter(step.cutoff)
-                steps.append(TemporalGap(duration, position))
+                window = _utc_window(step.injection_window, "injection_window")
+                steps.append(TemporalGap(duration, position, window))
             elif isinstance(step, Batching):
                 duration = pd.Timedelta(step.jitter)
                 if pd.isna(duration) or duration < pd.Timedelta(0):
@@ -286,22 +288,40 @@ def _inject_gap(
 ) -> tuple[_Gap, int]:
     if not len(times):
         raise ValueError("gap requires events on both sides of the cutoff")
+    duration = _ticks(step.duration, unit)
+    window_bounds = None
+    if step.injection_window is not None:
+        win_start, win_end = step.injection_window
+        window_bounds = (_ticks(win_start, unit), _ticks(win_end, unit) - 1)
     if step.cutoff is None:
         event_times = np.unique(times)
-        if len(event_times) < 2:
-            raise ValueError("gap requires at least two distinct event times")
-        start = int(rng.choice(event_times[1:]))
+        if window_bounds is not None:
+            window_start, window_end = window_bounds
+            in_window = event_times[(event_times >= window_start) & (event_times <= window_end)]
+            candidates = in_window[1:]
+            candidates = candidates[candidates <= window_end - duration]
+            if not len(candidates):
+                raise ValueError(
+                    "no gap cutoff within injection_window leaves events on both sides of the gap"
+                )
+        else:
+            if len(event_times) < 2:
+                raise ValueError("gap requires at least two distinct event times")
+            candidates = event_times[1:]
+        start = int(rng.choice(candidates))
         last = int(event_times[-1])
         suffix = times >= start
     else:
-        suffix = times >= _ticks(step.cutoff, unit)
+        requested = _ticks(step.cutoff, unit)
+        if window_bounds is not None and not window_bounds[0] <= requested <= window_bounds[1]:
+            raise ValueError("gap cutoff is outside the configured injection_window")
+        suffix = times >= requested
         start = int(np.min(times, where=suffix, initial=_MAX_TICK))
         last = int(times.max())
 
     moved = np.count_nonzero(suffix)
     if not 0 < moved < len(times):
         raise ValueError("gap requires events on both sides of the cutoff")
-    duration = _ticks(step.duration, unit)
     if last + duration > _MAX_TICK:
         raise ValueError("gap shift exceeds the timestamp range")
     np.add(times, duration, out=times, where=suffix)

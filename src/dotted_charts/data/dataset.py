@@ -570,11 +570,19 @@ def _validate_step(step: dict) -> None:
         raise ValueError("invalid effective recipe entry")
     kind = step.get("kind")
     common = {"kind", "moved_count"}
+    gap_fields = common | {"duration", "cutoff", "cutoff_unit"}
     batch_fields = common | {"size", "min_size", "jitter", "center", "center_unit"}
-    if kind == "temporal_gap" and step.keys() == common | {"duration", "cutoff", "cutoff_unit"}:
+
+    if kind == "temporal_gap" and gap_fields <= step.keys() <= gap_fields | {
+        "injection_window",
+    }:
         position = "cutoff"
         if _duration(step["duration"]) <= pd.Timedelta(0):
             raise ValueError("invalid effective gap duration")
+        if "injection_window" in step:
+            start, end = _validate_utc_window(step["injection_window"], "injection_window")
+            if not start <= _utc_time(step["cutoff"]) < end:
+                raise ValueError("effective gap cutoff must be within injection_window")
     elif kind == "batching" and batch_fields <= step.keys() <= batch_fields | {
         "max_shift",
         "injection_window",

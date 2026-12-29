@@ -74,15 +74,18 @@ def generate_charts(
     for applied in injected.effective_recipe:
         step = applied.parameters
         if isinstance(step, TemporalGap):
-            effective_recipe.append(
-                {
-                    "kind": "temporal_gap",
-                    "duration": step.duration.isoformat(),
-                    "cutoff": step.cutoff.isoformat(),
-                    "cutoff_unit": step.cutoff.unit,
-                    "moved_count": int(applied.moved_count),
-                }
-            )
+            gap = {
+                "kind": "temporal_gap",
+                "duration": step.duration.isoformat(),
+                "cutoff": step.cutoff.isoformat(),
+                "cutoff_unit": step.cutoff.unit,
+                "moved_count": int(applied.moved_count),
+            }
+            if step.injection_window is not None:
+                gap["injection_window"] = [
+                    endpoint.isoformat() for endpoint in step.injection_window
+                ]
+            effective_recipe.append(gap)
         else:
             batch = {
                 "kind": "batching",

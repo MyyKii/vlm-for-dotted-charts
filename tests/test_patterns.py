@@ -430,6 +430,65 @@ def test_gap_can_refine_the_resolution_of_a_loaded_event_log(tmp_path):
     assert_frame_equal(result.original, events)
 
 
+def test_seeded_gap_injection_window_keeps_full_gap_and_flanks_inside_window():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 10),
+        ("a", "a2", 14),
+        ("b", "b0", 12),
+        ("b", "b1", 18),
+        ("b", "b2", 30),
+    )
+    window = (_at(10), _at(20))
+    recipe = [TemporalGap("4s", injection_window=window)]
+    result = inject_patterns(events, recipe, seed=3)
+    replay = inject_patterns(events, recipe, seed=3)
+
+    assert_frame_equal(result.modified, replay.modified)
+    (region,) = result.regions
+    cutoff = result.effective_recipe[0].parameters.cutoff
+    assert window[0] <= cutoff < window[1]
+    assert window[0] <= region.start < region.end < window[1]
+    assert any(window[0] <= t < region.start for t in result.modified["timestamp"])
+    assert any(region.end <= t < window[1] for t in result.modified["timestamp"])
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 7, 42])
+def test_seeded_gap_injection_window_accounts_for_duration(seed):
+    events = _events(("a", "a0", 0), ("a", "a1", 10), ("a", "a2", 12), ("b", "b0", 18))
+    window = (_at(10), _at(20))
+    result = inject_patterns(events, [TemporalGap("7s", injection_window=window)], seed=seed)
+
+    assert result.effective_recipe[0].parameters.cutoff == _at(12)
+    (region,) = result.regions
+    assert (region.start, region.end) == (_at(12), _at(19))
+
+
+def test_gap_injection_window_rejects_infeasible_duration_and_out_of_window_cutoff():
+    events = _events(("a", "a0", 0), ("a", "a1", 10), ("a", "a2", 14), ("b", "b0", 30))
+    window = (_at(10), _at(20))
+
+    with pytest.raises(ValueError, match="step 1"):
+        inject_patterns(events, [TemporalGap("6s", injection_window=window)], seed=3)
+    with pytest.raises(ValueError, match="step 1.*window"):
+        inject_patterns(events, [TemporalGap("2s", cutoff=_at(9), injection_window=window)], seed=3)
+    with pytest.raises(ValueError, match="step 1.*window"):
+        inject_patterns(
+            events, [TemporalGap("2s", cutoff=_at(20), injection_window=window)], seed=3
+        )
+
+
+def test_manual_gap_cutoff_inside_injection_window_succeeds():
+    events = _events(("a", "a0", 0), ("a", "a1", 10), ("a", "a2", 14), ("b", "b0", 30))
+    window = (_at(10), _at(20))
+    result = inject_patterns(
+        events, [TemporalGap("2s", cutoff=_at(14), injection_window=window)], seed=3
+    )
+
+    assert result.effective_recipe[0].parameters.cutoff == _at(14)
+    assert result.effective_recipe[0].parameters.injection_window == window
+
+
 def test_effective_recipe_replays_a_seeded_combination_on_the_selected_cases():
     events = _events(
         ("a", "a0", 0),

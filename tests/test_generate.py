@@ -109,3 +109,34 @@ def test_custom_source_columns_require_an_approved_configuration_reference(tmp_p
     assert len(pngs) == 1
     assert group.charts[0].role == "control"
     assert log.events.timestamp.iloc[0] == pd.Timestamp("2025-01-01T10:00:00Z")
+
+
+def test_temporal_gap_injection_window_is_recorded_in_effective_provenance(tmp_path):
+    raw = tmp_path / "source.csv"
+    raw.write_text(
+        "case_id,activity,timestamp\n"
+        "a,start,2025-01-01T09:00:00Z\n"
+        "a,mid,2025-01-01T10:00:00Z\n"
+        "b,work,2025-01-01T10:30:00Z\n"
+        "b,end,2025-01-01T12:00:00Z\n",
+        encoding="utf-8",
+    )
+    log = load_event_log(raw, source_group="orders")
+    window = ("2025-01-01T10:00:00Z", "2025-01-01T11:30:00Z")
+    group, _ = generate_charts(
+        log,
+        generation_id="gap-window",
+        source_ref="source-01",
+        git_commit="a" * 40,
+        seed=5,
+        recipe=[TemporalGap("30min", injection_window=window)],
+        style=ChartStyle(width=321, height=179),
+        window=window,
+    )
+    step = group.provenance.recipe[0]
+    assert step["injection_window"] == [
+        "2025-01-01T10:00:00+00:00",
+        "2025-01-01T11:30:00+00:00",
+    ]
+    cutoff = pd.Timestamp(step["cutoff"])
+    assert pd.Timestamp(window[0]) <= cutoff < pd.Timestamp(window[1])
