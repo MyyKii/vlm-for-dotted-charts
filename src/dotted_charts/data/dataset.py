@@ -50,10 +50,12 @@ class GenerationProvenance:
     software: dict[str, str]
     seed: int
     case_ordinals: tuple[int, ...]
-    recipe: tuple[dict[str, str | int], ...]
+    recipe: tuple[dict[str, str | int | list[str]], ...]
     window: tuple[str, str] | None
     render: dict[str, float | bool | str | list[str] | None]
     git_dirty: bool | None = None
+    case_start_window: tuple[str, str] | None = None
+    case_event_window: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -122,7 +124,7 @@ def write_dataset(
                 for chart, png in zip(group.charts, images, strict=True):
                     with (stage / _image_path(chart)).open("xb") as stream:
                         stream.write(png)
-                records.write(_json_line(asdict(group)))
+                records.write(_json_line(_group_record(group)))
                 groups.append(group)
         _write_json(stage / "splits.json", dict(splits))
         (stage / "README.md").write_text(
@@ -164,7 +166,7 @@ def _bind_revision(dataset: Dataset, revision: str | None) -> Dataset:
         if not revision.startswith(_LOCAL_REF):
             return replace(dataset, revision=revision)
     records = {
-        "charts": [asdict(group) for group in dataset.groups],
+        "charts": [_group_record(group) for group in dataset.groups],
         "splits": dataset.splits,
     }
     local = _LOCAL_REF + sha256(_json_line(records).encode()).hexdigest()
@@ -526,10 +528,10 @@ def _validate_provenance(provenance: GenerationProvenance) -> None:
         or len(set(ordinals)) != len(ordinals)
     ):
         raise ValueError("case ordinals must be distinct non-negative integers")
-    if provenance.window is not None:
-        start, end = map(_utc_time, provenance.window)
-        if start >= end:
-            raise ValueError("invalid generation time window")
+    for field in ("window", "case_start_window", "case_event_window"):
+        window = getattr(provenance, field)
+        if window is not None:
+            _validate_utc_window(window, field)
 
     render = provenance.render
     if not isinstance(render, dict) or render.keys() != {
@@ -568,16 +570,14 @@ def _validate_step(step: dict) -> None:
         raise ValueError("invalid effective recipe entry")
     kind = step.get("kind")
     common = {"kind", "moved_count"}
+    batch_fields = common | {"size", "min_size", "jitter", "center", "center_unit"}
     if kind == "temporal_gap" and step.keys() == common | {"duration", "cutoff", "cutoff_unit"}:
         position = "cutoff"
         if _duration(step["duration"]) <= pd.Timedelta(0):
             raise ValueError("invalid effective gap duration")
-    elif kind == "batching" and step.keys() == common | {
-        "size",
-        "min_size",
-        "jitter",
-        "center",
-        "center_unit",
+    elif kind == "batching" and batch_fields <= step.keys() <= batch_fields | {
+        "max_shift",
+        "injection_window",
     }:
         position = "center"
         counts = (step["min_size"], step["moved_count"], step["size"])
@@ -588,11 +588,26 @@ def _validate_step(step: dict) -> None:
             raise ValueError("invalid effective batch sizes")
         if _duration(step["jitter"]) < pd.Timedelta(0):
             raise ValueError("invalid effective batch jitter")
+        if "max_shift" in step and _duration(step["max_shift"]) <= pd.Timedelta(0):
+            raise ValueError("invalid effective max_shift")
+        if "injection_window" in step:
+            start, end = _validate_utc_window(step["injection_window"], "injection_window")
+            if not start <= _utc_time(step["center"]) < end:
+                raise ValueError("effective batch center must be within injection_window")
     else:
         raise ValueError("invalid effective recipe fields")
     if type(step["moved_count"]) is not int or step["moved_count"] <= 0:
         raise ValueError("invalid effective moved count")
     _utc_time(step[position]).as_unit(step[f"{position}_unit"], round_ok=False)
+
+
+def _validate_utc_window(window: object, field: str) -> tuple[pd.Timestamp, pd.Timestamp]:
+    if not isinstance(window, (list, tuple)) or len(window) != 2:
+        raise ValueError(f"{field} must contain two increasing UTC timestamps")
+    start, end = map(_utc_time, window)
+    if start >= end:
+        raise ValueError(f"{field} must contain two increasing UTC timestamps")
+    return start, end
 
 
 def _utc_time(value: object) -> pd.Timestamp:
@@ -681,6 +696,15 @@ def _json_line(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True) + "\n"
 
 
+def _group_record(group: ChartGroup) -> dict:
+    record = asdict(group)
+    # Keep the canonical record and content reference of existing datasets stable.
+    for field in ("case_start_window", "case_event_window"):
+        if record["provenance"][field] is None:
+            del record["provenance"][field]
+    return record
+
+
 def _write_json(path: Path, value: object) -> None:
     path.write_text(_json_line(value), encoding="utf-8")
 
@@ -716,8 +740,9 @@ def _parse_group(row: dict) -> ChartGroup:
         provenance = row["provenance"]
         provenance["case_ordinals"] = tuple(provenance["case_ordinals"])
         provenance["recipe"] = tuple(provenance["recipe"])
-        if provenance["window"] is not None:
-            provenance["window"] = tuple(provenance["window"])
+        for field in ("window", "case_start_window", "case_event_window"):
+            if isinstance(provenance.get(field), list):
+                provenance[field] = tuple(provenance[field])
         charts = []
         for chart in row["charts"]:
             proposals = tuple(

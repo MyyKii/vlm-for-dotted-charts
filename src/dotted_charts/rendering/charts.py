@@ -56,8 +56,7 @@ def render_chart_pair(
     if not 0 < style.alpha <= 1:
         raise ValueError("alpha must be in (0, 1]")
     starts = original.groupby("case_id", sort=True)["timestamp"].min().sort_values(kind="stable")
-    rows = {case_id: number for number, case_id in enumerate(starts.index, start=1)}
-    if rows.keys() != set(modified["case_id"]):
+    if set(starts.index) != set(modified["case_id"]):
         raise ValueError("the chart pair must contain the same cases")
     colors = _activity_colors(original, modified, style.palette)
     origin, end = _time_bounds(original, modified, window)
@@ -67,29 +66,42 @@ def render_chart_pair(
     if threshold is not None and (pd.isna(threshold) or threshold <= pd.Timedelta(0)):
         raise ValueError("natural_gap_min must be a positive duration")
 
-    def render(frame: pd.DataFrame, injected: Sequence[PatternRegion]) -> RenderedChart:
-        figure = Figure(
-            figsize=(style.width / _DPI, style.height / _DPI), dpi=_DPI, facecolor="white"
-        )
-        canvas = FigureCanvasAgg(figure)
-        ax = figure.add_axes(_PLOT, facecolor="white")
-        radius = canvas.get_renderer().points_to_pixels(style.marker_diameter_pt) / 2
-        if 2 * (radius + 1) >= min(ax.bbox.width, ax.bbox.height):
-            raise ValueError("marker diameter leaves no usable plot area at this resolution")
-        ax.set_xlim(*(_pad_limits(limits, radius + 1, ax.bbox.width) if window is None else limits))
-        ax.set_ylim(*_pad_limits((0.5, max(len(rows), 1) + 0.5), radius + 1, ax.bbox.height))
-        ax.set_xlabel("UTC", fontsize=8)
-        ax.set_ylabel("Case", fontsize=8)
-        ax.tick_params(labelsize=7)
-        ax.xaxis.set_major_locator(MaxNLocator(nbins=5 if style.width >= 600 else 3))
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda tick, _: _utc_tick(origin, tick)))
-        ax.yaxis.set_major_locator(MaxNLocator(nbins=6, integer=True, min_n_ticks=1))
-        if not rows:
-            ax.set_yticks([])
+    figure = Figure(figsize=(style.width / _DPI, style.height / _DPI), dpi=_DPI, facecolor="white")
+    canvas = FigureCanvasAgg(figure)
+    ax = figure.add_axes(_PLOT, facecolor="white")
+    radius = canvas.get_renderer().points_to_pixels(style.marker_diameter_pt) / 2
+    if 2 * (radius + 1) >= min(ax.bbox.width, ax.bbox.height):
+        raise ValueError("marker diameter leaves no usable plot area at this resolution")
+    ax.set_xlim(*(_pad_limits(limits, radius + 1, ax.bbox.width) if window is None else limits))
 
-        x = _elapsed(pd.DatetimeIndex(frame["timestamp"]), origin)
-        y = frame["case_id"].map(rows).to_numpy()
-        ax.scatter(
+    original_x = _elapsed(pd.DatetimeIndex(original["timestamp"]), origin)
+    modified_x = _elapsed(pd.DatetimeIndex(modified["timestamp"]), origin)
+    case_order = starts.index
+    if window is not None:
+        visible_cases = set()
+        for frame, x in ((original, original_x), (modified, modified_x)):
+            pixels = _display_points(ax, x, np.zeros_like(x))[:, 0]
+            distance = np.maximum(ax.bbox.x0 - pixels, pixels - ax.bbox.x1)
+            visible_cases.update(frame.loc[distance < radius, "case_id"])
+        case_order = case_order[case_order.isin(visible_cases)]
+    rows = {case_id: number for number, case_id in enumerate(case_order, start=1)}
+
+    ax.set_ylim(*_pad_limits((0.5, max(len(rows), 1) + 0.5), radius + 1, ax.bbox.height))
+    ax.set_xlabel("UTC", fontsize=8)
+    ax.set_ylabel("Case", fontsize=8)
+    ax.tick_params(labelsize=7)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=5 if style.width >= 600 else 3))
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda tick, _: _utc_tick(origin, tick)))
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=6, integer=True, min_n_ticks=1))
+    if not rows:
+        ax.set_yticks([])
+
+    def render(
+        frame: pd.DataFrame, x: np.ndarray, injected: Sequence[PatternRegion]
+    ) -> RenderedChart:
+        # Keep all event IDs available to annotate regions with members outside the view.
+        y = frame["case_id"].map(rows).to_numpy(dtype=float, na_value=np.nan)
+        markers = ax.scatter(
             x,
             y,
             c=frame["activity"].map(colors).tolist(),
@@ -124,9 +136,11 @@ def render_chart_pair(
             Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("RGB").save(
                 output, format="PNG"
             )
-            return RenderedChart(output.getvalue(), proposals)
+            png = output.getvalue()
+        markers.remove()
+        return RenderedChart(png, proposals)
 
-    return render(original, ()), render(modified, regions)
+    return render(original, original_x, ()), render(modified, modified_x, regions)
 
 
 def _display_points(ax: Axes, x: np.ndarray, y: np.ndarray) -> np.ndarray:

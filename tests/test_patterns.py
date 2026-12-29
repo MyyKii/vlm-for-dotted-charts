@@ -37,6 +37,115 @@ def test_control_recipe_selects_complete_cases_reproducibly():
     assert first.effective_recipe == ()
 
 
+def test_case_start_window_limits_sampling_without_truncating_cases():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 12),
+        ("b", "b0", 10),
+        ("b", "b1", 22),
+        ("c", "c0", 15),
+        ("c", "c1", 40),
+        ("d", "d0", 20),
+    )
+    window = (_at(10), _at(20))
+    all_cases = inject_patterns(events, [], seed=17, case_start_window=window)
+    sample = inject_patterns(events, [], seed=17, case_start_window=window, case_count=1)
+    replay = inject_patterns(events, [], seed=17, case_start_window=window, case_count=1)
+    assert all_cases.selected_case_ids == ("b", "c")
+    assert sample.selected_case_ids == replay.selected_case_ids
+    assert_frame_equal(sample.original, events.loc[events.case_id.isin(sample.selected_case_ids)])
+    assert sample.original.timestamp.max() > window[1]
+    with pytest.raises(ValueError, match="case_start_window"):
+        inject_patterns(events, [], seed=17, case_start_window=(_at(41), _at(42)))
+
+
+def test_case_event_window_samples_active_cases_and_retains_complete_traces():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 10),
+        ("a", "a2", 30),
+        ("b", "b0", 12),
+        ("b", "b1", 30),
+        ("c", "c0", 5),
+        ("c", "c1", 20),
+        ("d", "d0", 3),
+        ("d", "d1", 21),
+    )
+    window = (_at(10), _at(20))
+    result = inject_patterns(events, [], seed=17, case_event_window=window)
+    assert result.selected_case_ids == ("a", "b")
+    assert_frame_equal(result.original, events.loc[events.case_id.isin(("a", "b"))])
+    options = dict(seed=17, case_count=1, case_event_window=window)
+    sample = inject_patterns(events, [], **options)
+    assert_frame_equal(sample.original, inject_patterns(events, [], **options).original)
+    assert sample.original.case_id.nunique() == 1
+    with pytest.raises(ValueError, match="case_event_window"):
+        inject_patterns(events, [], seed=17, case_event_window=(_at(31), _at(32)))
+
+
+@pytest.mark.parametrize("center", [None, _at(10)])
+def test_batch_intersects_window_shift_jitter_and_event_order(center):
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 8),
+        ("a", "a2", 30),
+        ("b", "b0", 1),
+        ("b", "b1", 11),
+        ("b", "b2", 31),
+        ("c", "c0", 0),
+        ("c", "c1", 14),
+        ("d", "d0", 0),
+        ("d", "d1", 7),
+    )
+    window = (_at(8), _at(14))
+    recipe = [Batching(4, 2, "1s", center, max_shift="2s", injection_window=window)]
+    result = inject_patterns(events, recipe, seed=2)
+    replay = inject_patterns(events, recipe, seed=2)
+    assert_frame_equal(result.modified, replay.modified)
+    (region,) = result.regions
+    assert set(region.event_ids) == {"a1", "b1"}
+    chosen = result.effective_recipe[0].parameters.center
+    assert window[0] <= chosen < window[1]
+    before, after = _times(events), _times(result.modified)
+    for event_id in region.event_ids:
+        assert window[0] <= before[event_id] < window[1]
+        assert window[0] <= after[event_id] < window[1]
+        assert pd.Timedelta(0) < abs(after[event_id] - before[event_id]) <= pd.Timedelta("2s")
+        assert abs(after[event_id] - chosen) <= pd.Timedelta("1s")
+    _assert_order_and_starts(events, result.modified)
+
+
+@pytest.mark.parametrize("center", [None, _at(5)])
+def test_batch_reports_unreachable_minimum_under_shift_limit(center):
+    events = _events(("a", "a0", 0), ("a", "a1", 3), ("b", "b0", 0), ("b", "b1", 8))
+    with pytest.raises(ValueError, match="step 1.*minimum"):
+        inject_patterns(events, [Batching(2, 2, center=center, max_shift="1s")], seed=2)
+
+
+def test_batch_window_excludes_its_end_and_preserves_nanosecond_limits():
+    events = _events(("a", "a0", 0), ("a", "a1", 1), ("b", "b0", 0), ("b", "b1", 1), ("c", "c0", 2))
+    events["timestamp"] = events.timestamp.dt.as_unit("s")
+    end = _at(1) + pd.Timedelta("2ns")
+    center = end - pd.Timedelta("1ns")
+    settings = dict(max_shift="1ns", injection_window=(_at(1), end))
+    result = inject_patterns(events, [Batching(2, 2, center=center, **settings)], seed=2)
+    assert result.regions[0].start == result.regions[0].end == center
+    with pytest.raises(ValueError, match="step 1.*window"):
+        inject_patterns(events, [Batching(2, 2, center=end, **settings)], seed=2)
+
+
+def test_batch_after_gap_measures_shift_and_window_against_current_times():
+    events = _events(("a", "a0", 0), ("a", "a1", 5), ("b", "b0", 0), ("b", "b1", 6), ("c", "c0", 9))
+    gap = TemporalGap("10s", _at(5))
+    batch = Batching(2, 2, center=_at(17), max_shift="2s", injection_window=(_at(15), _at(18)))
+    result = inject_patterns(events, [gap, batch], seed=2)
+    assert _times(result.modified)["a1"] == _times(result.modified)["b1"] == _at(17)
+    assert [(r.kind, r.start, r.end) for r in result.regions] == [
+        ("temporal_gap", _at(5), _at(15)),
+        ("batching", _at(17), _at(17)),
+    ]
+
+
 def test_manual_gap_shifts_the_suffix_and_excludes_the_natural_gap():
     events = _events(
         ("a", "a0", 0), ("a", "a1", 9), ("b", "b0", 9), ("b", "b1", 12), ("c", "c0", 4)

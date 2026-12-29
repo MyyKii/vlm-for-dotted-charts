@@ -87,7 +87,7 @@ result = inject_patterns(
 )
 ```
 
-Omitting case selection uses all cases. Set `case_ids` for an explicit selection or `case_count` for a seeded sample of complete cases. An empty recipe produces a control pair. Use timezone-aware timestamps for manual `cutoff` and `center` values. Automatic batch centers are sampled uniformly over the representable times that yield the best attainable batch size up to the requested size, within the current selected time range. Each batch moves at most one event per case and preserves each case's first event. A batch requires at least two cases, and zero jitter puts all moved events exactly at the center.
+Omitting case selection uses all cases. Set `case_ids` for an explicit selection or `case_count` for a seeded sample of complete cases. Use `case_start_window=[start, end]` to limit either selection to original case starts in that half-open interval. Use `case_event_window=[start, end]` to select cases that have at least one original event in that half-open interval, including cases already in progress. Both filters apply before sampling and intersect when used together. Without a count or explicit IDs, all eligible cases are used. An empty recipe produces a control pair. Use timezone-aware timestamps for manual `cutoff` and `center` values. Automatic batch centers are sampled uniformly over the representable times that yield the best attainable batch size up to the requested size, within the current selected time range. Each batch moves at most one event per case and preserves each case's first event. A positive `max_shift` caps the distance from the timestamp immediately before that batch step. A half-open `injection_window` applies to source events, destinations and the center. A manual center must satisfy the same configured bounds. A step fails if it cannot reach the requested minimum within those limits. A batch requires at least two cases, and zero jitter puts all moved events exactly at the center.
 
 `result.original` and `result.modified` can be used as a pair. `result.regions` contains final UTC regions and relevant event IDs. Gap intervals are half-open. Batch intervals span the actual final members and can have equal endpoints. Batches with identical final event IDs and time bounds share one region with all contributing step numbers. A recipe step that cannot be applied raises an error. A later injection can invalidate an earlier pattern, which is reported in `result.invalidated` by its one-based step number and reason. The effective recipe, seed, and selected case IDs support replay. To export the modified table, call `write_event_log_parquet(result.modified, path)`.
 
@@ -115,7 +115,7 @@ original_chart, modified_chart = render_chart_pair(
 )
 ```
 
-Each result contains clean PNG bytes in `.png` and unconfirmed annotations in `.proposals`. A `window=(start, end)` with timezone-aware endpoints keeps every selected case row and its original number. Cases are ordered from earliest at the bottom to latest at the top, based on the original log. Use `ChartStyle` to set the pixel dimensions, marker diameter in points, alpha, or activity palette. The default color scale is shared within the pair and can reuse colors for large activity sets.
+Each result contains clean PNG bytes in `.png` and unconfirmed annotations in `.proposals`. With a timezone-aware rendering `window=(start, end)`, both charts use the same compact case rows. A row is included if a marker is visible in either chart, including a marker clipped at the plot edge. Rows are numbered consecutively and ordered from the earliest original case start at the bottom to the latest at the top. Use `ChartStyle` to set the pixel dimensions, marker diameter in points, alpha, or activity palette. The default color scale is shared within the pair and can reuse colors for large activity sets.
 
 Proposal boxes use original PNG pixels with the top-left origin and exclusive right and bottom edges. A gap with only one visible flank can retain a flagged box. A batch needs visible contributing markers from at least two cases. Proposals without enough visible evidence can carry a reason and no box. Visibility uses the marker footprint in the plot, so coincident markers are considered geometrically visible. Natural-gap proposals are off by default. When enabled, set `natural_gap_min` to override the 30-minute threshold. An overlapping injected gap suppresses a natural proposal only if the injected proposal has a box. `draw_overlay(png, proposals)` in `dotted_charts.rendering.annotations` returns a separate image for inspection.
 
@@ -165,9 +165,12 @@ Save a JSON configuration for your dataset. Replace `GIT_HEAD` with the full out
       "generation_id": "orders-patterns",
       "seed": 42,
       "case_count": 40,
+      "case_event_window": ["2025-01-01T00:00:00Z", "2025-01-08T00:00:00Z"],
+      "window": ["2025-01-01T00:00:00Z", "2025-01-08T00:00:00Z"],
       "recipe": [
-        {"kind": "temporal_gap", "duration": "30min"},
-        {"kind": "batching", "size": 6, "min_size": 2, "jitter": "5s"}
+        {"kind": "temporal_gap", "duration": "30min", "cutoff": "2025-01-03T10:00:00Z"},
+        {"kind": "batching", "size": 6, "min_size": 2, "jitter": "5s", "max_shift": "1h",
+         "injection_window": ["2025-01-03T10:30:00Z", "2025-01-04T00:00:00Z"]}
       ],
       "style": {"width": 2400, "height": 1200, "marker_diameter_pt": 3.0}
     },
@@ -185,8 +188,8 @@ Save a JSON configuration for your dataset. Replace `GIT_HEAD` with the full out
 ```
 
 - Sources accept `columns`, `source_timezone` and `download_to` as in `load_event_log()`. Relative source and download paths are resolved from the JSON directory.
-- Jobs accept `case_ids` or `case_count`, a timezone-aware `window` of two ISO 8601 strings, and `style` fields `width`, `height`, `marker_diameter_pt`, `alpha` and `palette`. Use `load_config_ref` with custom source-column mappings. Omit the case selection to use the whole log and omit the window to render the full chart.
-- The recipe is applied in order. A gap accepts `duration` and optional `cutoff`; batching accepts `size`, `min_size`, optional `jitter` and `center`. An empty or omitted recipe produces one control. Choose case counts and pattern parameters that the source log can support.
+- Jobs accept `case_ids` or `case_count`, optional `case_start_window` and `case_event_window` for selection, a separate `window` for rendering, and `style` fields `width`, `height`, `marker_diameter_pt`, `alpha` and `palette`. Use `load_config_ref` with custom source-column mappings. Use two timezone-aware ISO 8601 strings for each time window. Omit `window` to render the full chart.
+- The recipe is applied in order. A gap accepts `duration` and optional `cutoff`; batching accepts `size`, `min_size`, optional `jitter`, `center`, `max_shift` and `injection_window`. An empty or omitted recipe produces one control. Choose case counts and pattern parameters that the source log can support.
 
 ```sh
 mkdir -p datasets

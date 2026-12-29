@@ -10,6 +10,7 @@ import pandas as pd
 
 _UNITS = ("s", "ms", "us", "ns")
 _MAX_TICK = np.iinfo(np.int64).max
+TimeWindow = tuple[str | pd.Timestamp, str | pd.Timestamp]
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,8 @@ class Batching:
     min_size: int
     jitter: str | pd.Timedelta = "0s"
     center: str | pd.Timestamp | None = None
+    max_shift: str | pd.Timedelta | None = None
+    injection_window: TimeWindow | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,8 @@ class InjectionResult:
     selected_case_ids: tuple[str, ...]
     seed: int
     invalidated: tuple[InvalidatedPattern, ...]
+    case_start_window: tuple[pd.Timestamp, pd.Timestamp] | None = None
+    case_event_window: tuple[pd.Timestamp, pd.Timestamp] | None = None
 
 
 @dataclass
@@ -78,14 +83,22 @@ def inject_patterns(
     seed: int,
     case_ids: Sequence[str] | None = None,
     case_count: int | None = None,
+    case_start_window: TimeWindow | None = None,
+    case_event_window: TimeWindow | None = None,
 ) -> InjectionResult:
     """Apply a recipe to complete cases from a Module 1 event table."""
     rng = np.random.default_rng(seed)
-    selected = _select_cases(events, case_ids, case_count, rng.spawn(1)[0])
+    start_window = _utc_window(case_start_window, "case_start_window")
+    event_window = _utc_window(case_event_window, "case_event_window")
+    selected = _select_cases(
+        events, case_ids, case_count, start_window, event_window, rng.spawn(1)[0]
+    )
     original = events.loc[events["case_id"].isin(selected)].copy()
     modified = original.copy()
     if not recipe:
-        return InjectionResult(original, modified, (), (), selected, seed, ())
+        return InjectionResult(
+            original, modified, (), (), selected, seed, (), start_window, event_window
+        )
 
     steps, unit = _prepare_recipe(recipe, original["timestamp"].dt.unit)
     try:
@@ -122,22 +135,49 @@ def inject_patterns(
 
     modified["timestamp"] = pd.DatetimeIndex(times.view(f"datetime64[{unit}]"), tz="UTC").array
     regions, invalidated = _final_regions(times, original["event_id"].to_numpy(), pending, unit)
-    return InjectionResult(original, modified, regions, tuple(applied), selected, seed, invalidated)
+    return InjectionResult(
+        original,
+        modified,
+        regions,
+        tuple(applied),
+        selected,
+        seed,
+        invalidated,
+        start_window,
+        event_window,
+    )
 
 
 def _select_cases(
     events: pd.DataFrame,
     case_ids: Sequence[str] | None,
     case_count: int | None,
+    start_window: tuple[pd.Timestamp, pd.Timestamp] | None,
+    event_window: tuple[pd.Timestamp, pd.Timestamp] | None,
     rng: np.random.Generator,
 ) -> tuple[str, ...]:
-    available = sorted(events["case_id"].unique())
+    if start_window is None:
+        available = sorted(events["case_id"].unique())
+    else:
+        start, end = start_window
+        starts = events.groupby("case_id", sort=True)["timestamp"].min()
+        available = starts.index[starts.between(start, end, inclusive="left")].tolist()
+        if not available:
+            raise ValueError("case_start_window contains no case starts")
+    if event_window is not None:
+        start, end = event_window
+        active = set(
+            events.loc[events["timestamp"].between(start, end, inclusive="left"), "case_id"]
+        )
+        available = [case for case in available if case in active]
+        if not available:
+            raise ValueError("case_event_window contains no events from eligible cases")
     if case_ids is not None:
         if case_count is not None:
             raise ValueError("Select cases with either case_ids or case_count")
         requested = set(case_ids)
         if not requested or len(requested) != len(case_ids) or not requested.issubset(available):
-            raise ValueError("case_ids must contain distinct existing cases")
+            raise ValueError("case_ids must contain distinct cases within the eligible selection")
         return tuple(sorted(requested))
     if case_count is not None:
         if (
@@ -145,7 +185,7 @@ def _select_cases(
             or isinstance(case_count, bool)
             or not 1 <= case_count <= len(available)
         ):
-            raise ValueError("case_count must be a positive integer no greater than the case count")
+            raise ValueError("case_count must be a positive integer no greater than eligible cases")
         return tuple(sorted(rng.choice(available, size=case_count, replace=False).tolist()))
     return tuple(available)
 
@@ -156,6 +196,8 @@ def _prepare_recipe(
     steps = []
     for step_number, step in enumerate(recipe, start=1):
         try:
+            window = None
+            max_shift = None
             if isinstance(step, TemporalGap):
                 duration = pd.Timedelta(step.duration)
                 if pd.isna(duration) or duration <= pd.Timedelta(0):
@@ -173,15 +215,31 @@ def _prepare_recipe(
                 ):
                     raise ValueError("batch sizes must be integers with 2 <= min_size <= size")
                 position = _utc_parameter(step.center)
-                steps.append(Batching(step.size, step.min_size, duration, position))
+                window = _utc_window(step.injection_window, "injection_window")
+                if step.max_shift is not None:
+                    max_shift = pd.Timedelta(step.max_shift)
+                    if pd.isna(max_shift) or max_shift <= pd.Timedelta(0):
+                        raise ValueError("max_shift must be positive")
+                steps.append(
+                    replace(
+                        step,
+                        jitter=duration,
+                        center=position,
+                        max_shift=max_shift,
+                        injection_window=window,
+                    )
+                )
             else:
                 raise ValueError("expected TemporalGap or Batching")
 
-            if position is not None and _UNITS.index(position.unit) > _UNITS.index(unit):
-                unit = position.unit
+            for stamp in (position, *(window or ())):
+                if stamp is not None and _UNITS.index(stamp.unit) > _UNITS.index(unit):
+                    unit = stamp.unit
             for finer_unit in _UNITS[_UNITS.index(unit) :]:
                 try:
                     duration.as_unit(finer_unit, round_ok=False)
+                    if max_shift is not None:
+                        max_shift.as_unit(finer_unit, round_ok=False)
                 except ValueError:
                     continue
                 unit = finer_unit
@@ -193,13 +251,26 @@ def _prepare_recipe(
     return steps, unit
 
 
-def _utc_parameter(value: str | pd.Timestamp | None) -> pd.Timestamp | None:
+def _utc_parameter(
+    value: str | pd.Timestamp | None, field: str = "cutoff and center"
+) -> pd.Timestamp | None:
     if value is None:
         return None
     stamp = pd.Timestamp(value)
     if pd.isna(stamp) or stamp.tzinfo is None:
-        raise ValueError("cutoff and center must be timezone-aware timestamps")
+        raise ValueError(f"{field} must be timezone-aware timestamps")
     return stamp.tz_convert("UTC")
+
+
+def _utc_window(window: TimeWindow | None, field: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
+    if window is None:
+        return None
+    if not isinstance(window, (tuple, list)) or len(window) != 2:
+        raise ValueError(f"{field} must contain two increasing timezone-aware timestamps")
+    start, end = (_utc_parameter(value, field) for value in window)
+    if start is None or end is None or start >= end:
+        raise ValueError(f"{field} must contain two increasing timezone-aware timestamps")
+    return start, end
 
 
 def _ticks(value: pd.Timestamp | pd.Timedelta, unit: str) -> int:
@@ -248,24 +319,44 @@ def _inject_batch(
     if not len(times):
         raise ValueError("batch requires events from distinct cases")
     jitter = _ticks(step.jitter, unit)
+    max_shift = _ticks(step.max_shift, unit) if step.max_shift is not None else None
+    first, last = int(times.min()), int(times.max())
+    window_start, window_end = -_MAX_TICK, _MAX_TICK
+    if step.injection_window is not None:
+        start, end = step.injection_window
+        window_start, window_end = _ticks(start, unit), _ticks(end, unit) - 1
+        first, last = max(first, window_start), min(last, window_end)
+
     candidates: dict[str, list[tuple[int, int, int]]] = {}
     for row in range(1, len(times)):
         case = cases[row]
-        if case == cases[row - 1]:
-            lower = int(times[row - 1]) + int(source_rows[row - 1] > source_rows[row])
-            upper = _MAX_TICK
-            if row + 1 < len(times) and case == cases[row + 1]:
-                upper = int(times[row + 1]) - int(source_rows[row] > source_rows[row + 1])
-            if lower < times[row] or times[row] < upper:
-                candidates.setdefault(case, []).append((row, lower, upper))
+        current = int(times[row])
+        if case != cases[row - 1] or not window_start <= current <= window_end:
+            continue
+        lower = max(
+            window_start, int(times[row - 1]) + int(source_rows[row - 1] > source_rows[row])
+        )
+        upper = window_end
+        if row + 1 < len(times) and case == cases[row + 1]:
+            upper = min(upper, int(times[row + 1]) - int(source_rows[row] > source_rows[row + 1]))
+        if max_shift is not None:
+            lower, upper = max(lower, current - max_shift), min(upper, current + max_shift)
+        if lower < current or current < upper:
+            candidates.setdefault(case, []).append((row, lower, upper))
 
     if step.center is None:
         # Choosing the center must not consume the random draws used for event placement.
         center = _choose_center(
-            times, candidates, jitter, step.size, step.min_size, rng.spawn(1)[0]
+            times, candidates, (first, last), jitter, step.size, step.min_size, rng.spawn(1)[0]
         )
     else:
         center = _ticks(step.center, unit)
+        if (
+            step.injection_window is not None or max_shift is not None
+        ) and not first <= center <= last:
+            raise ValueError(
+                "batch center is outside the current log range or configured injection_window"
+            )
 
     eligible = []
     for events in candidates.values():
@@ -285,7 +376,10 @@ def _inject_batch(
 
     size = min(step.size, len(eligible))
     if size < step.min_size:
-        raise ValueError(f"batch center can move {size} cases, below minimum {step.min_size}")
+        raise ValueError(
+            f"batch center can move {size} cases within the configured limits, "
+            f"below minimum {step.min_size}"
+        )
     before = {}
     for case_index in rng.choice(len(eligible), size=size, replace=False):
         options = eligible[case_index]
@@ -298,12 +392,13 @@ def _inject_batch(
 def _choose_center(
     times: np.ndarray,
     candidates: dict[str, list[tuple[int, int, int]]],
+    center_bounds: tuple[int, int],
     jitter: int,
     size: int,
     min_size: int,
     rng: np.random.Generator,
 ) -> int:
-    first, last = int(times.min()), int(times.max())
+    first, last = center_bounds
     changes: dict[int, int] = {}
     for events in candidates.values():
         intervals = []
@@ -337,7 +432,9 @@ def _choose_center(
         if score == best and score >= min_size:
             optimal.append((start, stop))
     if best < min_size:
-        raise ValueError(f"no batch center within the log can move the minimum of {min_size} cases")
+        raise ValueError(
+            f"no batch center within the configured limits can move the minimum of {min_size} cases"
+        )
 
     # A single offset weights each half-open interval by its number of representable ticks.
     total = sum(stop - start for start, stop in optimal)

@@ -65,11 +65,19 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
                 "source_ref": "orders",
                 "generation_id": "pair",
                 "seed": 42,
-                "case_ids": ["0", "1", "2"],
+                "case_start_window": ["2025-01-01T00:00:00Z", "2025-01-01T00:03:00Z"],
+                "case_count": 3,
                 "recipe": [
-                    {"kind": "temporal_gap", "duration": "2min"},
-                    {"kind": "batching", "size": 3, "min_size": 2},
+                    {"kind": "temporal_gap", "duration": "2min", "cutoff": "2025-01-01T00:10:00Z"},
+                    {
+                        "kind": "batching",
+                        "size": 3,
+                        "min_size": 2,
+                        "max_shift": "2min",
+                        "injection_window": ["2025-01-01T00:12:00Z", "2025-01-01T00:15:00Z"],
+                    },
                 ],
+                "window": ["2025-01-01T00:00:00Z", "2025-01-01T00:16:00Z"],
                 "style": {"width": 640, "height": 320},
             },
             {
@@ -77,6 +85,7 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
                 "generation_id": "control",
                 "seed": 42,
                 "case_count": 2,
+                "case_event_window": ["2025-01-01T00:10:00Z", "2025-01-01T00:13:00Z"],
                 "window": ["2025-01-01T00:00:00Z", "2025-01-01T00:30:00Z"],
                 "natural_gaps": True,
                 "natural_gap_min": "2min",
@@ -101,8 +110,24 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
     assert loaded.revision == load_dataset(replay).revision
     assert [c.role for g in loaded.groups for c in g.charts] == ["original", "modified", "control"]
     assert [s["kind"] for s in loaded.groups[0].provenance.recipe] == ["temporal_gap", "batching"]
+    record = loaded.groups[0].provenance
+    assert record.case_start_window == ("2025-01-01T00:00:00+00:00", "2025-01-01T00:03:00+00:00")
+    assert record.case_ordinals == (0, 1, 2)
+    assert record.recipe[1]["max_shift"] == "P0DT0H2M0S"
+    assert record.recipe[1]["injection_window"] == [
+        "2025-01-01T00:12:00+00:00",
+        "2025-01-01T00:15:00+00:00",
+    ]
+    assert {p.kind for p in loaded.groups[0].charts[1].proposals if p.bbox} == {
+        "temporal_gap",
+        "batching",
+    }
     assert loaded.groups[0].charts[0].width == 640
     assert loaded.groups[1].provenance.window is not None
+    assert loaded.groups[1].provenance.case_event_window == (
+        "2025-01-01T00:10:00+00:00",
+        "2025-01-01T00:13:00+00:00",
+    )
     status = subprocess.check_output(["git", "status", "--porcelain"], cwd=_REPO, text=True)
     assert all(g.provenance.git_commit == commit for g in loaded.groups)
     assert all(g.provenance.git_dirty is bool(status) for g in loaded.groups)

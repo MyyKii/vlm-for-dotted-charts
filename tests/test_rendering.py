@@ -54,13 +54,25 @@ def test_pair_uses_shared_time_scale_colors_and_case_order_from_original():
     assert early[1] > late[1] == moved[1]
 
 
-def test_window_retains_rows_and_colors_when_some_cases_are_absent():
-    events = _events(("early", "e", 0, "A"), ("late", "l", 20, "B"))
+def test_window_compacts_only_rows_absent_from_both_charts():
+    events = _events(
+        ("enters", "e", 0, "A"),
+        ("absent", "x", 5, "A"),
+        ("stays", "s", 20, "B"),
+        ("leaves", "l", 23, "A"),
+    )
     modified = events.copy()
     modified.loc[modified.event_id == "e", "timestamp"] = _at(22)
-    left, right = render_chart_pair(events, modified, window=(_at(18), _at(24)), style=_STYLE)
+    modified.loc[modified.event_id == "l", "timestamp"] = _at(26)
+    options = dict(window=(_at(18), _at(24)), style=_STYLE)
+    left, right = render_chart_pair(events, modified, **options)
+    expected = render_chart_pair(
+        events.loc[events.event_id != "x"], modified.loc[modified.event_id != "x"], **options
+    )
 
+    assert (left, right) == expected
     assert _ink_box(left.png, "blue") == _ink_box(right.png, "blue")
+    assert _ink_box(left.png, "red")[1] < _ink_box(left.png, "blue")[1]
     assert _ink_box(right.png, "red")[1] > _ink_box(right.png, "blue")[1]
 
 
@@ -174,11 +186,13 @@ def test_batch_marker_cap_remains_visible_above_the_frame_and_is_clipped():
         ("a", "a1", 40, "A"),
         ("b", "b0", 3, "A"),
         ("b", "b1", 41, "B"),
+        ("empty", "c0", 25, "A"),
     )
     batch = PatternRegion("batching", _at(40), _at(41), ("a1", "b1"), (1,))
-    _, chart = render_chart_pair(
-        events, events, regions=[batch], window=(_at(40.023), _at(42)), style=_STYLE
-    )
+    options = dict(regions=[batch], window=(_at(40.023), _at(42)), style=_STYLE)
+    _, chart = render_chart_pair(events, events, **options)
+    visible_rows = events.loc[events.case_id != "empty"]
+    assert chart == render_chart_pair(visible_rows, visible_rows, **options)[1]
 
     (proposal,) = chart.proposals
     assert proposal.issues == ("clipped",)

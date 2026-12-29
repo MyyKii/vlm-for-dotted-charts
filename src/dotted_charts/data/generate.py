@@ -19,7 +19,7 @@ from dotted_charts.data.dataset import (
     write_dataset,
 )
 from dotted_charts.data.event_logs import EventLog, load_event_log
-from dotted_charts.data.patterns import Batching, TemporalGap, inject_patterns
+from dotted_charts.data.patterns import Batching, TemporalGap, TimeWindow, inject_patterns
 from dotted_charts.rendering.charts import ChartStyle, render_chart_pair
 
 
@@ -33,6 +33,8 @@ def generate_charts(
     recipe: Sequence[TemporalGap | Batching] = (),
     case_ids: Sequence[str] | None = None,
     case_count: int | None = None,
+    case_start_window: TimeWindow | None = None,
+    case_event_window: TimeWindow | None = None,
     window: tuple[str | pd.Timestamp, str | pd.Timestamp] | None = None,
     style: ChartStyle = ChartStyle(),
     natural_gaps: bool = False,
@@ -44,7 +46,13 @@ def generate_charts(
     if load_config_ref is None and set(log.columns.values()) - _STANDARD_COLUMNS:
         raise ValueError("custom source columns require an approved load_config_ref")
     injected = inject_patterns(
-        log.events, recipe, seed=seed, case_ids=case_ids, case_count=case_count
+        log.events,
+        recipe,
+        seed=seed,
+        case_ids=case_ids,
+        case_count=case_count,
+        case_start_window=case_start_window,
+        case_event_window=case_event_window,
     )
     with mpl_style.context("default"):
         original, modified = render_chart_pair(
@@ -76,18 +84,25 @@ def generate_charts(
                 }
             )
         else:
-            effective_recipe.append(
-                {
-                    "kind": "batching",
-                    "size": int(step.size),
-                    "min_size": int(step.min_size),
-                    "jitter": step.jitter.isoformat(),
-                    "center": step.center.isoformat(),
-                    "center_unit": step.center.unit,
-                    "moved_count": int(applied.moved_count),
-                }
-            )
+            batch = {
+                "kind": "batching",
+                "size": int(step.size),
+                "min_size": int(step.min_size),
+                "jitter": step.jitter.isoformat(),
+                "center": step.center.isoformat(),
+                "center_unit": step.center.unit,
+                "moved_count": int(applied.moved_count),
+            }
+            if step.max_shift is not None:
+                batch["max_shift"] = step.max_shift.isoformat()
+            if step.injection_window is not None:
+                batch["injection_window"] = [
+                    endpoint.isoformat() for endpoint in step.injection_window
+                ]
+            effective_recipe.append(batch)
 
+    start_window = injected.case_start_window
+    event_window = injected.case_event_window
     provenance = GenerationProvenance(
         source_ref=source_ref,
         source_sha256=log.source_sha256,
@@ -105,6 +120,12 @@ def generate_charts(
         },
         seed=int(seed),
         case_ordinals=ordinals,
+        case_start_window=(start_window[0].isoformat(), start_window[1].isoformat())
+        if start_window is not None
+        else None,
+        case_event_window=(event_window[0].isoformat(), event_window[1].isoformat())
+        if event_window is not None
+        else None,
         recipe=tuple(effective_recipe),
         window=tuple(pd.Timestamp(endpoint).tz_convert("UTC").isoformat() for endpoint in window)
         if window
@@ -159,7 +180,7 @@ def generate_dataset(config_path: Path, output: Path, *, git_commit: str, git_di
             try:
                 options = {**job}
                 source_ref = options.pop("source_ref")
-                for field in ("case_ids", "window"):
+                for field in ("case_ids", "case_start_window", "case_event_window", "window"):
                     if options.get(field) is not None and not isinstance(options[field], list):
                         raise ValueError(f"{field} must be a JSON array")
                 if source_ref not in logs:
