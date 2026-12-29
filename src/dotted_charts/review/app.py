@@ -1,7 +1,6 @@
 """Local Gradio dashboard for the shared dotted chart review pool."""
 
 import argparse
-import json
 from dataclasses import dataclass, replace
 from functools import partial
 from io import BytesIO
@@ -27,7 +26,6 @@ from dotted_charts.rendering.annotations import draw_overlay
 from dotted_charts.review.annotations import (
     DraftAnnotation,
     Point,
-    annotation_at,
     box_from_clicks,
     displayed_image_point,
     edit_annotation,
@@ -36,7 +34,6 @@ from dotted_charts.review.annotations import (
 )
 
 _UNSAVED = "Änderungen sind ungespeichert. Speichere oder verwirf den Entwurf vor dem Wechsel."
-_UNAPPLIED_BOX = "Übernimm zuerst die Änderungen an der ausgewählten Box oder verwirf den Entwurf."
 _STATUS = {"approved": "Freigegeben", "excluded": "Ausgeschlossen"}
 _ROLES = {"original": "Original", "modified": "Modifiziert", "control": "Control"}
 _CLASSIFICATIONS = [
@@ -48,20 +45,24 @@ _CLASSIFICATIONS = [
 _CLASS_LABELS = {value: label for label, value in _CLASSIFICATIONS}
 
 # Gradio rounds and discards some edge clicks before Image.select can deliver them.
-_IMAGE_CLICK_JS = """() => {
-    const root = document.querySelector('#review-images');
-    root.addEventListener('click', event => {
+_IMAGE_CLICK_JS = """
+    element.addEventListener('click', event => {
         const image = event.target.closest('#review-original img, #review-modified img');
         if (!image) return;
         const rect = image.getBoundingClientRect();
-        const input = document.querySelector('#review-image-click textarea');
-        input.value = JSON.stringify([
+        trigger('select', {value: null, index: [
             image.closest('#review-modified') ? 1 : 0,
             event.clientX - rect.left, event.clientY - rect.top, rect.width, rect.height
-        ]);
-        input.dispatchEvent(new Event('input', {bubbles: true}));
+        ]});
     });
-}"""
+"""
+
+
+@dataclass(frozen=True)
+class Draft:
+    entries: tuple[DraftAnnotation, ...] = ()
+    selected: int | None = None
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -72,12 +73,11 @@ class Session:
     read_only: bool
     group: int = 0
     side: int = 0
-    entries: tuple[DraftAnnotation, ...] = ()
-    selected: int | None = None
-    mode: Literal["select", "add", "replace"] = "select"
+    draft: Draft = Draft()
+    history: tuple[Draft, ...] = ()
+    mode: Literal["add", "replace"] | None = None
     corner: Point | None = None
-    changed: bool = False
-    form_dirty: bool = False
+    box_error: str = ""
 
     @property
     def charts(self) -> tuple[Chart, ...]:
@@ -108,7 +108,7 @@ class Session:
 
     @property
     def dirty(self) -> bool:
-        return self.changed or self.form_dirty or self.corner is not None
+        return bool(self.history or self.box_error or self.mode)
 
 
 def start_session(
@@ -161,13 +161,19 @@ def _restore(session: Session) -> Session:
     saved = session.review_for(chart)
     return replace(
         session,
-        entries=open_annotations(chart, saved),
-        selected=None,
-        mode="select",
+        draft=Draft(open_annotations(chart, saved), reason=saved.reason if saved else ""),
+        history=(),
+        mode=None,
         corner=None,
-        changed=False,
-        form_dirty=False,
+        box_error="",
     )
+
+
+def _change(session: Session, draft: Draft) -> Session:
+    previous = session.draft
+    if (draft.entries, draft.reason) == (previous.entries, previous.reason):
+        return session
+    return replace(session, draft=draft, history=(*session.history, previous))
 
 
 def progress(dataset: Dataset, session: Session) -> tuple[int, int, int, int]:
@@ -182,11 +188,19 @@ def progress(dataset: Dataset, session: Session) -> tuple[int, int, int, int]:
 
 
 def _image(
-    dataset: Dataset, chart: Chart, entries: tuple[DraftAnnotation, ...], overlays: bool
+    dataset: Dataset,
+    chart: Chart,
+    entries: tuple[DraftAnnotation, ...],
+    overlays: bool,
+    selected: int | None = None,
+    corner: Point | None = None,
 ) -> Image.Image:
     png = read_chart_png(dataset, chart)
-    if overlays:
-        png = draw_overlay(png, entries)
+    if not overlays:
+        entries = (entries[selected],) if selected is not None else ()
+        selected = 0 if entries else None
+    if entries or corner is not None:
+        png = draw_overlay(png, entries, selected=selected, corner=corner)
     with Image.open(BytesIO(png)) as image:
         return image.convert("RGB")
 
@@ -194,11 +208,6 @@ def _image(
 def _edit_ready(session: Session) -> None:
     if not session.editable:
         raise ValueError("Dieser Chart ist schreibgeschützt oder nicht verfügbar.")
-
-
-def _form_ready(session: Session) -> None:
-    if session.form_dirty:
-        raise ValueError(_UNAPPLIED_BOX)
 
 
 def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
@@ -214,8 +223,15 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
             previous = gr.Button("Zurück", interactive=False)
             group = gr.Dropdown(label="Chart-Pool", interactive=False)
             following = gr.Button("Weiter", interactive=False)
-            overlays = gr.Checkbox(value=True, label="Overlays anzeigen")
-        with gr.Row(elem_id="review-images"):
+            overlays = gr.Checkbox(value=True, label="Weitere Overlays anzeigen")
+        with (
+            gr.HTML(
+                html_template="@children",
+                js_on_load=_IMAGE_CLICK_JS,
+                elem_id="review-images",
+            ) as images,
+            gr.Row(),
+        ):
             left = gr.Image(
                 label="Original",
                 interactive=False,
@@ -233,27 +249,28 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
                 visible=False,
                 elem_id="review-modified",
             )
-        image_click = gr.Textbox(visible="hidden", interactive=True, elem_id="review-image-click")
         with gr.Row():
             side = gr.Radio(label="Aktiver Chart", interactive=False)
             status = gr.Markdown()
         notice = gr.Markdown("Wähle deine Reviewer-Kennung.")
         with gr.Row():
             selection = gr.Dropdown(label="Annotation", interactive=False)
-            select_button = gr.Button("Box wählen", interactive=False)
-            new = gr.Button("Box hinzufügen", interactive=False)
-            recapture = gr.Button("Box neu setzen", interactive=False)
-            remove = gr.Button("Box verwerfen / löschen", interactive=False)
+            new = gr.Button("Neue Annotation", interactive=False)
+            recapture = gr.Button("Box korrigieren", interactive=False)
+            cancel = gr.Button("Zeichnen abbrechen", visible=False, interactive=False)
+            remove = gr.Button("Annotation löschen", interactive=False)
+            undo = gr.Button("Rückgängig", interactive=False)
         with gr.Row():
             kind = gr.Dropdown(
                 ["temporal_gap", "batching"], label="Pattern-Klasse", interactive=False
             )
             classification = gr.Dropdown(_CLASSIFICATIONS, label="Einstufung", interactive=False)
-            coordinates = [
-                gr.Number(label=name, interactive=False, min_width=85)
-                for name in ("x_min", "y_min", "x_max", "y_max")
-            ]
-            apply = gr.Button("Box übernehmen", interactive=False)
+        with gr.Accordion("Pixelkoordinaten · Feinkorrektur", open=False):
+            with gr.Row():
+                coordinates = [
+                    gr.Number(label=name, interactive=False, min_width=85)
+                    for name in ("x_min", "y_min", "x_max", "y_max")
+                ]
         reason = gr.Textbox(label="Review-Begründung", interactive=False)
         with gr.Row():
             approve = gr.Button("Freigeben und speichern", variant="primary", interactive=False)
@@ -262,7 +279,7 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
 
         navigation = [reviewer, group, side, previous, following]
         form = [kind, classification, *coordinates]
-        actions = [select_button, new, recapture, remove, apply, approve, exclude, discard]
+        actions = [new, recapture, cancel, remove, undo, approve, exclude, discard]
         outputs = [
             state,
             summary,
@@ -282,13 +299,26 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
             for index, chart in enumerate(session.charts):
                 saved = session.review_for(chart)
                 entries = (
-                    session.entries if index == session.side else open_annotations(chart, saved)
+                    session.draft.entries
+                    if index == session.side
+                    else open_annotations(chart, saved)
                 )
                 chart_status = _STATUS[saved.decision] if saved else "Offen"
                 label = f"{_ROLES[chart.role]} · {chart.id} · {chart_status}"
                 updates.append(
                     gr.update(
-                        value=_image(dataset, chart, entries, show), label=label, visible=True
+                        value=_image(
+                            dataset,
+                            chart,
+                            entries,
+                            show,
+                            session.draft.selected
+                            if index == session.side and session.mode != "add"
+                            else None,
+                            session.corner if index == session.side else None,
+                        ),
+                        label=label,
+                        visible=True,
                     )
                 )
             if not updates:
@@ -323,23 +353,27 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
 
         def hint(session, message=""):
             parts = []
-            if session.dirty:
-                parts.append(_UNSAVED)
-            if session.mode != "select":
-                parts.append(
-                    "Klicke die zweite Ecke." if session.corner else "Klicke die erste Ecke."
+            if session.mode:
+                target = (
+                    "Neue Annotation"
+                    if session.mode == "add"
+                    else f"Annotation {session.draft.selected + 1} · Box korrigieren"
                 )
-            if message:
-                parts.append(message)
-            return " ".join(parts)
+                step = "zweite" if session.corner is not None else "erste"
+                parts.append(f"**{target}.** Klicke die {step} Ecke im aktiven Chart.")
+            elif session.draft.selected is not None:
+                parts.append(f"**Annotation {session.draft.selected + 1} ausgewählt.**")
+            if session.history or session.box_error:
+                parts.append(_UNSAVED)
+            return " ".join(filter(None, (*parts, session.box_error, message)))
 
         def form_values(session):
-            if session.selected is None:
+            if session.draft.selected is None:
                 return (None,) * 6
-            item = session.entries[session.selected]
+            item = session.draft.entries[session.draft.selected]
             return (item.kind, item.classification or "pending", *(item.bbox or (None,) * 4))
 
-        def paint(session, show, message="", *, reload_reason=False):
+        def paint(session, show, message="", *, reload_reason=False, update_form=True):
             closed, total, pairs_closed, pairs = progress(dataset, session)
             summary_text = (
                 f"Dataset `{dataset.revision or 'lokal'}` · {closed}/{total} Charts "
@@ -351,14 +385,17 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
                     + (f" · {', '.join(item.issues)}" if item.issues else ""),
                     index,
                 )
-                for index, item in enumerate(session.entries)
+                for index, item in enumerate(session.draft.entries)
             ]
             editable = session.editable
-            form_enabled = editable and session.selected is not None
+            drawing = session.mode is not None
+            idle = editable and not drawing and not session.box_error
+            form_enabled = editable and not drawing and session.draft.selected is not None
             saved = session.review_for(session.chart) if session.charts else None
             label = f"Reviewer: {session.reviewer}"
             if session.charts:
-                label += f" · {session.chart.id} · {_STATUS[saved.decision] if saved else 'Offen'}"
+                chart_status = _STATUS[saved.decision] if saved else "Offen"
+                label += f" · Aktiver Chart: {session.chart.id} · {chart_status}"
                 if not editable:
                     label += " · Schreibgeschützt"
             else:
@@ -369,28 +406,31 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
                 *image_updates(session, show),
                 label,
                 hint(session, message),
-                gr.update(choices=choices, value=session.selected, interactive=bool(choices)),
-                gr.update(value=saved.reason if saved else "", interactive=editable)
+                gr.update(
+                    choices=choices,
+                    value=None if session.mode == "add" else session.draft.selected,
+                    interactive=bool(choices) and not drawing and not session.box_error,
+                ),
+                gr.update(value=session.draft.reason, interactive=editable)
                 if reload_reason
                 else gr.skip(),
                 *navigation_updates(session),
                 *(
-                    gr.update(value=value, interactive=form_enabled)
-                    for value in form_values(session)
+                    gr.update(value=value, interactive=form_enabled) if update_form else gr.skip()
+                    for value in ((None,) * 6 if session.mode == "add" else form_values(session))
                 ),
-                *(
-                    gr.update(interactive=value)
-                    for value in (
-                        editable,
-                        editable,
-                        form_enabled,
-                        form_enabled,
-                        form_enabled,
-                        editable,
-                        editable,
-                        editable and (session.dirty or session.mode != "select"),
-                    )
+                gr.update(interactive=idle),
+                gr.update(interactive=idle and form_enabled),
+                gr.update(visible=drawing, interactive=editable and drawing),
+                gr.update(interactive=idle and form_enabled),
+                gr.update(
+                    interactive=editable
+                    and not drawing
+                    and bool(session.history or session.box_error)
                 ),
+                gr.update(interactive=idle),
+                gr.update(interactive=idle),
+                gr.update(interactive=editable and session.dirty),
             ]
 
         def switch_reviewer(session, value, show):
@@ -411,118 +451,122 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
             return switch_group(session, session.group + 1, show)
 
         def choose_annotation(session, index, show):
-            _form_ready(session)
-            if index is not None and not 0 <= index < len(session.entries):
+            if session.mode or session.box_error:
+                return paint(session, show, update_form=False)
+            if index is not None and not 0 <= index < len(session.draft.entries):
                 raise ValueError("Ungültige Annotationsauswahl.")
-            return paint(replace(session, selected=index, mode="select", corner=None), show)
+            return paint(replace(session, draft=replace(session.draft, selected=index)), show)
 
         def set_mode(session, show, mode):
             _edit_ready(session)
-            _form_ready(session)
-            if mode == "replace" and session.selected is None:
+            if session.box_error or session.mode:
+                return paint(session, show, update_form=False)
+            if mode == "replace" and session.draft.selected is None:
                 raise ValueError("Wähle zuerst eine Annotation aus.")
-            return paint(replace(session, mode=mode, corner=None), show)
+            return paint(replace(session, mode=mode), show)
 
-        def click_image(session, show, payload):
-            if session is None or not session.charts:
+        def click_image(session, show, event: gr.SelectData):
+            if session is None or not session.mode or not session.editable:
                 return [gr.skip()] * len(outputs)
-            panel, *geometry = json.loads(payload)
-            if type(panel) is not int or not 0 <= panel < len(session.charts):
-                raise ValueError("Ungültige Chart-Auswahl.")
-            point = displayed_image_point(session.charts[panel], geometry)
+            panel, *geometry = event.index
+            if panel != session.side:
+                return [gr.skip()] * len(outputs)
+            point = displayed_image_point(session.chart, geometry)
             if point is None:
                 return [gr.skip()] * len(outputs)
-            _form_ready(session)
-            switched = panel != session.side
-            if switched:
-                session = navigate(session, session.group, panel)
-            if session.mode == "select":
-                return paint(
-                    replace(session, selected=annotation_at(session.entries, point)),
-                    show,
-                    reload_reason=switched,
-                )
-            _edit_ready(session)
             if session.corner is None:
                 return paint(replace(session, corner=point), show)
             box = box_from_clicks(session.chart, session.corner, point)
-            index = session.selected if session.mode == "replace" else None
-            old = session.entries[index] if index is not None else None
+            index = session.draft.selected if session.mode == "replace" else None
+            old = session.draft.entries[index] if index is not None else None
             entries = edit_annotation(
-                session.entries,
+                session.draft.entries,
                 index,
                 session.chart,
                 old.kind if old else "temporal_gap",
                 old.classification if old else None,
                 box,
             )
-            return paint(
-                replace(
-                    session,
-                    entries=entries,
-                    selected=index if index is not None else len(entries) - 1,
-                    changed=True,
-                    mode="select",
-                    corner=None,
-                ),
-                show,
+            draft = replace(
+                session.draft, entries=entries, selected=index if old else len(entries) - 1
             )
+            return paint(replace(_change(session, draft), mode=None, corner=None), show)
 
-        def mark_input(session, *, box):
+        def edit_reason(session, value):
             _edit_ready(session)
-            session = replace(session, form_dirty=True) if box else replace(session, changed=True)
+            session = _change(session, replace(session.draft, reason=value))
             return [
                 session,
                 hint(session),
                 *navigation_updates(session),
-                gr.update(interactive=True),
+                gr.update(interactive=session.dirty),
+                gr.update(
+                    interactive=bool(session.history or session.box_error) and not session.mode
+                ),
             ]
 
-        def apply_box(session, show, pattern, decision, left_x, top_y, right_x, bottom_y):
-            _edit_ready(session)
-            if session.selected is None:
-                raise ValueError("Wähle zuerst eine Annotation aus.")
+        def edited_box(session, values):
+            index = session.draft.selected
+            if index is None or values == form_values(session):
+                return replace(session, box_error="")
+            pattern, decision, *coordinates = values
             entries = edit_annotation(
-                session.entries,
-                session.selected,
+                session.draft.entries,
+                index,
                 session.chart,
                 pattern,
                 None if decision == "pending" else decision,
-                (left_x, top_y, right_x, bottom_y),
+                coordinates,
             )
-            return paint(replace(session, entries=entries, changed=True, form_dirty=False), show)
+            return _change(replace(session, box_error=""), replace(session.draft, entries=entries))
+
+        def update_box(session, show, index, *values):
+            _edit_ready(session)
+            if session.mode or index is None or index != session.draft.selected:
+                return [gr.skip()] * len(outputs)
+            try:
+                session = edited_box(session, values)
+            except ValueError as error:
+                session = replace(session, box_error=str(error))
+            return paint(session, show, update_form=False)
 
         def remove_box(session, show):
             _edit_ready(session)
-            _form_ready(session)
-            index = session.selected
+            if session.mode or session.box_error:
+                return paint(session, show, update_form=False)
+            index = session.draft.selected
             if index is None:
                 raise ValueError("Wähle zuerst eine Annotation aus.")
-            entries = (*session.entries[:index], *session.entries[index + 1 :])
+            entries = session.draft.entries
+            draft = replace(
+                session.draft, entries=(*entries[:index], *entries[index + 1 :]), selected=None
+            )
+            return paint(_change(session, draft), show)
+
+        def undo_change(session, show, reason_text):
+            _edit_ready(session)
+            if session.mode:
+                return [gr.skip()] * len(outputs)
+            if session.box_error:
+                return paint(replace(session, box_error=""), show)
+            if reason_text != session.draft.reason:
+                return paint(session, show, reload_reason=True)
+            if not session.history:
+                return [gr.skip()] * len(outputs)
             return paint(
-                replace(
-                    session,
-                    entries=entries,
-                    selected=None,
-                    changed=True,
-                    mode="select",
-                    corner=None,
-                ),
+                replace(session, draft=session.history[-1], history=session.history[:-1]),
                 show,
+                reload_reason=True,
             )
 
-        def save(decision, session, show, reason_text, pattern, visibility, x1, y1, x2, y2):
+        def save(decision, session, show, reason_text, *values):
             _edit_ready(session)
-            # The save click may arrive before the browser delivers a form input event.
-            if (pattern, visibility, x1, y1, x2, y2) != form_values(session):
-                raise ValueError(_UNAPPLIED_BOX)
-            _form_ready(session)
-            if session.corner is not None:
-                raise ValueError(
-                    "Schließe zuerst die Box mit einem zweiten Klick ab oder wechsle zur Auswahl."
-                )
+            if session.mode:
+                raise ValueError("Schließe die Box ab oder brich das Zeichnen ab.")
+            # Read current form values even if the corresponding input callback is pending.
+            session = edited_box(session, values)
             review = make_review(
-                session.chart, dataset.revision, decision, reason_text, session.entries
+                session.chart, dataset.revision, decision, reason_text, session.draft.entries
             )
             saved = save_reviewer_review(
                 dataset, directory, session.reviewer, review, previous=session.reviews
@@ -556,12 +600,11 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
         selection.input(
             choose_annotation, [state, selection, overlays], outputs, **callback_options
         )
-        app.load(None, js=_IMAGE_CLICK_JS, api_visibility="private")
-        image_click.input(click_image, [state, overlays, image_click], outputs, **callback_options)
-        select_button.click(
-            lambda session, show: set_mode(session, show, "select"),
+        images.select(
+            click_image,
             [state, overlays],
             outputs,
+            trigger_mode="multiple",
             **callback_options,
         )
         new.click(
@@ -576,17 +619,29 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
             outputs,
             **callback_options,
         )
-        remove.click(remove_box, [state, overlays], outputs, **callback_options)
-        dirty_outputs = [state, notice, *navigation, discard]
-        reason.input(partial(mark_input, box=False), [state], dirty_outputs, **callback_options)
-        gr.on(
-            [field.input for field in form],
-            partial(mark_input, box=True),
-            [state],
-            dirty_outputs,
+        cancel.click(
+            lambda session, show: paint(replace(session, mode=None, corner=None), show),
+            [state, overlays],
+            outputs,
             **callback_options,
         )
-        apply.click(apply_box, [state, overlays, *form], outputs, **callback_options)
+        remove.click(remove_box, [state, overlays], outputs, **callback_options)
+        undo.click(undo_change, [state, overlays, reason], outputs, **callback_options)
+        reason.input(
+            edit_reason,
+            [state, reason],
+            [state, notice, *navigation, discard, undo],
+            trigger_mode="always_last",
+            **callback_options,
+        )
+        gr.on(
+            [field.input for field in form],
+            update_box,
+            [state, overlays, selection, *form],
+            outputs,
+            trigger_mode="always_last",
+            **callback_options,
+        )
         approve.click(
             partial(save, "approved"),
             [state, overlays, reason, *form],

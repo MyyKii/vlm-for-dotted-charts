@@ -3,7 +3,6 @@ import pytest
 from dotted_charts.data.dataset import Chart, PatternAnnotation
 from dotted_charts.rendering.annotations import AnnotationProposal
 from dotted_charts.review.annotations import (
-    annotation_at,
     box_from_clicks,
     displayed_image_point,
     edit_annotation,
@@ -43,14 +42,11 @@ def test_display_coordinates_include_last_pixel_but_reject_letterbox(viewport, l
         assert displayed_image_point(_CHART, (*point, *viewport)) is None
 
 
-def test_draft_supports_hit_testing_add_correct_and_delete():
+def test_draft_supports_add_correct_and_delete():
     entries = open_annotations(_CHART, None)
     box = box_from_clicks(_CHART, [10, 10], [39, 39])
     entries = edit_annotation(entries, None, _CHART, "batching", "hard_negative", box)
-    assert annotation_at(entries, (35, 25)) == 1  # More specific overlapping box.
     entries = edit_annotation(entries, 0, _CHART, "batching", "partial", (50.0, 30.0, 220.0, 140.0))
-    assert annotation_at(entries, (100, 50)) == 0
-    assert annotation_at(entries, (220, 60)) is None
     with pytest.raises(ValueError):
         edit_annotation(entries, 0, _CHART, "batching", "visible", (20.5, 0, 301, 10))
     saved = make_review(_CHART, "b" * 40, "approved", "Checked both regions", entries)

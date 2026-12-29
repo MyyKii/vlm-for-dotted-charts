@@ -28,7 +28,7 @@ class DraftAnnotation:
 
 
 def open_annotations(chart: Chart, saved: Review | None) -> tuple[DraftAnnotation, ...]:
-    if saved is not None and saved.decision == "approved":
+    if saved is not None:
         return tuple(
             DraftAnnotation(
                 item.kind,
@@ -80,24 +80,13 @@ def box_from_clicks(chart: Chart, first: Sequence[int], second: Sequence[int]) -
     return min(x1, x2), min(y1, y2), max(x1, x2) + 1, max(y1, y2) + 1
 
 
-def annotation_at(entries: Sequence[DraftAnnotation], point: Point) -> int | None:
-    x, y = point
-    hits = []
-    for index, entry in enumerate(entries):
-        if entry.bbox:
-            left, top, right, bottom = entry.bbox
-            if left <= x < right and top <= y < bottom:
-                hits.append(((right - left) * (bottom - top), index))
-    return min(hits)[1] if hits else None
-
-
 def edit_annotation(
     entries: tuple[DraftAnnotation, ...],
     index: int | None,
     chart: Chart,
     kind: Kind,
     classification: Classification | None,
-    coordinates: Sequence[int | float],
+    coordinates: Sequence[int | float | None],
 ) -> tuple[DraftAnnotation, ...]:
     if kind not in ("temporal_gap", "batching") or classification not in (
         None,
@@ -106,19 +95,24 @@ def edit_annotation(
         "hard_negative",
     ):
         raise ValueError("Ungültige Pattern-Klasse oder Einstufung.")
-    if len(coordinates) != 4 or any(
-        not (type(value) is int or type(value) is float and value.is_integer())
-        for value in coordinates
-    ):
-        raise ValueError("Vier ganzzahlige XYXY-Koordinaten sind erforderlich.")
-    left, top, right, bottom = map(int, coordinates)
-    bbox = (left, top, right, bottom)
-    validate_box(bbox, chart)
-    entry = DraftAnnotation(kind, bbox, classification)
+    if index is not None and not 0 <= index < len(entries):
+        raise ValueError("Ungültige Annotationsauswahl.")
+    previous = entries[index] if index is not None else None
+    if previous is not None and previous.bbox is None and tuple(coordinates) == (None,) * 4:
+        bbox = None
+    else:
+        if len(coordinates) != 4 or any(
+            not (type(value) is int or type(value) is float and value.is_integer())
+            for value in coordinates
+        ):
+            raise ValueError("Vier ganzzahlige XYXY-Koordinaten sind erforderlich.")
+        left, top, right, bottom = map(int, coordinates)
+        bbox = (left, top, right, bottom)
+        validate_box(bbox, chart)
+    issues = previous.issues if previous is not None and bbox == previous.bbox else ()
+    entry = DraftAnnotation(kind, bbox, classification, issues)
     if index is None:
         return (*entries, entry)
-    if not 0 <= index < len(entries):
-        raise ValueError("Ungültige Annotationsauswahl.")
     return (*entries[:index], entry, *entries[index + 1 :])
 
 

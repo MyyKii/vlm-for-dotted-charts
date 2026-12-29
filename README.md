@@ -145,7 +145,7 @@ A local candidate uses a `local:<sha256>` reference derived from the validated c
 
 Keep the review directory on a local filesystem. After reviewing, inspect and commit only your own `reviews/<dataset-id>/<reviewer-id>.jsonl`, then push manually. For example, Markus submits `reviews/candidate/markus.jsonl`. Keep review notes free of confidential information. If two people submit a review for the same chart, the dashboard and release validation report the conflict. The team resolves both files manually before continuing.
 
-Toggle overlays to compare proposals with the clean image. Use **Box wählen** to select a box by clicking it. Use **Box hinzufügen** or **Box neu setzen**, then click two opposite corners in the active chart. Check or edit the original-pixel coordinates, pattern class and classification, then select **Box übernehmen**. Resolve or discard each proposal before approving the chart. Enter a short reason before saving an approval or exclusion. Save or discard your draft before reloading or closing the page.
+Choose the active chart and select an annotation from the dropdown to highlight it. Choose **Neue Annotation** to add a box or **Box korrigieren** to redraw the selected box, then click two opposite corners in the active chart. **Zeichnen abbrechen** cancels an unfinished box. Changes to class, classification and valid pixel coordinates update the draft directly. Resolve or delete each proposal before approving the chart. **Rückgängig** reverses the last draft edit. **Entwurf verwerfen** restores the proposals or the last saved review. Enter a short reason when saving an approval or exclusion. Save or discard your draft before reloading or closing the page.
 
 ### Generate and Finalize a Dataset
 
