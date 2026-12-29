@@ -164,6 +164,75 @@ def test_xes_preserves_instants_identity_attributes_and_archive(tmp_path, compre
     assert list(tmp_path.iterdir()) == [path]
 
 
+_OPTIONAL_METADATA = b"""
+  <string value="unlabelled log note" />
+  <string key="export:summary" value="example">
+    <float value="2.5" />
+    <int key="" value="2" />
+    <float key="kept" value="3.5" />
+  </string>
+  <list key="export:notes"><values><string value="no key" /></values></list>
+  <global scope="event"><string key="concept:name" value="global default" /></global>
+  <classifier name="Activity" keys="concept:name" />
+"""
+
+
+def test_xes_warns_when_omitting_keyless_optional_log_metadata(tmp_path):
+    baseline = tmp_path / "baseline.xes"
+    baseline.write_bytes(_XES)
+    source = tmp_path / "events.xes.gz"
+    raw = gzip.compress(_XES.replace(b"<trace>", _OPTIONAL_METADATA + b"<trace>", 1))
+    source.write_bytes(raw)
+    options = dict(source_group="process-a", source_timezone="Europe/Berlin")
+    expected = load_event_log(baseline, **options)
+
+    with pytest.warns(UserWarning, match=r"keyless.*optional log metadata.*line") as warnings:
+        loaded = load_event_log(source, **options)
+
+    assert len(warnings) == 4
+    pd.testing.assert_frame_equal(loaded.events, expected.events)
+    assert loaded.source_sha256 == sha256(raw).hexdigest()
+    assert source.read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    ("before", "attribute", "error"),
+    [
+        (b"</event>", b'<float value="2.5" />', "requires a key"),
+        (b"</trace>", b'<int value="2" />', "requires a key"),
+        (
+            b"<trace>",
+            b'<global scope="event"><string value="missing" /></global>',
+            "requires a key",
+        ),
+        (
+            b"<trace>",
+            b'<classifier name="Activity" keys="concept:name"><int value="2" /></classifier>',
+            "under <classifier>",
+        ),
+        (
+            b"<trace>",
+            b'<string value="missing"><int key="kept" value="2" /></string>',
+            "requires a key",
+        ),
+        (b"<trace>", b'<float value="invalid" />', "Invalid XES"),
+        (
+            b"<trace>",
+            b'<list key="export:notes"><int value="2" /><values /></list>',
+            "Unsupported XES list structure",
+        ),
+    ],
+)
+def test_xes_still_rejects_keyless_attributes_that_cannot_be_omitted(
+    tmp_path, before, attribute, error
+):
+    source = tmp_path / "events.xes"
+    source.write_bytes(_XES.replace(before, attribute + before, 1))
+
+    with pytest.raises(ValueError, match=error):
+        load_event_log(source, source_group="process-a", source_timezone="Europe/Berlin")
+
+
 @pytest.mark.parametrize(
     ("raw", "zone", "field"),
     [

@@ -13,7 +13,6 @@ from huggingface_hub import HfApi
 from PIL import Image, PngImagePlugin
 
 from dotted_charts.data.dataset import (
-    Assignments,
     Chart,
     ChartGroup,
     GenerationProvenance,
@@ -22,7 +21,7 @@ from dotted_charts.data.dataset import (
     download_dataset,
     finalize_dataset,
     load_dataset,
-    load_reviewer_reviews,
+    load_review_pool,
     publish_candidate,
     publish_reviews,
     save_reviewer_review,
@@ -31,7 +30,6 @@ from dotted_charts.data.dataset import (
 
 _BASE = "a" * 40
 _RELEASE = "b" * 40
-_REVIEWERS = ("r1", "r2", "r3", "r4")
 
 
 def test_local_review_can_be_saved_reopened_and_corrected(tmp_path):
@@ -45,12 +43,15 @@ def test_local_review_can_be_saved_reopened_and_corrected(tmp_path):
     approved = Review(chart.id, chart.sha256, _BASE, "approved", "No visible pattern", ())
 
     saved = save_reviewer_review(dataset, work, "r1", approved, previous={})
-    assert saved == {chart.id: approved}
-    assert load_reviewer_reviews(dataset, work, "r1") == saved
+    assert saved[chart.id] == ("r1", approved)
+    assert load_review_pool(dataset, work) == saved
+    with pytest.raises(ValueError, match=r"already reviewed.*r1.jsonl"):
+        save_reviewer_review(dataset, work, "r3", approved, previous={})
+    assert not (work / "r3.jsonl").exists()
     correction = Review(chart.id, chart.sha256, _BASE, "excluded", "Chart is unreadable", ())
     save_reviewer_review(dataset, work, "r1", correction, previous=saved)
 
-    assert load_reviewer_reviews(dataset, work, "r1") == {chart.id: correction}
+    assert load_review_pool(dataset, work)[chart.id] == ("r1", correction)
     assert (work / "r2.jsonl").read_bytes() == other_file
     assert (root / "images/p1-original.png").read_bytes() == original_image
     assert not list((root / "reviews").iterdir())
@@ -62,10 +63,10 @@ def test_local_review_can_be_saved_reopened_and_corrected(tmp_path):
         work,
         "r1",
         Review(remaining.id, remaining.sha256, _BASE, "approved", "Checked", ()),
-        previous={chart.id: correction},
+        previous={chart.id: ("r1", correction)},
     )
     reviewed = consolidate_reviews(dataset, work, expected_revision=_BASE)
-    assert reviewed.reviews[chart.id] == correction
+    assert reviewed.reviews[chart.id] == ("r1", correction)
 
 
 def test_local_review_basis_is_content_bound_and_survives_review_files(tmp_path):
@@ -102,12 +103,12 @@ def test_finalize_local_dataset_requires_complete_bound_reviews(tmp_path):
     reviewed = load_dataset(release, require_reviewed=True)
     assert reviewed.revision == reviewed.review_base_revision == candidate.revision
     assert len(reviewed.reviews) == 3
-    assert not reviewed.reviews["p1-original"].annotations
-    assert [a.type for a in reviewed.reviews["p1-modified"].annotations] == [
+    assert not reviewed.reviews["p1-original"][1].annotations
+    assert [a.type for a in reviewed.reviews["p1-modified"][1].annotations] == [
         "positive",
         "hard_negative",
     ]
-    assert reviewed.reviews["c1"].decision == "excluded"
+    assert reviewed.reviews["c1"][1].decision == "excluded"
     assert not list((root / "reviews").iterdir())
     with pytest.raises(FileExistsError):
         finalize_dataset(root, work, release)
@@ -153,10 +154,10 @@ def test_concurrent_local_saves_cannot_overwrite_first_writer(tmp_path):
     assert writer.exitcode == 0
     with pytest.raises(ValueError, match="changed"):
         save_reviewer_review(dataset, work, "r1", second, previous={})
-    assert load_reviewer_reviews(dataset, work, "r1") == {chart.id: first}
+    assert load_review_pool(dataset, work) == {chart.id: ("r1", first)}
 
 
-@pytest.mark.parametrize("problem", ["assignment", "revision", "hash", "release", "dataset-root"])
+@pytest.mark.parametrize("problem", ["revision", "hash", "release", "dataset-root"])
 def test_local_review_rejects_writes_outside_its_candidate_contract(tmp_path, problem):
     root = _candidate(tmp_path)
     dataset = load_dataset(root, revision=_BASE)
@@ -164,9 +165,7 @@ def test_local_review_rejects_writes_outside_its_candidate_contract(tmp_path, pr
     chart = dataset.groups[0].charts[0]
     review = Review(chart.id, chart.sha256, _BASE, "approved", "Reviewed", ())
     reviewer = "r1"
-    if problem == "assignment":
-        reviewer = "r2"
-    elif problem == "revision":
+    if problem == "revision":
         review = replace(review, reviewed_revision=_RELEASE)
     elif problem == "hash":
         review = replace(review, image_sha256="1" * 64)
@@ -180,6 +179,29 @@ def test_local_review_rejects_writes_outside_its_candidate_contract(tmp_path, pr
         save_reviewer_review(dataset, work, reviewer, review, previous={})
 
     assert not work.exists() or not list(work.iterdir())
+
+
+def test_identical_reviews_from_different_people_conflict(tmp_path):
+    root = _candidate(tmp_path)
+    work = tmp_path / "submissions"
+    records = _reviews(root)
+    records["r2"].append(records["r1"][0])
+    _write_reviews(work, records)
+
+    with pytest.raises(ValueError, match=r"conflict.*p1-original.*r1.jsonl.*r2.jsonl"):
+        consolidate_reviews(load_dataset(root, revision=_BASE), work, expected_revision=_BASE)
+
+
+@pytest.mark.parametrize("reviewer", ["../other", "team/person", r"team\person", "Markus", "con"])
+def test_unsafe_reviewer_id_cannot_create_a_file(tmp_path, reviewer):
+    dataset = load_dataset(_candidate(tmp_path))
+    work = tmp_path / "submissions"
+    chart = dataset.groups[0].charts[0]
+    review = Review(chart.id, chart.sha256, dataset.revision, "approved", "Checked", ())
+
+    with pytest.raises(ValueError, match="Reviewer ID"):
+        save_reviewer_review(dataset, work, reviewer, review, previous={})
+    assert not work.exists()
 
 
 def _png(color, *, description=None):
@@ -231,7 +253,6 @@ def _candidate(tmp_path):
             _group("c1", "billing", (_png("blue"),)),
         ],
         splits={"orders": "train", "billing": "test"},
-        assignments=Assignments(_REVIEWERS, {"p1": "r1"}, {"c1": "r2"}),
     )
     return root
 
@@ -273,25 +294,17 @@ def test_rgb_leakage_across_splits_detects_different_png_encodings(tmp_path):
             root,
             [_group("a", "orders", (first,)), _group("b", "billing", (second,))],
             splits={"orders": "train", "billing": "test"},
-            assignments=Assignments(_REVIEWERS, {}, {"a": "r1", "b": "r2"}),
         )
     assert not root.exists()
 
 
-@pytest.mark.parametrize(
-    "corruption", ["path", "dimensions", "hash", "duplicate", "split", "assignment", "reviewer"]
-)
+@pytest.mark.parametrize("corruption", ["path", "dimensions", "hash", "duplicate", "split"])
 def test_local_loader_rejects_inconsistent_dataset_records(tmp_path, corruption):
     root = _candidate(tmp_path)
-    if corruption in {"split", "assignment", "reviewer"}:
-        path = root / ("splits.json" if corruption == "split" else "assignments.json")
+    if corruption == "split":
+        path = root / "splits.json"
         document = json.loads(path.read_text())
-        if corruption == "split":
-            del document["billing"]
-        elif corruption == "assignment":
-            del document["pairs"]["p1"]
-        else:
-            document["pairs"]["p1"] = "unknown"
+        del document["billing"]
         path.write_text(json.dumps(document))
     else:
         path = root / "charts.jsonl"
@@ -325,12 +338,12 @@ def test_release_revision_is_distinct_from_the_review_base(tmp_path):
     )
 
     assert (release.revision, release.review_base_revision) == (_RELEASE, _BASE)
-    assert release.reviews["p1-original"].decision == "approved"
-    assert release.reviews["p1-original"].annotations == ()
-    positive, hard_negative = release.reviews["p1-modified"].annotations
+    assert release.reviews["p1-original"][1].decision == "approved"
+    assert release.reviews["p1-original"][1].annotations == ()
+    positive, hard_negative = release.reviews["p1-modified"][1].annotations
     assert (positive.type, positive.visibility) == ("positive", "partial")
     assert hard_negative.type == "hard_negative"
-    assert release.reviews["c1"].decision == "excluded"
+    assert release.reviews["c1"][1].decision == "excluded"
 
 
 @pytest.mark.parametrize(
@@ -338,7 +351,6 @@ def test_release_revision_is_distinct_from_the_review_base(tmp_path):
     [
         "missing",
         "duplicate",
-        "wrong_reviewer",
         "stale",
         "changed_image",
         "invalid_box",
@@ -353,8 +365,6 @@ def test_consolidation_rejects_incomplete_or_inconsistent_reviews(tmp_path, prob
         rows["r1"].pop()
     elif problem == "duplicate":
         rows["r1"].append(article)
-    elif problem == "wrong_reviewer":
-        rows["r2"].append(rows["r1"].pop())
     elif problem == "stale":
         article["reviewed_revision"] = _RELEASE
     elif problem == "changed_image":
@@ -401,7 +411,6 @@ def test_candidate_publication_only_uploads_validated_dataset_paths(tmp_path):
     assert {op.path_in_repo for op in args["operations"]} == {
         "charts.jsonl",
         "splits.json",
-        "assignments.json",
         "images/p1-original.png",
         "images/p1-modified.png",
         "images/c1.png",

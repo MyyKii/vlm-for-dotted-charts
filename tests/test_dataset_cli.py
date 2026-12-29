@@ -15,6 +15,26 @@ _REPO = Path(__file__).resolve().parents[1]
 _HF = "a" * 40
 
 
+def test_git_exposes_only_dataset_scoped_jsonl_submissions():
+    paths = [
+        "reviews/dataset-v1/markus.jsonl",
+        "reviews/markus.jsonl",
+        "reviews/dataset-v1/markus.lock",
+        "reviews/dataset-v1/images/large.png",
+        "reviews/dataset-v1/notes.txt",
+        "datasets/candidate/images/chart.png",
+        "data/raw/source.xes.gz",
+    ]
+    result = subprocess.run(
+        ["git", "check-ignore", "--no-index", *paths],
+        cwd=_REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.splitlines() == paths[1:]
+
+
 def _run(script, *args):
     return subprocess.run(
         [sys.executable, str(_REPO / "scripts" / script), *map(str, args)],
@@ -63,11 +83,6 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
             },
         ],
         "splits": {"orders": "train", "support": "test"},
-        "assignments": {
-            "reviewers": ["r1", "r2", "r3", "r4"],
-            "pairs": {"pair": "r1"},
-            "controls": {"control": "r2"},
-        },
     }
     config.write_text(json.dumps(settings))
     candidate, replay, work, release = (
@@ -106,11 +121,11 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
     args = ("--dataset", candidate, "--reviews-dir", work, "--output", release)
     failure = _run("finalize_dataset.py", *args)
     assert failure.returncode != 0 and "missing reviews" in failure.stderr and not release.exists()
-    for group, reviewer in zip(loaded.groups, ("r1", "r2"), strict=True):
-        saved = {}
+    saved = {}
+    for group in loaded.groups:
         for chart in group.charts:
             review = Review(chart.id, chart.sha256, loaded.revision, "approved", "Checked", ())
-            saved = save_reviewer_review(loaded, work, reviewer, review, previous=saved)
+            saved = save_reviewer_review(loaded, work, "markus", review, previous=saved)
     run = _run("finalize_dataset.py", *args)
     assert run.returncode == 0, run.stderr
     released = load_dataset(release, require_reviewed=True)

@@ -9,6 +9,7 @@ from fcntl import LOCK_EX, LOCK_NB, flock
 from hashlib import sha256
 from io import BytesIO
 from math import isfinite
+from ntpath import isreserved
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -34,7 +35,7 @@ _STANDARD_COLUMNS = {
     "time:timestamp",
     "identity:id",
 }
-_DATA_FILES = ("charts.jsonl", "splits.json", "assignments.json", "README.md")
+_DATA_FILES = ("charts.jsonl", "splits.json", "README.md")
 _LOCAL_REF = "local:"
 
 
@@ -75,13 +76,6 @@ class ChartGroup:
 
 
 @dataclass(frozen=True)
-class Assignments:
-    reviewers: tuple[str, ...]
-    pairs: dict[str, str]
-    controls: dict[str, str]
-
-
-@dataclass(frozen=True)
 class PatternAnnotation:
     kind: Literal["temporal_gap", "batching"]
     type: Literal["positive", "hard_negative"]
@@ -104,8 +98,7 @@ class Dataset:
     root: Path
     groups: tuple[ChartGroup, ...]
     splits: dict[str, Split]
-    assignments: Assignments
-    reviews: dict[str, Review]
+    reviews: dict[str, tuple[str, Review]]
     revision: str | None = None
     review_base_revision: str | None = None
 
@@ -115,7 +108,6 @@ def write_dataset(
     generated: Iterable[tuple[ChartGroup, tuple[bytes, ...]]],
     *,
     splits: Mapping[str, Split],
-    assignments: Assignments,
 ) -> None:
     """Write and validate a new local review candidate without replacing data."""
     root = Path(root)
@@ -133,13 +125,12 @@ def write_dataset(
                 records.write(_json_line(asdict(group)))
                 groups.append(group)
         _write_json(stage / "splits.json", dict(splits))
-        _write_json(stage / "assignments.json", asdict(assignments))
         (stage / "README.md").write_text(
             "# Dotted charts\n\nClean PNGs and separate proposals. "
             "Only final approved reviews provide targets.\n",
             encoding="utf-8",
         )
-        _validate_charts(Dataset(stage, tuple(groups), dict(splits), assignments, {}), _read_file)
+        _validate_charts(Dataset(stage, tuple(groups), dict(splits), {}), _read_file)
         _require_new_path(root)
         stage.rename(root)
 
@@ -175,7 +166,6 @@ def _bind_revision(dataset: Dataset, revision: str | None) -> Dataset:
     records = {
         "charts": [asdict(group) for group in dataset.groups],
         "splits": dataset.splits,
-        "assignments": asdict(dataset.assignments),
     }
     local = _LOCAL_REF + sha256(_json_line(records).encode()).hexdigest()
     if revision is not None and revision != local:
@@ -185,15 +175,7 @@ def _bind_revision(dataset: Dataset, revision: str | None) -> Dataset:
 
 def _read_dataset(root: Path, read: Callable[[Path], bytes]) -> Dataset:
     groups = tuple(_parse_group(row) for row in _read_jsonl(root / "charts.jsonl", read))
-    assignment = _read_json(root / "assignments.json", read)
-    try:
-        if not isinstance(assignment["reviewers"], list):
-            raise TypeError("reviewers must be a list")
-        assignment["reviewers"] = tuple(assignment["reviewers"])
-        assignments = Assignments(**assignment)
-    except (KeyError, TypeError) as error:
-        raise ValueError("invalid reviewer assignments") from error
-    dataset = Dataset(root, groups, _read_json(root / "splits.json", read), assignments, {})
+    dataset = Dataset(root, groups, _read_json(root / "splits.json", read), {})
     read(root / "README.md")
     _validate_charts(dataset, read)
     return dataset
@@ -238,12 +220,10 @@ def finalize_dataset(
     return replace(reviewed, root=output, revision=revision)
 
 
-def load_reviewer_reviews(dataset: Dataset, directory: Path, reviewer: str) -> dict[str, Review]:
-    """Load one reviewer's partial local work against an exact candidate revision."""
-    path = _local_review_path(dataset, directory, reviewer)
-    if not path.exists() and not path.is_symlink():
-        return {}
-    return _read_review_file(path, _assigned_charts(dataset), dataset.revision)
+def load_review_pool(dataset: Dataset, directory: Path) -> dict[str, tuple[str, Review]]:
+    """Read all local reviews against the candidate revision."""
+    directory = _local_review_directory(dataset, directory)
+    return _load_reviews(dataset, directory, dataset.revision, required=False, local=True).reviews
 
 
 def save_reviewer_review(
@@ -252,14 +232,15 @@ def save_reviewer_review(
     reviewer: str,
     review: Review,
     *,
-    previous: Mapping[str, Review],
-) -> dict[str, Review]:
-    """Replace one local review after checking assignment, image, and previously read records."""
-    path = _local_review_path(dataset, directory, reviewer)
-    assigned = _assigned_charts(dataset)
-    chart = _validate_bound_review(review, assigned, reviewer, dataset.revision)
+    previous: Mapping[str, tuple[str, Review]],
+) -> dict[str, tuple[str, Review]]:
+    """Write the reviewer's own file and return the updated pool."""
+    validate_reviewer_id(reviewer)
+    directory = _local_review_directory(dataset, directory)
+    path = directory / f"{reviewer}.jsonl"
+    chart = _validate_bound_review(review, _charts_by_id(dataset), dataset.revision)
     read_chart_png(dataset, chart)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     # Keep a stable lock inode while the review file itself is replaced.
     lock = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_NOFOLLOW | os.O_RDONLY, 0o600)
     try:
@@ -267,23 +248,25 @@ def save_reviewer_review(
             flock(lock, LOCK_EX | LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("The local reviewer file is being saved. Try again.") from error
-        current = (
-            _read_review_file(path, assigned, dataset.revision)
-            if path.exists() or path.is_symlink()
-            else {}
-        )
-        if current != previous:
+        pool = _load_reviews(
+            dataset, directory, dataset.revision, required=False, local=True
+        ).reviews
+        existing = pool.get(review.chart_id)
+        if existing is not None and existing[0] != reviewer:
+            raise ValueError(f"Chart {review.chart_id} was already reviewed in {existing[0]}.jsonl")
+        own = {key: item for key, (owner, item) in pool.items() if owner == reviewer}
+        if own != {key: item for key, (owner, item) in previous.items() if owner == reviewer}:
             raise ValueError("The local reviewer file changed. Reload the dashboard before saving.")
-        updated = {**current, review.chart_id: review}
-        with TemporaryDirectory(dir=path.parent) as scratch:
+        own[review.chart_id] = review
+        with TemporaryDirectory(dir=directory) as scratch:
             staged = Path(scratch) / path.name
             staged.write_text(
-                "".join(_json_line(asdict(item)) for item in updated.values()), encoding="utf-8"
+                "".join(_json_line(asdict(item)) for item in own.values()), encoding="utf-8"
             )
             staged.replace(path)
     finally:
         os.close(lock)
-    return updated
+    return {**pool, review.chart_id: (reviewer, review)}
 
 
 def read_chart_png(dataset: Dataset, chart: Chart) -> bytes:
@@ -295,12 +278,10 @@ def read_chart_png(dataset: Dataset, chart: Chart) -> bytes:
     return data
 
 
-def _local_review_path(dataset: Dataset, directory: Path, reviewer: str) -> Path:
+def _local_review_directory(dataset: Dataset, directory: Path) -> Path:
     if dataset.reviews or dataset.revision is None:
         raise ValueError("local reviews require an unreviewed candidate with a known revision")
     _check_review_reference(dataset.revision, "review base revision")
-    if reviewer not in dataset.assignments.reviewers:
-        raise ValueError("unknown reviewer")
     directory = Path(directory)
     if (
         directory.resolve().is_relative_to(dataset.root.resolve())
@@ -308,7 +289,7 @@ def _local_review_path(dataset: Dataset, directory: Path, reviewer: str) -> Path
         or (directory.exists() and not directory.is_dir())
     ):
         raise ValueError("local reviews need a regular directory outside the dataset")
-    return directory / f"{reviewer}.jsonl"
+    return directory
 
 
 def download_dataset(
@@ -366,7 +347,7 @@ def publish_candidate(
     api = api if api is not None else HfApi()
     existing = _private_head_files(api, repo_id, expected_parent)
     if any(
-        path in {"charts.jsonl", "splits.json", "assignments.json", "images", "reviews"}
+        path in {"charts.jsonl", "splits.json", "images", "reviews"}
         or path.startswith(("images/", "reviews/"))
         for path in existing
     ):
@@ -411,8 +392,8 @@ def publish_reviews(
 
 def _review_files(dataset: Dataset) -> dict[str, bytes]:
     lines: dict[str, list[str]] = {}
-    for chart_id, (_, reviewer) in _assigned_charts(dataset).items():
-        lines.setdefault(reviewer, []).append(_json_line(asdict(dataset.reviews[chart_id])))
+    for reviewer, review in dataset.reviews.values():
+        lines.setdefault(reviewer, []).append(_json_line(asdict(review)))
     return {
         f"reviews/{reviewer}.jsonl": "".join(rows).encode()
         for reviewer, rows in sorted(lines.items())
@@ -449,20 +430,7 @@ def _validate_charts(dataset: Dataset, read: Callable[[Path], bytes]) -> None:
         split not in _SPLITS for split in dataset.splits.values()
     ):
         raise ValueError("splits must assign each source group to train, validation or test")
-    assignments = dataset.assignments
-    for reviewer in assignments.reviewers:
-        _check_id(reviewer, "reviewer")
-    reviewers = set(assignments.reviewers)
-    if len(reviewers) != 4 or len(assignments.reviewers) != 4:
-        raise ValueError("assignments must name four distinct reviewers")
-    for mapping in (assignments.pairs, assignments.controls):
-        if not isinstance(mapping, dict) or any(
-            not isinstance(reviewer, str) or reviewer not in reviewers
-            for reviewer in mapping.values()
-        ):
-            raise ValueError("assignments reference an unknown reviewer or use an invalid mapping")
-
-    chart_ids, pairs, controls = set(), set(), set()
+    chart_ids, pairs = set(), set()
     source_groups: dict[tuple[str, str], str] = {}
     rgb_splits: dict[bytes, tuple[Split, str]] = {}
     if (dataset.root / "images").is_symlink():
@@ -477,16 +445,14 @@ def _validate_charts(dataset: Dataset, read: Callable[[Path], bytes]) -> None:
             if source_groups.setdefault(source, group.source_group) != group.source_group:
                 raise ValueError("the same source is assigned to different source groups")
         roles = sorted(chart.role for chart in group.charts)
-        if group.pair_id is None and roles == ["control"]:
-            controls.add(group.charts[0].id)
-        elif group.pair_id is not None and roles == ["modified", "original"]:
+        if group.pair_id is not None and roles == ["modified", "original"]:
             _check_id(group.pair_id, "pair ID")
             if group.pair_id in pairs:
                 raise ValueError(f"duplicate pair ID: {group.pair_id}")
             pairs.add(group.pair_id)
             if len({(chart.width, chart.height) for chart in group.charts}) != 1:
                 raise ValueError(f"different image dimensions in pair {group.pair_id}")
-        else:
+        elif group.pair_id is not None or roles != ["control"]:
             raise ValueError("expected one control or an original/modified pair")
 
         for chart in group.charts:
@@ -511,8 +477,6 @@ def _validate_charts(dataset: Dataset, read: Callable[[Path], bytes]) -> None:
                     raise ValueError(
                         f"proposal without a box requires a diagnosis for chart {chart.id}"
                     )
-    if pairs != assignments.pairs.keys() or controls != assignments.controls.keys():
-        raise ValueError("assignments must cover exactly the dataset pairs and controls")
 
 
 def _validate_provenance(provenance: GenerationProvenance) -> None:
@@ -781,46 +745,36 @@ def _load_reviews(
         _check_review_reference(base, "review base revision")
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
         raise ValueError("reviews must be in a regular directory")
-    assigned = _assigned_charts(dataset)
+    charts = _charts_by_id(dataset)
     reviews = {}
     if directory.exists():
         for path in sorted(directory.iterdir()):
-            if local and path.suffix == ".lock" and path.stem in dataset.assignments.reviewers:
-                continue
-            if path.suffix != ".jsonl" or path.stem not in dataset.assignments.reviewers:
-                raise ValueError(f"unknown reviewer file: {path.name}")
-            loaded = _read_review_file(path, assigned, base)
-            if base is None and loaded:
-                base = next(iter(loaded.values())).reviewed_revision
-            reviews.update(loaded)
-    if required and reviews.keys() != assigned.keys():
-        missing = ", ".join(sorted(assigned.keys() - reviews.keys())[:5])
+            if path.suffix != ".jsonl":
+                if local:
+                    continue
+                raise ValueError(f"unexpected review file: {path.name}")
+            validate_reviewer_id(path.stem)
+            for record in _read_jsonl(path):
+                review = _parse_review(record)
+                chart_id = review.chart_id
+                if chart_id in reviews:
+                    owner = reviews[chart_id][0]
+                    raise ValueError(
+                        f"Review conflict for chart {chart_id}: {owner}.jsonl and {path.name}"
+                    )
+                _validate_bound_review(review, charts, base)
+                base = review.reviewed_revision
+                reviews[chart_id] = (path.stem, review)
+    if required and reviews.keys() != charts.keys():
+        missing = ", ".join(sorted(charts.keys() - reviews.keys())[:5])
         raise ValueError(f"missing reviews for chart(s): {missing}")
     return replace(dataset, reviews=reviews, review_base_revision=base)
 
 
-def _read_review_file(
-    path: Path, assigned: dict[str, tuple[Chart, str]], base: str | None
-) -> dict[str, Review]:
-    reviews = {}
-    for record in _read_jsonl(path):
-        review = _parse_review(record)
-        if review.chart_id in reviews:
-            raise ValueError(f"duplicate chart review: {review.chart_id}")
-        _validate_bound_review(review, assigned, path.stem, base)
-        base = review.reviewed_revision
-        reviews[review.chart_id] = review
-    return reviews
-
-
-def _validate_bound_review(
-    review: Review, assigned: dict[str, tuple[Chart, str]], reviewer: str, base: str | None
-) -> Chart:
-    if review.chart_id not in assigned:
+def _validate_bound_review(review: Review, charts: Mapping[str, Chart], base: str | None) -> Chart:
+    if review.chart_id not in charts:
         raise ValueError(f"unknown chart review: {review.chart_id}")
-    chart, expected_reviewer = assigned[review.chart_id]
-    if reviewer != expected_reviewer:
-        raise ValueError(f"wrong reviewer for chart {chart.id}")
+    chart = charts[review.chart_id]
     _check_review_reference(review.reviewed_revision, "review revision")
     if (
         base is not None and review.reviewed_revision != base
@@ -830,18 +784,17 @@ def _validate_bound_review(
     return chart
 
 
-def _assigned_charts(dataset: Dataset) -> dict[str, tuple[Chart, str]]:
-    assignments = dataset.assignments
-    return {
-        chart.id: (
-            chart,
-            assignments.pairs[group.pair_id]
-            if group.pair_id is not None
-            else assignments.controls[chart.id],
+def _charts_by_id(dataset: Dataset) -> dict[str, Chart]:
+    return {chart.id: chart for group in dataset.groups for chart in group.charts}
+
+
+def validate_reviewer_id(reviewer: str) -> None:
+    if not isinstance(reviewer, str) or re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", reviewer) is None:
+        raise ValueError(
+            "Reviewer ID must use 1–64 lowercase letters, digits, hyphens or underscores"
         )
-        for group in dataset.groups
-        for chart in group.charts
-    }
+    if isreserved(f"{reviewer}.jsonl"):
+        raise ValueError("Reviewer ID is a reserved filename")
 
 
 def _parse_review(row: dict) -> Review:

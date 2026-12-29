@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import BinaryIO
 from urllib.parse import urlsplit
+from warnings import warn
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
@@ -200,7 +201,7 @@ def _xes_elements(root: etree._Element) -> Iterator[tuple[str, etree._Element]]:
     for action, element in etree.iterwalk(root, events=("start", "end")):
         if action == "start":
             tag = etree.QName(element).localname
-            _check_xes_children(element, tag)
+            _check_xes_children(element, tag, root)
             if tag in _XES_ATTRIBUTES:
                 _check_xes_attribute(element, tag)
             if tag == "date":
@@ -210,11 +211,12 @@ def _xes_elements(root: etree._Element) -> Iterator[tuple[str, etree._Element]]:
         yield action, element
 
 
-def _check_xes_children(element: etree._Element, tag: str) -> None:
+def _check_xes_children(element: etree._Element, tag: str, root: etree._Element) -> None:
     allowed = _XES_ATTRIBUTES | _XES_STRUCTURAL_CHILDREN.get(tag, set())
     if tag in {"extension", "classifier"}:
         allowed = set()
     keys = set()
+    omitted = []
     for child in element:
         child_tag = etree.QName(child).localname
         key = child.get("key")
@@ -222,18 +224,37 @@ def _check_xes_children(element: etree._Element, tag: str) -> None:
             raise ValueError(f"Unsupported XES element <{child_tag}> under <{tag}> (key {key!r})")
         if child_tag == "values" and (len(element) != 1 or child.attrib):
             raise ValueError(f"Unsupported XES list structure for {element.get('key')!r}")
+        if child_tag in _XES_ATTRIBUTES and not key and not len(child) and not child.text:
+            # Only attributes directly on the log and their nested attributes are metadata.
+            if element is root or any(
+                ancestor.getparent() is root and etree.QName(ancestor).localname in _XES_ATTRIBUTES
+                for ancestor in child.iterancestors()
+            ):
+                _check_xes_attribute(child, child_tag, allow_keyless=True)
+                omitted.append(child)
+                continue
         # PM4Py stores children as a dictionary except within a list's <values>.
         if child_tag in _XES_ATTRIBUTES and tag != "values":
             if key in keys:
                 raise ValueError(f"Duplicate XES {tag} attribute: {key!r}")
             keys.add(key)
+    # Validate the original sibling structure before pruning any leaf.
+    for child in omitted:
+        warn(
+            f"Omitted keyless XES <{etree.QName(child).localname}> in optional log metadata "
+            f"(XML line {child.sourceline}).",
+            stacklevel=6,
+        )
+        element.remove(child)
 
 
-def _check_xes_attribute(element: etree._Element, tag: str) -> None:
+def _check_xes_attribute(element: etree._Element, tag: str, *, allow_keyless: bool = False) -> None:
     key = element.get("key")
-    if not key:
+    if not key and not allow_keyless:
         raise ValueError(f"XES <{tag}> attribute requires a key")
-    fields = {"key"} if tag == "list" else {"key", "value"}
+    fields = {"key"} if key is not None else set()
+    if tag != "list":
+        fields.add("value")
     if set(element.attrib) != fields:
         raise ValueError(
             f"Unsupported fields for XES <{tag}> attribute {key!r}; expected {sorted(fields)}"

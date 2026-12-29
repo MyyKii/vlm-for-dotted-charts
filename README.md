@@ -65,7 +65,7 @@ log = load_event_log(
 write_event_log_parquet(log.events, "data/events.parquet")  # Optional
 ```
 
-CSV uses UTF-8 and comma-separated fields. Event timestamps use ISO 8601 date and time values. The `columns` mapping uses canonical names as keys and source field names as values. For standard XES, the loader uses the trace `concept:name` for `case_id`, the event `concept:name` for `activity`, and `time:timestamp` for `timestamp`. Trace attributes are prefixed with `case:` for explicit mappings. Supported XES attributes include strings, IDs, dates, integers, floats, booleans and lists. Additional date attributes retain their original text. Unsupported structures and malformed attributes fail with an error identifying the affected element or key.
+CSV uses UTF-8 and comma-separated fields. Event timestamps use ISO 8601 date and time values. The `columns` mapping uses canonical names as keys and source field names as values. For standard XES, the loader uses the trace `concept:name` for `case_id`, the event `concept:name` for `activity`, and `time:timestamp` for `timestamp`. Trace attributes are prefixed with `case:` for explicit mappings. Supported XES attributes include strings, IDs, dates, integers, floats, booleans and lists. Additional date attributes retain their original text. Unsupported structures and malformed attributes fail with an error identifying the affected element or key. An otherwise valid leaf with a missing or empty key in optional log metadata is skipped with a warning and its XML line number.
 
 The table contains `case_id`, `activity`, `timestamp`, `event_id`, and `source_row`, followed by additional attributes. `source_row` is the zero-based event position before sorting. The loader uses a supplied `event_id` or XES `identity:id` when present. Otherwise it derives IDs from `source_row`. The result also records the source reference, SHA-256 of the original file, source-process group, and effective mapping and timezone.
 
@@ -121,26 +121,29 @@ Proposal boxes use original PNG pixels with the top-left origin and exclusive ri
 
 ### Human-in-the-loop Review
 
-Four team members review assigned chart pairs in a local Gradio application:
+The team reviews a shared chart pool in a local Gradio application:
 
 1. Inspect original and modified charts side by side.
 2. Approve, correct or exclude charts and their annotations.
 3. Add, remove or adjust bounding boxes visually or through pixel coordinates.
 4. Save review decisions and short reasons in individual local JSONL files.
 
-Each pair has one responsible reviewer. Unclear cases are resolved within the team or excluded; a mandatory second review is not required. One designated maintainer consolidates and publishes the review results. Reviews are tied to the chart ID, image checksum and dataset revision to prevent mismatched annotations.
+Reviewers choose open charts from the pool. Both charts of a pair need a decision, which can come from different reviewers. Completed partner charts remain visible for context. Reviewers can correct their own decisions. One maintainer consolidates and publishes the results, which are bound to chart ID, image checksum and dataset revision.
 
 Confirmed negative charts and hard-negative regions remain part of the research dataset. New training runs use only fully resolved, approved samples.
 
-Start the dashboard from the project directory with a locally generated candidate.
+Before reviewing, fetch and pull the project repository manually. Use the same candidate revision and dataset-specific review directory as the rest of the team. Share a copy of the exact candidate or use the same published candidate commit.
 
 ```sh
 uv run python -m dotted_charts.review.app \
   --dataset datasets/candidate --reviews-dir reviews/candidate
 ```
 
-Open `http://127.0.0.1:7860` and select your reviewer ID. A local candidate uses a `local:<sha256>` reference derived from the validated chart records, splits and assignments, including the verified image hashes. Saving reviews leaves that reference stable. For a Hugging Face snapshot, pass its full commit SHA with `--revision`. Add `--repo owner/dataset` to download that exact revision to a new local directory. Finalized releases are read-only in the dashboard. For a candidate, the dashboard stores your JSONL file in the separate local review directory and resumes at your first open chart.
-Keep the review directory on a local filesystem. The dashboard keeps a small `.lock` file per reviewer there to coordinate saves across processes.
+Open `http://127.0.0.1:7860`, enter your reviewer ID, and press Enter. IDs are 1–64 lowercase letters, digits, hyphens or underscores, starting with a letter or digit. The current team uses `markus`, `tommy`, `lovepreet` and `mohsin`. Progress counts all valid submissions, and the dashboard opens the first open chart. Finalized releases are read-only.
+
+A local candidate uses a `local:<sha256>` reference derived from the validated charts and splits, including verified image hashes. Saving reviews leaves that reference stable. For a Hugging Face snapshot, pass its full commit SHA with `--revision`. Add `--repo owner/dataset` to download that exact revision into a new local directory.
+
+Keep the review directory on a local filesystem. After reviewing, inspect and commit only your own `reviews/<dataset-id>/<reviewer-id>.jsonl`, then push manually. For example, Markus submits `reviews/candidate/markus.jsonl`. Keep review notes free of confidential information. If two people submit a review for the same chart, the dashboard and release validation report the conflict. The team resolves both files manually before continuing.
 
 Toggle overlays to compare proposals with the clean image. Use **Box wählen** to select a box by clicking it. Use **Box hinzufügen** or **Box neu setzen**, then click two opposite corners in the active chart. Check or edit the original-pixel coordinates, pattern class and classification, then select **Box übernehmen**. Resolve or discard each proposal before approving the chart. Enter a short reason before saving an approval or exclusion. Save or discard your draft before reloading or closing the page.
 
@@ -177,12 +180,7 @@ Save a JSON configuration for your dataset. Replace `GIT_HEAD` with the full out
       "natural_gap_min": "45min"
     }
   ],
-  "splits": {"order-process": "train", "support-process": "test"},
-  "assignments": {
-    "reviewers": ["r1", "r2", "r3", "r4"],
-    "pairs": {"orders-patterns": "r1"},
-    "controls": {"support-control": "r2"}
-  }
+  "splits": {"order-process": "train", "support-process": "test"}
 }
 ```
 
@@ -225,17 +223,16 @@ dotted-charts-dataset/
 ├── images/
 ├── charts.jsonl
 ├── splits.json
-├── assignments.json
 ├── reviews/
 │   └── <reviewer>.jsonl
 └── README.md
 ```
 
-`generate_charts` takes the loaded `EventLog`, an approved source alias, the code commit, and the generation parameters. Pass its results to `write_dataset` with fixed source-group splits and reviewer assignments. `charts.jsonl` has one record per pair or individual control. Its provenance contains zero-based case positions in the full log's sorted case IDs. Replay uses the original source verified by its SHA-256, the stored positions, and the effective recipe. Restore explicit timestamp units with `Timestamp.as_unit()` when recreating the effective cutoffs or centers. For custom source columns, keep the exact load configuration in an authorized location and supply its stable reference as `load_config_ref`.
+`generate_charts` takes the loaded `EventLog`, an approved source alias, the code commit, and the generation parameters. Pass its results to `write_dataset` with fixed source-group splits. `charts.jsonl` has one record per pair or individual control. Its provenance contains zero-based case positions in the full log's sorted case IDs. Replay uses the original source verified by its SHA-256, the stored positions, and the effective recipe. Restore explicit timestamp units with `Timestamp.as_unit()` when recreating the effective cutoffs or centers. For custom source columns, keep the exact load configuration in an authorized location and supply its stable reference as `load_config_ref`.
 
-`load_dataset` validates a local folder offline. Chart IDs, PNG paths, dimensions, hashes, original-pixel boxes, assignments and split consistency are checked. Split leakage also checks decoded RGB pixels, so PNG encoding differences do not hide identical images. Freeze the reviewed HF commit and the evaluation protocol's Git commit before model comparisons. The test split is reserved for final evaluation.
+`load_dataset` validates a local folder offline. Chart IDs, PNG paths, dimensions, hashes, original-pixel boxes and split consistency are checked. Split leakage also checks decoded RGB pixels, so PNG encoding differences do not hide identical images. Freeze the reviewed HF commit and the evaluation protocol's Git commit before model comparisons. The test split is reserved for final evaluation.
 
-Assign each pair to one of the four reviewers and controls individually. Each reviewer supplies a `reviews/<reviewer>.jsonl` file with a final `approved` or `excluded` decision per assigned chart. An approved review can replace proposed annotations with corrected positives and hard negatives. An approved review with no positives is a confirmed negative. Missing reviews remain open. `consolidate_reviews` validates complete submissions without writing to the source dataset.
+Each reviewer supplies a JSONL file with final `approved` or `excluded` decisions. The consolidated dataset stores these under `reviews/<reviewer>.jsonl` and requires exactly one decision per chart. An approved review can replace proposed annotations with corrected positives and hard negatives. An approved review with no positives is a confirmed negative. Missing reviews remain open. `consolidate_reviews` validates complete submissions without writing to the source dataset.
 
 For authorized publication, `publish_candidate` requires an initialized private repository with no existing dataset files. It preserves any existing repository README and passes the validated file bytes directly to the SDK. `publish_reviews` uses the same Hub client to load the exact review-base commit and to publish only the new review files. Both calls require the expected parent SHA. Load a published commit with `download_dataset`, or reopen its local folder with `load_dataset`. Use `require_reviewed=True` to require complete reviews and pass `review_base_revision` when checking against a known basis. A review keeps the original basis SHA after the release receives its own commit SHA. A local folder alone does not authenticate its HF origin.
 

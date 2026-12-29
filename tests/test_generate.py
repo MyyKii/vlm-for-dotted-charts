@@ -5,7 +5,7 @@ import pytest
 from matplotlib import rc_context, rcParams
 from PIL import Image
 
-from dotted_charts.data.dataset import Assignments, load_dataset, write_dataset
+from dotted_charts.data.dataset import load_dataset, write_dataset
 from dotted_charts.data.event_logs import load_event_log
 from dotted_charts.data.generate import generate_charts
 from dotted_charts.data.patterns import TemporalGap
@@ -41,8 +41,7 @@ def test_generated_pair_round_trip_keeps_clean_bytes_and_effective_provenance(
         window=("2025-01-01T09:00:00Z", "2025-01-01T13:00:00Z"),
     )
     root = tmp_path / "dataset"
-    assignments = Assignments(("r1", "r2", "r3", "r4"), {"view-01": "r1"}, {})
-    write_dataset(root, [generated], splits={"orders": "train"}, assignments=assignments)
+    write_dataset(root, [generated], splits={"orders": "train"})
     loaded = load_dataset(root)
 
     (group,) = loaded.groups
@@ -86,7 +85,7 @@ def test_generated_pair_round_trip_keeps_clean_bytes_and_effective_provenance(
         assert {key: rcParams[key] for key in ambient_style} == before
     assert replayed_pngs == generated[1]
     with pytest.raises(FileExistsError):
-        write_dataset(root, [generated], splits=loaded.splits, assignments=assignments)
+        write_dataset(root, [generated], splits=loaded.splits)
 
 
 def test_custom_source_columns_require_an_approved_configuration_reference(tmp_path):

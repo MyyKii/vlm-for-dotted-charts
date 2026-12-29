@@ -135,11 +135,11 @@ Akzeptanz: Dimensionen und gepaarte Achsen stimmen, Marker und Boxen entsprechen
 
 ## 6. Dataset Management (DS)
 
-- **MUST DS-01 – Speicherung:** Private Hugging-Face-Dataset-Repository für Bilder, Chart-Daten, veröffentlichte Reviews und Zuordnungen. JSONL für Chart- und Review-Daten; JSON für feste Splits/Assignments. GitHub enthält Code, Konfiguration, Dokumentation und kleine nicht-sensitive Fixtures; keine großen Artefakte oder Credentials.
+- **MUST DS-01 – Speicherung:** Privates Hugging-Face-Dataset-Repository für Bilder, Chart-Daten und veröffentlichte Reviews. JSONL für Chart- und Review-Daten, JSON für feste Splits. GitHub enthält Code, Konfiguration, Dokumentation, datensatzbezogene Reviewer-Dateien und kleine nicht-sensitive Fixtures. Raw-Logs, PNGs, vertrauliche Daten, große Artefakte und Credentials bleiben außerhalb von Git.
 - **MUST DS-02 – Datenmodell:** Chart-ID (gleich Sample-ID), optionale Pair-ID, Pfad, Dimensionen, Bildprüfsumme, Rolle (Original/Modified/Control), Quellprozessgruppe, Annotation-Vorschläge und effektive Generationsprovenance. Notwendige fachliche Objekte: Chart, Chart-Paar, Pattern-Annotation, Review, daraus abgeleiteter Trainingssample, Prediction. Keine redundanten persistenten Manifeste. Gemeinsame Informationen nach Möglichkeit nur einmal speichern.
 - **MUST DS-03 – Provenance:** Quellidentität und Hash, Seed, ausgewählte Cases, geordnetes Injection-Rezept, effektive Parameter, Zeitfenster, Rendering-Einstellungen und relevanter Git-/Softwarestand müssen nachvollziehbar sein. Git-Commit für Code/Protokoll, konkrete HF-Commit-Revision für Daten, W&B-Referenzen für Experimente. Keine eigene mehrstufige Schema-, Storage-, Annotation- oder Dataset-Versionierung.
 - **MUST DS-04 – Splits:** Feste Train/Validation/Test-Splits nach Quellprozessgruppen. Verwandte Logs, Ausschnitte, Varianten und Chart-Paare dürfen nicht über Splits verteilt werden; keine starren Split-Verhältnisse erzwingen. Identische dekodierte RGB-Bilder über Split-Grenzen hinweg erkennen, auch bei unterschiedlicher PNG-Kodierung. Teamweiter Zugriff auf Testcharts ist erlaubt; Split/Protokoll vor finalem Vergleich einfrieren. Testdaten nie für Training, Few-Shot, Prompt-/Hyperparametertuning oder Checkpoint-Auswahl.
-- **MUST DS-05 – Release:** IDs, Pfade, Bildhashes, Dimensionen, Boxen, vollständige Review-/Reviewer- und Split-Zuordnungen, Paar- und Quellgruppenkonsistenz prüfen. Neue Trainingsdaten nur aus vollständig aufgelösten freigegebenen Samples ableiten. Veröffentlichung muss eine konkrete Datenrevision erzeugen.
+- **MUST DS-05 – Release:** IDs, Pfade, Bildhashes, Dimensionen, Boxen, genau einen gültigen Review je Chart sowie vollständige Split-Zuordnungen, Paar- und Quellgruppenkonsistenz prüfen. Neue Trainingsdaten nur aus vollständig aufgelösten freigegebenen Samples ableiten. Veröffentlichung muss eine konkrete Datenrevision erzeugen.
 - **MUST DS-06 – Zugriff:** Nur autorisierte Daten/Attribute extern speichern; keine Raw-Logs, vertraulichen Attribute, Credentials oder unzulässigen Artefakte automatisch publizieren. Dataset-Zugriff über vorhandene HF-Mechanismen. Kein eigener Benutzer- oder Rechteverwaltungsdienst.
 
 Dataset-Zielstruktur:
@@ -148,7 +148,6 @@ Dataset-Zielstruktur:
 images/
 charts.jsonl
 splits.json
-assignments.json
 reviews/<reviewer>.jsonl
 README.md
 ```
@@ -157,14 +156,14 @@ Akzeptanz: Ein veröffentlichter Datensatzstand ist reproduzierbar ladbar; fehle
 
 ## 7. Human-in-the-loop Review (RV)
 
-- **MUST RV-01 – Lokal:** Gradio statt Review-Notebook; lokal starten, standardmäßig Loopback und keine öffentlichen Share-Links. Vier Teammitglieder. Original/Modified nebeneinander, optionale Overlays, Navigation und abgeleiteter Review-Fortschritt.
+- **MUST RV-01 – Lokal:** Gradio statt Review-Notebook; lokal starten, standardmäßig Loopback und keine öffentlichen Share-Links. Original/Modified nebeneinander, optionale Overlays, Navigation und aus allen Reviewer-Dateien abgeleiteter Review-Fortschritt.
 - **MUST RV-02 – Bearbeitung:** Chart/Annotation freigeben, korrigieren oder ausschließen; kurze Begründung; Boxen visuell wählen/hinzufügen/korrigieren/löschen, Klasse ändern, Pixelkoordinaten direkt bearbeiten. Speicherung in Originalpixeln unabhängig von der Anzeigegröße.
-- **MUST RV-03 – Zuordnung:** Pro Paar genau ein verantwortlicher Reviewer, beide Charts prüfen, kein Pflicht-Zweitreview. Feste Aufteilung über vier Personen. Je Person lokale JSONL-Datei; nur eine verantwortliche Person konsolidiert, validiert und publiziert. Strittige Fälle im Team klären oder ausschließen. Reviewer benötigen standardmäßig nur Lesezugriff auf den veröffentlichten Datensatz.
-- **MUST RV-04 – Bindung:** Review bindet Chart-ID, Bildhash und zugrunde liegende HF-Revision. Keine Übernahme auf ausgetauschte Bilder. Korrekturen verändern Annotationen, nicht PNGs. Publikation gegen den erwarteten Datenstand prüfen, damit zwischenzeitliche Änderungen nicht stillschweigend überschrieben werden.
+- **MUST RV-03 – Gemeinsamer Review-Pool:** Alle Reviewer arbeiten auf demselben Dataset-Stand und können jeden offenen Chart bearbeiten. Beide Charts eines Paars brauchen eine Entscheidung. Bereits geprüfte Partnercharts sind als Kontext sichtbar. Reviewer verwenden dateinamensichere IDs und bearbeiten ausschließlich ihre eigene datensatzbezogene JSONL-Datei. Sie holen und teilen diese Dateien manuell über Git. Eine verantwortliche Person konsolidiert, validiert und publiziert. Mehrfachreviews desselben Charts sind auch bei identischem Inhalt Konflikte und werden im Team manuell geklärt. Reviewer benötigen standardmäßig nur Lesezugriff auf den veröffentlichten Datensatz.
+- **MUST RV-04 – Bindung:** Review bindet Chart-ID, Bildhash und die überprüfte Dataset-Basis. Lokale Basisreferenzen werden aus validierten Chart-Daten und Splits abgeleitet. Auf Hugging Face gilt die konkrete Commit-Revision des Kandidaten. Korrekturen verändern Annotationen und lassen die PNGs unverändert. Publikation gegen den erwarteten Datenstand prüfen, damit zwischenzeitliche Änderungen nicht stillschweigend überschrieben werden.
 - **MUST RV-05 – Semantik:** Fehlendes Review = offen; freigegeben bzw. ausgeschlossen. Korrekturen sind freigegebene Charts mit aktualisierten Annotationen. Bestätigt sichtbare oder teilweise sichtbare Patterns mit gültiger Box sind positive Instanzen; verworfene Vorschläge sind keine Ziele. Hard Negatives sind bestätigte klassenbezogene negative Regionen. Freigegeben ohne positive Instanz = gültiger negativer Chart. Offen/ausgeschlossen ist nicht negativ.
 - **MUST RV-06 – Unsicherheit:** Neue Reviews müssen eindeutig aufgelöst sein; historische Unsicherheit erhalten, nicht automatisch umdeuten. Keine eigene komplexe Review-State-Machine, Datenbank, Locking-Infrastruktur oder Live-Synchronisation.
 
-Akzeptanz: Jeder Reviewer kann seine zugewiesenen Paare lokal vollständig bearbeiten, seine Arbeit wieder aufnehmen und ohne überschreibende Schreibkonflikte abgeben. Konsolidierung weist inkonsistente oder unvollständige Datensätze zurück.
+Akzeptanz: Alle Reviewer können offene Charts lokal bearbeiten, eigene Reviews korrigieren und den gemeinsamen Fortschritt sehen. Die Konsolidierung weist doppelte, inkonsistente und unvollständige Reviews zurück.
 
 ## 8. Gemeinsamer Modell- und Trainingsvertrag (MT)
 
@@ -243,5 +242,5 @@ Akzeptanz: Training, Inferenz und erneute Evaluation sind anhand konkreter Revis
 
 Alle MUST-Anforderungen werden erfüllt oder eine konkrete Abweichung wird ausdrücklich durch den Projektverantwortlichen akzeptiert. SHOULD-Abweichungen werden begründet; COULD-Funktionen sind keine Pflicht.
 
-Abgenommen wird eine funktionierende End-to-End-Pipeline mit überprüften Datenverträgen, verwendbaren Review-Ergebnissen, reproduzierbarer Modellkonfiguration und konsistenter Evaluation. Die Dokumentation muss für alle vier Teammitglieder verständlich sein; die praktische Nutzbarkeit und die Hardware-Tests müssen nachvollziehbar bestätigt sein; nicht verfügbare Hardware oder historische Daten werden als Einschränkung aufgeführt.
+Abgenommen wird eine funktionierende End-to-End-Pipeline mit überprüften Datenverträgen, verwendbaren Review-Ergebnissen, reproduzierbarer Modellkonfiguration und konsistenter Evaluation. Die Dokumentation muss für alle Teammitglieder verständlich sein; die praktische Nutzbarkeit und die Hardware-Tests müssen nachvollziehbar bestätigt sein; nicht verfügbare Hardware oder historische Daten werden als Einschränkung aufgeführt.
 

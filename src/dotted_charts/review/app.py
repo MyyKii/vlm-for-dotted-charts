@@ -1,4 +1,4 @@
-"""Local Gradio dashboard for assigned dotted chart reviews."""
+"""Local Gradio dashboard for the shared dotted chart review pool."""
 
 import argparse
 import json
@@ -18,9 +18,10 @@ from dotted_charts.data.dataset import (
     Review,
     download_dataset,
     load_dataset,
-    load_reviewer_reviews,
+    load_review_pool,
     read_chart_png,
     save_reviewer_review,
+    validate_reviewer_id,
 )
 from dotted_charts.rendering.annotations import draw_overlay
 from dotted_charts.review.annotations import (
@@ -67,7 +68,7 @@ _IMAGE_CLICK_JS = """() => {
 class Session:
     reviewer: str
     groups: tuple[ChartGroup, ...]
-    reviews: dict[str, Review]
+    reviews: dict[str, tuple[str, Review]]
     read_only: bool
     group: int = 0
     side: int = 0
@@ -91,8 +92,19 @@ class Session:
     @property
     def chart(self) -> Chart:
         if not self.charts:
-            raise ValueError("Für diese Kennung sind keine Charts zugewiesen.")
+            raise ValueError("Keine offenen oder eigenen Charts verfügbar.")
         return self.charts[self.side]
+
+    def review_for(self, chart: Chart) -> Review | None:
+        record = self.reviews.get(chart.id)
+        return record[1] if record is not None else None
+
+    @property
+    def editable(self) -> bool:
+        if self.read_only or not self.charts:
+            return False
+        record = self.reviews.get(self.chart.id)
+        return record is None or record[0] == self.reviewer
 
     @property
     def dirty(self) -> bool:
@@ -104,29 +116,10 @@ def start_session(
 ) -> Session:
     if current is not None and current.dirty:
         raise ValueError(_UNSAVED)
-    assignments = dataset.assignments
-    if reviewer not in assignments.reviewers:
-        raise ValueError("Unbekannte Reviewer-Kennung.")
-    groups = tuple(
-        group
-        for group in dataset.groups
-        if (
-            assignments.pairs[group.pair_id]
-            if group.pair_id is not None
-            else assignments.controls[group.charts[0].id]
-        )
-        == reviewer
-    )
+    validate_reviewer_id(reviewer)
     read_only = bool(dataset.reviews)
-    if read_only:
-        reviews = {
-            chart.id: dataset.reviews[chart.id]
-            for group in groups
-            for chart in group.charts
-            if chart.id in dataset.reviews
-        }
-    else:
-        reviews = load_reviewer_reviews(dataset, directory, reviewer)
+    reviews = dataset.reviews if read_only else load_review_pool(dataset, directory)
+    groups = dataset.groups if read_only else _pool_groups(dataset, reviewer, reviews)
     session = Session(reviewer, groups, reviews, read_only)
     for index in range(len(groups)):
         in_group = replace(session, group=index)
@@ -136,17 +129,36 @@ def start_session(
     return navigate(session, 0, 0) if groups else session
 
 
-def navigate(session: Session, group: int, side: int) -> Session:
+def _pool_groups(
+    dataset: Dataset, reviewer: str, reviews: dict[str, tuple[str, Review]]
+) -> tuple[ChartGroup, ...]:
+    return tuple(
+        group
+        for group in dataset.groups
+        if any(
+            chart.id not in reviews or reviews[chart.id][0] == reviewer for chart in group.charts
+        )
+    )
+
+
+def navigate(session: Session, group: int, side: int | None = None) -> Session:
     if session.dirty:
         raise ValueError(_UNSAVED)
-    if not 0 <= group < len(session.groups) or not 0 <= side < len(session.groups[group].charts):
-        raise ValueError("Die Auswahl ist dieser Reviewer-Kennung nicht zugewiesen.")
-    return _restore(replace(session, group=group, side=side))
+    if not 0 <= group < len(session.groups):
+        raise ValueError("Diese Chart-Gruppe ist im Review-Pool nicht verfügbar.")
+    target = replace(session, group=group)
+    if side is None:
+        side = next(
+            (i for i, chart in enumerate(target.charts) if chart.id not in session.reviews), 0
+        )
+    if not 0 <= side < len(target.charts):
+        raise ValueError("Dieser Chart ist in der Gruppe nicht verfügbar.")
+    return _restore(replace(target, side=side))
 
 
 def _restore(session: Session) -> Session:
     chart = session.chart
-    saved = session.reviews.get(chart.id)
+    saved = session.review_for(chart)
     return replace(
         session,
         entries=open_annotations(chart, saved),
@@ -158,9 +170,9 @@ def _restore(session: Session) -> Session:
     )
 
 
-def progress(session: Session) -> tuple[int, int, int, int]:
-    charts = [chart for group in session.groups for chart in group.charts]
-    pairs = [group for group in session.groups if group.pair_id is not None]
+def progress(dataset: Dataset, session: Session) -> tuple[int, int, int, int]:
+    charts = [chart for group in dataset.groups for chart in group.charts]
+    pairs = [group for group in dataset.groups if group.pair_id is not None]
     return (
         sum(chart.id in session.reviews for chart in charts),
         len(charts),
@@ -180,10 +192,8 @@ def _image(
 
 
 def _edit_ready(session: Session) -> None:
-    if session.read_only or not session.charts:
-        raise ValueError(
-            "Dieser Datensatzstand ist schreibgeschützt oder hat keine zugewiesenen Charts."
-        )
+    if not session.editable:
+        raise ValueError("Dieser Chart ist schreibgeschützt oder nicht verfügbar.")
 
 
 def _form_ready(session: Session) -> None:
@@ -196,13 +206,13 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
     with gr.Blocks(title="Dotted Charts Review", analytics_enabled=False) as app:
         state = gr.State(None)
         with gr.Row():
-            reviewer = gr.Dropdown(
-                list(dataset.assignments.reviewers), label="Reviewer", interactive=True
+            reviewer = gr.Textbox(
+                label="Reviewer", placeholder="Reviewer-ID eingeben und Enter drücken"
             )
             summary = gr.Markdown(f"Dataset-Revision `{dataset.revision or 'lokal'}`")
         with gr.Row():
             previous = gr.Button("Zurück", interactive=False)
-            group = gr.Dropdown(label="Zuweisung", interactive=False)
+            group = gr.Dropdown(label="Chart-Pool", interactive=False)
             following = gr.Button("Weiter", interactive=False)
             overlays = gr.Checkbox(value=True, label="Overlays anzeigen")
         with gr.Row(elem_id="review-images"):
@@ -270,7 +280,7 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
         def image_updates(session, show):
             updates = []
             for index, chart in enumerate(session.charts):
-                saved = session.reviews.get(chart.id)
+                saved = session.review_for(chart)
                 entries = (
                     session.entries if index == session.side else open_annotations(chart, saved)
                 )
@@ -330,7 +340,7 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
             return (item.kind, item.classification or "pending", *(item.bbox or (None,) * 4))
 
         def paint(session, show, message="", *, reload_reason=False):
-            closed, total, pairs_closed, pairs = progress(session)
+            closed, total, pairs_closed, pairs = progress(dataset, session)
             summary_text = (
                 f"Dataset `{dataset.revision or 'lokal'}` · {closed}/{total} Charts "
                 f"· {pairs_closed}/{pairs} Paare abgeschlossen"
@@ -343,12 +353,16 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
                 )
                 for index, item in enumerate(session.entries)
             ]
-            editable = bool(session.charts) and not session.read_only
+            editable = session.editable
             form_enabled = editable and session.selected is not None
-            saved = session.reviews.get(session.chart.id) if session.charts else None
-            label = "Schreibgeschützter Release" if session.read_only else "Lokaler Review"
+            saved = session.review_for(session.chart) if session.charts else None
+            label = f"Reviewer: {session.reviewer}"
             if session.charts:
                 label += f" · {session.chart.id} · {_STATUS[saved.decision] if saved else 'Offen'}"
+                if not editable:
+                    label += " · Schreibgeschützt"
+            else:
+                label += " · Keine offenen oder eigenen Charts"
             return [
                 session,
                 summary_text,
@@ -385,7 +399,7 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
             )
 
         def switch_group(session, value, show):
-            return paint(navigate(session, value, 0), show, reload_reason=True)
+            return paint(navigate(session, value), show, reload_reason=True)
 
         def switch_side(session, value, show):
             return paint(navigate(session, session.group, value), show, reload_reason=True)
@@ -513,8 +527,10 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
             saved = save_reviewer_review(
                 dataset, directory, session.reviewer, review, previous=session.reviews
             )
+            groups = _pool_groups(dataset, session.reviewer, saved)
+            group_index = groups.index(session.groups[session.group])
             return paint(
-                _restore(replace(session, reviews=saved)),
+                _restore(replace(session, groups=groups, group=group_index, reviews=saved)),
                 show,
                 "Review gespeichert.",
                 reload_reason=True,
@@ -524,7 +540,7 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
         callback_options = dict(
             concurrency_id="review", api_visibility="private", show_progress="hidden"
         )
-        reviewer.input(switch_reviewer, [state, reviewer, overlays], outputs, **callback_options)
+        reviewer.submit(switch_reviewer, [state, reviewer, overlays], outputs, **callback_options)
         group.input(switch_group, [state, group, overlays], outputs, **callback_options)
         side.input(switch_side, [state, side, overlays], outputs, **callback_options)
         previous.click(move_back, [state, overlays], outputs, **callback_options)

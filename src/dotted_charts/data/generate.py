@@ -12,7 +12,6 @@ from matplotlib import style as mpl_style
 
 from dotted_charts.data.dataset import (
     _STANDARD_COLUMNS,
-    Assignments,
     Chart,
     ChartGroup,
     GenerationProvenance,
@@ -145,18 +144,14 @@ def generate_charts(
 def generate_dataset(config_path: Path, output: Path, *, git_commit: str, git_dirty: bool) -> None:
     """Translate a JSON configuration to the existing generation and storage interfaces."""
     config = _read_json(config_path, Path.read_bytes)
-    if config.keys() != {"git_commit", "sources", "jobs", "splits", "assignments"}:
-        raise ValueError("config must contain git_commit, sources, jobs, splits and assignments")
+    if config.keys() != {"git_commit", "sources", "jobs", "splits"}:
+        raise ValueError("config must contain git_commit, sources, jobs and splits")
     if config["git_commit"] != git_commit:
         raise ValueError(f"config git_commit must match the current checkout ({git_commit})")
     if not isinstance(config["sources"], dict) or not isinstance(config["jobs"], list):
         raise ValueError("config sources must be an object and jobs must be a list")
     if not isinstance(config["splits"], dict):
         raise ValueError("config splits must be an object")
-    assignments = Assignments(**config["assignments"])
-    if not isinstance(assignments.reviewers, list):
-        raise ValueError("config assignments.reviewers must be a list")
-    assignments = Assignments(tuple(assignments.reviewers), assignments.pairs, assignments.controls)
 
     def jobs():
         logs = {}
@@ -205,4 +200,4 @@ def generate_dataset(config_path: Path, output: Path, *, git_commit: str, git_di
             except (KeyError, TypeError, ValueError, OSError) as error:
                 raise ValueError(f"generation job {number}: {error}") from error
 
-    write_dataset(output, jobs(), splits=config["splits"], assignments=assignments)
+    write_dataset(output, jobs(), splits=config["splits"])
