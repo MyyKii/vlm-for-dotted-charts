@@ -126,7 +126,11 @@ async def _submit(app, state, label, event, *values, payload=None):
         event_data=gr.EventData(state[component._id], payload),
     )
     return {
-        (getattr(block, "label", None) or getattr(block, "value", None)): value
+        (
+            getattr(block, "label", None)
+            or getattr(block, "elem_id", None)
+            or getattr(block, "value", None)
+        ): value
         for block, value in zip(callback.outputs, result["data"], strict=True)
     }
 
@@ -149,7 +153,15 @@ def test_foreign_review_counts_as_progress_and_partner_is_read_only(editable_rev
 
     async def drive():
         opened = await _submit(app, state, "Reviewer", "submit", "mohsin", True)
-        assert opened["Original"]["visible"] and opened["Modifiziert"]["visible"]
+        assert opened["review-original-title"] == "Original · `source` · Freigegeben"
+        assert opened["review-modified-title"] == "Modifiziert · `changed` · Offen"
+        assert opened["Original"]["path"] and opened["Modifiziert"]["path"]
+        assert opened["review-right-panel"]["visible"]
+        control_view = await _submit(app, state, "Weiter", "click", True)
+        assert control_view["review-original-title"] == "Control · `mine` · Offen"
+        assert control_view["review-modified-title"] == ""
+        assert not control_view["review-right-panel"]["visible"]
+        await _submit(app, state, "Zurück", "click", True)
         await _submit(app, state, "Aktiver Chart", "input", 0, True)
         with pytest.raises(ValueError, match="schreibgeschützt"):
             await _submit(
@@ -253,7 +265,7 @@ def test_drawing_and_cancellation_keep_existing_box_and_undo_restores_deleted_bo
             180,
         )
         highlighted = await _submit(app, state, "Annotation", "input", 0, False)
-        with Image.open(highlighted["Original"]["value"]["path"]) as image:
+        with Image.open(highlighted["Original"]["path"]) as image:
             assert image.getpixel((20, 10)) == (0, 0, 0)
         await _submit(app, state, "Box korrigieren", "click", True)
         await _corner(app, state, 18, 19)

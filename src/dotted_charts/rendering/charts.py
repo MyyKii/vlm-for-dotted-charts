@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from io import BytesIO
+from itertools import pairwise
 
 import numpy as np
 import pandas as pd
@@ -19,7 +20,6 @@ from dotted_charts.rendering.annotations import AnnotationProposal, _propose_ann
 
 # A binary-exact conversion from integer pixels to inches also works for odd image sizes.
 _DPI = 128
-_PLOT = (0.12, 0.22, 0.78, 0.70)
 _TICKS_PER_SECOND = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}
 
 
@@ -68,10 +68,26 @@ def render_chart_pair(
 
     figure = Figure(figsize=(style.width / _DPI, style.height / _DPI), dpi=_DPI, facecolor="white")
     canvas = FigureCanvasAgg(figure)
-    ax = figure.add_axes(_PLOT, facecolor="white")
-    radius = canvas.get_renderer().points_to_pixels(style.marker_diameter_pt) / 2
-    if 2 * (radius + 1) >= min(ax.bbox.width, ax.bbox.height):
-        raise ValueError("marker diameter leaves no usable plot area at this resolution")
+    # Text and ticks have fixed point sizes, so their margins need not scale with the canvas.
+    # Allow for long fractional-second ticks and for case numbers above five digits.
+    left = max(72, 38 + 8 * len(str(len(starts))))
+    right, bottom, top = 70, 69, 10
+    plot_width, plot_height = style.width - left - right, style.height - bottom - top
+    renderer = canvas.get_renderer()
+    radius = renderer.points_to_pixels(style.marker_diameter_pt) / 2
+    if 2 * (radius + 1) >= min(plot_width, plot_height):
+        raise ValueError(
+            "axis labels and marker diameter leave no usable plot area at this resolution"
+        )
+    ax = figure.add_axes(
+        (
+            left / style.width,
+            bottom / style.height,
+            plot_width / style.width,
+            plot_height / style.height,
+        ),
+        facecolor="white",
+    )
     ax.set_xlim(*(_pad_limits(limits, radius + 1, ax.bbox.width) if window is None else limits))
 
     original_x = _elapsed(pd.DatetimeIndex(original["timestamp"]), origin)
@@ -92,6 +108,17 @@ def render_chart_pair(
     ax.tick_params(labelsize=7)
     ax.xaxis.set_major_locator(MaxNLocator(nbins=5 if style.width >= 600 else 3))
     ax.xaxis.set_major_formatter(FuncFormatter(lambda tick, _: _utc_tick(origin, tick)))
+    low, high = ax.get_xlim()
+    tick_labels = [
+        label.get_window_extent(renderer)
+        for label in ax.get_xticklabels()
+        if low <= label.get_position()[0] <= high
+    ]
+    if any(first.x1 >= second.x0 for first, second in pairwise(tick_labels)):
+        # Keep the usual ticks unless long timestamps collide on a narrow chart.
+        ax.xaxis.set_major_locator(
+            MaxNLocator(nbins=max(1, plot_width // (2 * right)), min_n_ticks=1)
+        )
     ax.yaxis.set_major_locator(MaxNLocator(nbins=6, integer=True, min_n_ticks=1))
     if not rows:
         ax.set_yticks([])

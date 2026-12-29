@@ -232,23 +232,28 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
             ) as images,
             gr.Row(),
         ):
-            left = gr.Image(
-                label="Original",
-                interactive=False,
-                format="png",
-                buttons=[],
-                min_width=220,
-                elem_id="review-original",
-            )
-            right = gr.Image(
-                label="Modifiziert",
-                interactive=False,
-                format="png",
-                buttons=[],
-                min_width=220,
-                visible=False,
-                elem_id="review-modified",
-            )
+            with gr.Column(min_width=220):
+                left_title = gr.Markdown("Chart", elem_id="review-original-title")
+                left = gr.Image(
+                    label="Original",
+                    show_label=False,
+                    interactive=False,
+                    format="png",
+                    buttons=[],
+                    elem_id="review-original",
+                )
+            with gr.Column(
+                min_width=220, visible=False, elem_id="review-right-panel"
+            ) as right_panel:
+                right_title = gr.Markdown(elem_id="review-modified-title")
+                right = gr.Image(
+                    label="Modifiziert",
+                    show_label=False,
+                    interactive=False,
+                    format="png",
+                    buttons=[],
+                    elem_id="review-modified",
+                )
         with gr.Row():
             side = gr.Radio(label="Aktiver Chart", interactive=False)
             status = gr.Markdown()
@@ -280,11 +285,11 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
         navigation = [reviewer, group, side, previous, following]
         form = [kind, classification, *coordinates]
         actions = [new, recapture, cancel, remove, undo, approve, exclude, discard]
+        chart_outputs = [left_title, left, right_title, right, right_panel]
         outputs = [
             state,
             summary,
-            left,
-            right,
+            *chart_outputs,
             status,
             notice,
             selection,
@@ -295,8 +300,9 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
         ]
 
         def image_updates(session, show):
+            charts = session.charts
             updates = []
-            for index, chart in enumerate(session.charts):
+            for index, chart in enumerate(charts):
                 saved = session.review_for(chart)
                 entries = (
                     session.draft.entries
@@ -304,10 +310,10 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
                     else open_annotations(chart, saved)
                 )
                 chart_status = _STATUS[saved.decision] if saved else "Offen"
-                label = f"{_ROLES[chart.role]} · {chart.id} · {chart_status}"
-                updates.append(
-                    gr.update(
-                        value=_image(
+                updates.extend(
+                    (
+                        f"{_ROLES[chart.role]} · `{chart.id}` · {chart_status}",
+                        _image(
                             dataset,
                             chart,
                             entries,
@@ -317,15 +323,13 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
                             else None,
                             session.corner if index == session.side else None,
                         ),
-                        label=label,
-                        visible=True,
                     )
                 )
-            if not updates:
-                updates.append(gr.update(value=None, label="Chart", visible=True))
-            if len(updates) == 1:
-                updates.append(gr.update(value=None, visible=False))
-            return updates
+            if not charts:
+                updates.extend(("Chart", None))
+            if len(charts) < 2:
+                updates.extend(("", None))
+            return [*updates, gr.update(visible=len(charts) == 2)]
 
         def navigation_updates(session):
             enabled = not session.dirty
@@ -591,10 +595,10 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
         following.click(move_forward, [state, overlays], outputs, **callback_options)
         overlays.input(
             lambda session, show: (
-                image_updates(session, show) if session else [gr.skip(), gr.skip()]
+                image_updates(session, show) if session else [gr.skip()] * len(chart_outputs)
             ),
             [state, overlays],
-            [left, right],
+            chart_outputs,
             **callback_options,
         )
         selection.input(

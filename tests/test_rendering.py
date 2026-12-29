@@ -1,8 +1,10 @@
 from io import BytesIO
+from itertools import pairwise
 
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from PIL import Image
 
 from dotted_charts.data.patterns import Batching, PatternRegion, TemporalGap, inject_patterns
@@ -100,6 +102,45 @@ def test_default_png_size_and_empty_window():
     assert left.proposals == ()
 
 
+@pytest.mark.parametrize("size", [(2400, 1200), (321, 179)])
+def test_plot_uses_canvas_without_clipping_or_overlapping_timestamp_labels(monkeypatch, size):
+    width, height = size
+    expected_frames = []
+    draw = FigureCanvasAgg.draw
+
+    def inspect_draw(canvas):
+        draw(canvas)
+        (axes,) = canvas.figure.axes
+        renderer = canvas.get_renderer()
+        tight = axes.get_tightbbox(renderer)
+        assert 0 < tight.x0 < tight.x1 < width
+        assert 0 < tight.y0 < tight.y1 < height
+        low, high = axes.get_xlim()
+        labels = [
+            label for label in axes.get_xticklabels() if low <= label.get_position()[0] <= high
+        ]
+        assert any("00:00:00.987654321" in label.get_text() for label in labels)
+        boxes = [label.get_window_extent(renderer) for label in labels]
+        assert all(left.x1 < right.x0 for left, right in pairwise(boxes))
+        expected_frames.append(tuple(axes.bbox.bounds))
+
+    monkeypatch.setattr(FigureCanvasAgg, "draw", inspect_draw)
+    start = _START + pd.Timedelta("987654321ns")
+    end = start + pd.Timedelta("12ns")
+    events = _events(("early", "a", 0, "A"), ("late", "b", 1, "B"))
+    events["timestamp"] = pd.DatetimeIndex([start, end])
+    modified = events.copy()
+    modified.loc[modified.event_id == "b", "timestamp"] = end + pd.Timedelta("2ns")
+    render_chart_pair(
+        events, modified, window=(start, end), style=ChartStyle(width=width, height=height)
+    )
+
+    original, modified_frame = expected_frames
+    assert original == modified_frame
+    if size == (2400, 1200):
+        assert original[2] * original[3] / (width * height) > 0.85
+
+
 def test_submicrosecond_window_separates_distinct_events():
     events = _events(("a", "one", 0, "A"), ("a", "two", 0, "B"))
     events["timestamp"] = pd.DatetimeIndex([_START, _START + pd.Timedelta("1ns")]).as_unit("ns")
@@ -145,6 +186,9 @@ def test_gap_uses_injected_width_and_flags_a_crop_with_one_visible_flank():
     assert x_max == pytest.approx((after_box[0] + after_box[2]) / 2, abs=1)
     assert x_max - x_min == pytest.approx((after_box[0] - before_box[0]) / 2, abs=2)
     assert y_min < after_box[1] < after_box[3] < y_max
+    ink = (_pixels(full.png) < 64).all(axis=2)
+    top, bottom = np.flatnonzero(ink.sum(axis=1) > _STYLE.width * 0.60)
+    assert (y_min, y_max) == pytest.approx((top, bottom), abs=1)
     (clipped,) = partial.proposals
     assert clipped.bbox is not None
     assert set(clipped.issues) == {"clipped", "insufficient_context"}
