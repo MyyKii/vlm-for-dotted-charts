@@ -20,10 +20,10 @@ from huggingface_hub import CommitOperationAdd, HfApi
 from matplotlib.colors import is_color_like
 from PIL import Image
 
+from dotted_charts.data.patterns import PATTERN_KINDS, PatternKind
 from dotted_charts.rendering.annotations import AnnotationProposal, Box
 
 Split = Literal["train", "validation", "test"]
-_KINDS = {"temporal_gap", "batching"}
 _SPLITS = {"train", "validation", "test"}
 _STANDARD_COLUMNS = {
     "case_id",
@@ -50,7 +50,7 @@ class GenerationProvenance:
     software: dict[str, str]
     seed: int
     case_ordinals: tuple[int, ...]
-    recipe: tuple[dict[str, str | int | list[str]], ...]
+    recipe: tuple[dict[str, str | int | float | list[str] | list[list[int]]], ...]
     window: tuple[str, str] | None
     render: dict[str, float | bool | str | list[str] | None]
     git_dirty: bool | None = None
@@ -79,7 +79,7 @@ class ChartGroup:
 
 @dataclass(frozen=True)
 class PatternAnnotation:
-    kind: Literal["temporal_gap", "batching"]
+    kind: PatternKind
     type: Literal["positive", "hard_negative"]
     bbox: Box
     visibility: Literal["visible", "partial"] | None = None
@@ -469,7 +469,10 @@ def _validate_charts(dataset: Dataset, read: Callable[[Path], bytes]) -> None:
                     f"identical RGB images across splits: {previous_id} and {chart.id}"
                 )
             for proposal in chart.proposals:
-                if proposal.kind not in _KINDS or proposal.origin not in {"injected", "natural"}:
+                if proposal.kind not in PATTERN_KINDS or proposal.origin not in {
+                    "injected",
+                    "natural",
+                }:
                     raise ValueError(f"invalid proposal for chart {chart.id}")
                 if set(proposal.issues) - {"clipped", "out_of_view", "insufficient_context"}:
                     raise ValueError(f"invalid proposal issue for chart {chart.id}")
@@ -569,44 +572,89 @@ def _validate_step(step: dict) -> None:
     if not isinstance(step, dict):
         raise ValueError("invalid effective recipe entry")
     kind = step.get("kind")
+    moved = step.get("moved_count")
+    if type(moved) is not int or moved <= 0:
+        raise ValueError("invalid effective moved count")
     common = {"kind", "moved_count"}
-    gap_fields = common | {"duration", "cutoff", "cutoff_unit"}
-    batch_fields = common | {"size", "min_size", "jitter", "center", "center_unit"}
-
-    if kind == "temporal_gap" and gap_fields <= step.keys() <= gap_fields | {
-        "injection_window",
-    }:
+    optional = {"injection_window"}
+    position = None
+    if kind == "temporal_gap":
+        fields = common | {"duration", "cutoff", "cutoff_unit"}
         position = "cutoff"
-        if _duration(step["duration"]) <= pd.Timedelta(0):
-            raise ValueError("invalid effective gap duration")
-        if "injection_window" in step:
-            start, end = _validate_utc_window(step["injection_window"], "injection_window")
-            if not start <= _utc_time(step["cutoff"]) < end:
-                raise ValueError("effective gap cutoff must be within injection_window")
-    elif kind == "batching" and batch_fields <= step.keys() <= batch_fields | {
-        "max_shift",
-        "injection_window",
-    }:
+    elif kind == "batching":
+        fields = common | {"size", "min_size", "jitter", "center", "center_unit"}
+        optional.add("max_shift")
         position = "center"
-        counts = (step["min_size"], step["moved_count"], step["size"])
-        if (
-            any(type(count) is not int for count in counts)
-            or not 2 <= counts[0] <= counts[1] <= counts[2]
-        ):
+    elif kind == "cluster":
+        fields = common | {
+            "size",
+            "duration",
+            "max_duration_ratio",
+            "sequence_bounds",
+            "timestamp_unit",
+            "approximated_timestamps",
+        }
+        optional.add("max_shift")
+    elif kind == "outlier":
+        fields = common | {"delay", "min_distance", "neighbor_cases", "event_row"}
+    else:
+        raise ValueError("invalid effective recipe kind")
+    if not fields <= step.keys() <= fields | optional:
+        raise ValueError("invalid effective recipe fields")
+
+    if kind in ("temporal_gap", "cluster") and _duration(step["duration"]) <= pd.Timedelta(0):
+        raise ValueError(f"invalid effective {kind} duration")
+    if "max_shift" in step and _duration(step["max_shift"]) <= pd.Timedelta(0):
+        raise ValueError("invalid effective max_shift")
+    if kind == "batching":
+        minimum, size = step["min_size"], step["size"]
+        if type(minimum) is not int or type(size) is not int or not 2 <= minimum <= moved <= size:
             raise ValueError("invalid effective batch sizes")
         if _duration(step["jitter"]) < pd.Timedelta(0):
             raise ValueError("invalid effective batch jitter")
-        if "max_shift" in step and _duration(step["max_shift"]) <= pd.Timedelta(0):
-            raise ValueError("invalid effective max_shift")
-        if "injection_window" in step:
-            start, end = _validate_utc_window(step["injection_window"], "injection_window")
-            if not start <= _utc_time(step["center"]) < end:
-                raise ValueError("effective batch center must be within injection_window")
-    else:
-        raise ValueError("invalid effective recipe fields")
-    if type(step["moved_count"]) is not int or step["moved_count"] <= 0:
-        raise ValueError("invalid effective moved count")
-    _utc_time(step[position]).as_unit(step[f"{position}_unit"], round_ok=False)
+    elif kind == "cluster":
+        size, ratio = step["size"], step["max_duration_ratio"]
+        bounds, approximated = step["sequence_bounds"], step["approximated_timestamps"]
+        if (
+            type(size) is not int
+            or not 3 <= size <= moved
+            or type(ratio) not in (int, float)
+            or not isfinite(ratio)
+            or not 0 < ratio <= 1
+            or not isinstance(bounds, list)
+            or len(bounds) != size
+            or any(
+                not isinstance(pair, list)
+                or len(pair) != 2
+                or any(type(row) is not int or row < 0 for row in pair)
+                for pair in bounds
+            )
+            or len({row for pair in bounds for row in pair}) != 2 * size
+            or step["timestamp_unit"] != "ns"
+            or type(approximated) is not int
+            or approximated < 0
+        ):
+            raise ValueError("invalid effective cluster parameters or sequence bounds")
+    elif kind == "outlier":
+        if (
+            moved != 1
+            or any(
+                type(step[key]) is not int or step[key] < 0
+                for key in ("neighbor_cases", "event_row")
+            )
+            or any(_duration(step[key]) <= pd.Timedelta(0) for key in ("delay", "min_distance"))
+        ):
+            raise ValueError("invalid effective outlier parameters or event row")
+
+    window = (
+        _validate_utc_window(step["injection_window"], "injection_window")
+        if "injection_window" in step
+        else None
+    )
+    if position is not None:
+        stamp = _utc_time(step[position]).as_unit(step[f"{position}_unit"], round_ok=False)
+        if window is not None and not window[0] <= stamp < window[1]:
+            raise ValueError(f"effective {kind} {position} must be within injection_window")
 
 
 def _validate_utc_window(window: object, field: str) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -852,7 +900,7 @@ def validate_review(review: Review, chart: Chart) -> None:
         raise ValueError(f"excluded chart {chart.id} cannot carry confirmed annotations")
     seen = set()
     for annotation in review.annotations:
-        if annotation.kind not in _KINDS:
+        if annotation.kind not in PATTERN_KINDS:
             raise ValueError(f"invalid annotation class for chart {chart.id}")
         if not (
             annotation.type == "positive"

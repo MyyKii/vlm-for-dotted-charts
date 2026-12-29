@@ -19,7 +19,15 @@ from dotted_charts.data.dataset import (
     write_dataset,
 )
 from dotted_charts.data.event_logs import EventLog, load_event_log
-from dotted_charts.data.patterns import Batching, TemporalGap, TimeWindow, inject_patterns
+from dotted_charts.data.patterns import (
+    Batching,
+    Cluster,
+    InjectionStep,
+    Outlier,
+    TemporalGap,
+    TimeWindow,
+    inject_patterns,
+)
 from dotted_charts.rendering.charts import ChartStyle, render_chart_pair
 
 
@@ -30,7 +38,7 @@ def generate_charts(
     source_ref: str,
     git_commit: str,
     seed: int,
-    recipe: Sequence[TemporalGap | Batching] = (),
+    recipe: Sequence[InjectionStep] = (),
     case_ids: Sequence[str] | None = None,
     case_count: int | None = None,
     case_start_window: TimeWindow | None = None,
@@ -74,35 +82,47 @@ def generate_charts(
     for applied in injected.effective_recipe:
         step = applied.parameters
         if isinstance(step, TemporalGap):
-            gap = {
+            record = {
                 "kind": "temporal_gap",
                 "duration": step.duration.isoformat(),
                 "cutoff": step.cutoff.isoformat(),
                 "cutoff_unit": step.cutoff.unit,
-                "moved_count": int(applied.moved_count),
             }
-            if step.injection_window is not None:
-                gap["injection_window"] = [
-                    endpoint.isoformat() for endpoint in step.injection_window
-                ]
-            effective_recipe.append(gap)
-        else:
-            batch = {
+        elif isinstance(step, Batching):
+            record = {
                 "kind": "batching",
                 "size": int(step.size),
                 "min_size": int(step.min_size),
                 "jitter": step.jitter.isoformat(),
                 "center": step.center.isoformat(),
                 "center_unit": step.center.unit,
-                "moved_count": int(applied.moved_count),
             }
-            if step.max_shift is not None:
-                batch["max_shift"] = step.max_shift.isoformat()
-            if step.injection_window is not None:
-                batch["injection_window"] = [
-                    endpoint.isoformat() for endpoint in step.injection_window
-                ]
-            effective_recipe.append(batch)
+        elif isinstance(step, Cluster):
+            record = {
+                "kind": "cluster",
+                "size": int(step.size),
+                "duration": step.duration.isoformat(),
+                "max_duration_ratio": step.max_duration_ratio,
+                "sequence_bounds": [list(bounds) for bounds in applied.sequence_bounds],
+                "timestamp_unit": "ns",
+                "approximated_timestamps": applied.approximated_timestamps,
+            }
+        else:
+            record = {
+                "kind": "outlier",
+                "delay": step.delay.isoformat(),
+                "min_distance": step.min_distance.isoformat(),
+                "neighbor_cases": int(step.neighbor_cases),
+                "event_row": applied.event_row,
+            }
+        if isinstance(step, (Batching, Cluster)) and step.max_shift is not None:
+            record["max_shift"] = step.max_shift.isoformat()
+        if step.injection_window is not None:
+            record["injection_window"] = [
+                endpoint.isoformat() for endpoint in step.injection_window
+            ]
+        record["moved_count"] = int(applied.moved_count)
+        effective_recipe.append(record)
 
     start_window = injected.case_start_window
     event_window = injected.case_event_window
@@ -209,6 +229,10 @@ def generate_dataset(config_path: Path, output: Path, *, git_commit: str, git_di
                             recipe.append(TemporalGap(**parameters))
                         case "batching":
                             recipe.append(Batching(**parameters))
+                        case "cluster":
+                            recipe.append(Cluster(**parameters))
+                        case "outlier":
+                            recipe.append(Outlier(**parameters))
                         case kind:
                             raise ValueError(f"unknown injection kind: {kind}")
                 style = ChartStyle(**options.pop("style", {}))

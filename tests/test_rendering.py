@@ -318,3 +318,56 @@ def test_injected_gap_without_a_box_does_not_suppress_a_visible_natural_gap():
     assert injected.issues == ("insufficient_context",)
     assert natural.origin == "natural"
     assert natural.bbox is not None
+
+
+def test_cluster_box_uses_only_visible_sequence_members_and_requires_three_cases():
+    events = _events(
+        *(
+            (case, f"{case}{i}", start + minute, activity)
+            for start, case in enumerate(("a", "b", "c"))
+            for i, (minute, activity) in enumerate(((0, "A"), (10, "B"), (11, "B"), (12, "B")))
+        )
+    )
+    members = tuple(events.event_id[events.activity == "B"])
+    region = PatternRegion("cluster", _at(10), _at(14), members, (1,))
+    _, full = render_chart_pair(events, events, regions=[region], style=_STYLE)
+    assert full.proposals[0].bbox == pytest.approx(_ink_box(full.png, "blue"), abs=1)
+
+    _, partial = render_chart_pair(
+        events, events, regions=[region], style=_STYLE, window=(_at(11), _at(15))
+    )
+    assert partial.proposals[0].issues == ("clipped",)
+    assert partial.proposals[0].bbox == pytest.approx(_ink_box(partial.png, "blue"), abs=1)
+    _, sparse = render_chart_pair(
+        events, events, regions=[region], style=_STYLE, window=(_at(12), _at(15))
+    )
+    assert sparse.proposals[0].bbox is None
+    assert "insufficient_context" in sparse.proposals[0].issues
+
+
+def test_outlier_box_is_exactly_the_visible_marker_even_at_the_plot_edge():
+    events = _events(("a", "a0", 0, "A"), ("a", "a1", 10, "B"), ("b", "b0", 25, "A"))
+    outlier = PatternRegion("outlier", _at(10), _at(10), ("a1",), (1,))
+    _, chart = render_chart_pair(
+        events, events, regions=[outlier], window=(_at(10), _at(20)), style=_STYLE
+    )
+    assert chart.proposals[0].issues == ("clipped",)
+    assert chart.proposals[0].bbox == pytest.approx(_ink_box(chart.png, "blue"), abs=1)
+    _, hidden = render_chart_pair(
+        events, events, regions=[outlier], window=(_at(15), _at(25)), style=_STYLE
+    )
+    assert hidden.proposals[0].bbox is None
+    assert hidden.proposals[0].issues == ("out_of_view",)
+
+
+def test_outlier_cap_without_raster_ink_has_no_box():
+    events = _events(("a", "a0", 10, "A"), ("a", "a1", 15, "A"), ("b", "b0", 15, "B"))
+    outlier = PatternRegion("outlier", _at(10), _at(10), ("a0",), (1,))
+    window = (_at(10.17158), _at(20.17158))
+    _, chart = render_chart_pair(events, events, regions=[outlier], window=window, style=_STYLE)
+    _, without = render_chart_pair(
+        events, events[events.event_id != "a0"], window=window, style=_STYLE
+    )
+    np.testing.assert_array_equal(_pixels(chart.png), _pixels(without.png))
+    assert chart.proposals[0].bbox is None
+    assert chart.proposals[0].issues == ("out_of_view",)

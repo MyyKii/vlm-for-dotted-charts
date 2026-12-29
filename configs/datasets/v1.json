@@ -1,5 +1,5 @@
 {
-  "git_commit": "fb458091732c26ec502e2463d9ba4e628a20f180",
+  "git_commit": "1a4b9134b7132a392f2414a53fb203af991ebe7a",
   "sources": {
     "bpic2012": {
       "source": "../../data/raw/BPI_Challenge_2012.xes.gz",
@@ -214,7 +214,103 @@
     },
     {
       "source_ref": "bpic2012",
-      "generation_id": "combined-24h",
+      "generation_id": "cluster-case-start",
+      "seed": 42,
+      "case_start_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T12:00:00Z"
+      ],
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T14:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T14:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 2
+      },
+      "recipe": [
+        {
+          "kind": "cluster",
+          "size": 3,
+          "duration": "35min",
+          "max_duration_ratio": 0.5,
+          "max_shift": "10h",
+          "injection_window": [
+            "2011-10-17T08:00:00Z",
+            "2011-10-17T11:00:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "cluster-later",
+      "seed": 42,
+      "case_count": 48,
+      "case_start_window": [
+        "2011-10-14T00:00:00Z",
+        "2011-10-17T10:30:00Z"
+      ],
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T18:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T18:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 2
+      },
+      "recipe": [
+        {
+          "kind": "cluster",
+          "size": 3,
+          "duration": "40min",
+          "max_duration_ratio": 0.5,
+          "max_shift": "10h",
+          "injection_window": [
+            "2011-10-17T10:30:00Z",
+            "2011-10-17T15:30:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "outlier",
+      "seed": 42,
+      "case_count": 150,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T18:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T18:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 2
+      },
+      "recipe": [
+        {
+          "kind": "outlier",
+          "delay": "75min",
+          "min_distance": "45min",
+          "neighbor_cases": 6,
+          "injection_window": [
+            "2011-10-17T08:00:00Z",
+            "2011-10-17T18:00:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "combined-gap-batch",
       "seed": 42,
       "case_count": 250,
       "case_event_window": [
@@ -247,6 +343,65 @@
           "injection_window": [
             "2011-10-17T13:00:00Z",
             "2011-10-17T17:30:00Z"
+          ]
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "combined-all-patterns",
+      "seed": 42,
+      "case_start_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T12:00:00Z"
+      ],
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T18:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T18:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 2
+      },
+      "recipe": [
+        {
+          "kind": "cluster",
+          "size": 3,
+          "duration": "35min",
+          "max_duration_ratio": 0.5,
+          "max_shift": "10h",
+          "injection_window": [
+            "2011-10-17T08:00:00Z",
+            "2011-10-17T11:00:00Z"
+          ]
+        },
+        {
+          "kind": "temporal_gap",
+          "duration": "30min",
+          "cutoff": "2011-10-17T11:30:00Z"
+        },
+        {
+          "kind": "batching",
+          "size": 12,
+          "min_size": 4,
+          "jitter": "2min",
+          "max_shift": "1h",
+          "injection_window": [
+            "2011-10-17T13:00:00Z",
+            "2011-10-17T16:30:00Z"
+          ]
+        },
+        {
+          "kind": "outlier",
+          "delay": "35min",
+          "min_distance": "20min",
+          "neighbor_cases": 3,
+          "injection_window": [
+            "2011-10-17T08:00:00Z",
+            "2011-10-17T18:00:00Z"
           ]
         }
       ]

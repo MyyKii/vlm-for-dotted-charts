@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
 
-from dotted_charts.data.patterns import Batching, TemporalGap, inject_patterns
+from dotted_charts.data.patterns import Batching, Cluster, Outlier, TemporalGap, inject_patterns
 
 _START = pd.Timestamp("2025-01-01T00:00:00Z")
 
@@ -159,7 +159,7 @@ def test_manual_gap_shifts_the_suffix_and_excludes_the_natural_gap():
     )
     assert result.selected_case_ids == ("a", "b")
     assert _times(result.modified) == {"a0": _at(0), "a1": _at(14), "b0": _at(14), "b1": _at(17)}
-    assert result.effective_recipe[0].parameters.cutoff == _at(9)
+    assert result.effective_recipe[0].parameters.cutoff == _at(4)
     (region,) = result.regions
     assert (region.kind, region.start, region.end) == ("temporal_gap", _at(9), _at(14))
     assert set(region.event_ids) == {"a0", "a1", "b0"}
@@ -524,3 +524,218 @@ def _assert_order_and_starts(before, after):
         ordered.groupby("case_id").first()["timestamp"].to_dict()
         == before.groupby("case_id").first()["timestamp"].to_dict()
     )
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_cluster_compresses_only_selected_sequences(later):
+    events = _events(
+        *(
+            (case, f"{case}{i}", offset + second)
+            for offset, case in enumerate(("z", "a", "m"))
+            for i, second in enumerate((0, 10, 13, 30, 60))
+        )
+    )
+    window = (_at(10), _at(19)) if later else (_at(0), _at(7))
+    step = Cluster(3, "4s", 0.5, max_shift="35s", injection_window=window)
+    run = inject_patterns(events, [step], seed=2)
+    replay = inject_patterns(events, [step], seed=2)
+    assert_frame_equal(run.original, events)
+    assert_frame_equal(run.modified, replay.modified)
+    assert_frame_equal(run.modified.drop(columns="timestamp"), events.drop(columns="timestamp"))
+    (region,) = run.regions
+    assert region.kind == "cluster"
+    ids = {f"{case}{i}" for case in ("z", "a", "m") for i in ((1, 2, 3) if later else (0, 1, 2))}
+    assert set(region.event_ids) == ids
+    after = _times(run.modified)
+    for offset, case in enumerate(("z", "a", "m")):
+        first, middle, last = (1, 2, 3) if later else (0, 1, 2)
+        assert after[f"{case}{first}"] == _at(offset + (10 if later else 0))
+        assert after[f"{case}{last}"] - after[f"{case}{first}"] == pd.Timedelta("4s")
+        expected_ns = 600_000_000 if later else 3_076_923_077
+        assert (after[f"{case}{middle}"] - after[f"{case}{first}"]).value == expected_ns
+    assert run.effective_recipe[0].approximated_timestamps == (0 if later else 3)
+
+
+def test_cluster_cannot_skip_an_ineligible_case_row():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 10),
+        ("a", "a2", 12),
+        ("z", "z0", 1),
+        ("b", "b0", 2),
+        ("b", "b1", 12),
+        ("b", "b2", 14),
+        ("c", "c0", 3),
+        ("c", "c1", 13),
+        ("c", "c2", 15),
+    )
+    with pytest.raises(ValueError, match="cluster"):
+        inject_patterns(events, [Cluster(3, "4s", 0.5)], seed=2)
+
+
+def test_outlier_uses_stable_last_event_and_checks_neighbor_distance():
+    events = _events(
+        ("z", "z0", 0),
+        ("z", "z1", 10),
+        ("z", "z2", 10),
+        ("a", "a0", 1),
+        ("a", "a1", 23),
+        ("b", "b0", 50),
+    )
+    window = (_at(10), _at(22))
+    with pytest.raises(ValueError, match="outlier"):
+        inject_patterns(events, [Outlier("10s", "4s", 1, window)], seed=4)
+    result = inject_patterns(events, [Outlier("10s", "3s", 1, window)], seed=4)
+    assert result.regions[0].event_ids == ("z2",)
+    assert _times(result.modified) == {**_times(events), "z2": _at(20)}
+
+
+def test_final_outlier_requires_full_delay_even_if_still_isolated():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 10),
+        ("b", "b0", 1),
+        ("b", "b1", 16),
+        ("c", "c0", 2),
+        ("c", "c1", 40),
+    )
+    outlier = Outlier("10s", "3s", 0, (_at(10), _at(21)))
+    batch = Batching(2, 2, center=_at(18))
+    result = inject_patterns(events, [outlier, batch], seed=3)
+    assert result.regions[0].kind == "batching"
+    assert [entry.step for entry in result.invalidated] == [1]
+
+
+def test_later_temporal_gap_can_keep_or_break_a_cluster():
+    events = _events(
+        *(
+            (case, f"{case}{i}", second)
+            for case in ("a", "b", "c")
+            for i, second in enumerate((10, 20, 40))
+        ),
+        ("before", "beyond0", 0),
+        ("after", "beyond1", 50),
+    )
+    cluster = Cluster(3, "6s", 0.5)
+    kept = inject_patterns(events, [cluster, TemporalGap("3s", _at(10))], seed=2)
+    assert kept.regions[0].kind == "cluster"
+    assert kept.regions[0].start == _at(13)
+    assert kept.invalidated == ()
+    broken = inject_patterns(events, [cluster, TemporalGap("3s", _at(12))], seed=2)
+    assert [region.kind for region in broken.regions] == ["temporal_gap"]
+    assert [entry.step for entry in broken.invalidated] == [1]
+
+
+def test_final_outlier_checks_isolation_after_batching_and_merges_identical_regions():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 10),
+        ("b", "b0", 1),
+        ("b", "b1", 14),
+        ("c", "c0", 2),
+        ("c", "c1", 12),
+        ("d", "d0", 90),
+    )
+    first = Outlier("10s", "4s", 1, (_at(10), _at(21)))
+    second = Outlier("10s", "4s", 1, (_at(20), _at(31)))
+    run = inject_patterns(events, [first, second], seed=4)
+    (outlier,) = run.regions
+    assert outlier.event_ids == ("a1",) and outlier.steps == (1, 2)
+    assert outlier.start == _at(30)
+    assert run.invalidated == ()
+
+    batch = Batching(2, 2, center=_at(18), max_shift="6s")
+    crowded = inject_patterns(events, [first, batch], seed=4)
+    assert [entry.step for entry in crowded.invalidated] == [1]
+
+
+def test_cluster_rejects_rounded_ties_that_would_reorder_events():
+    events = _events(
+        *(
+            (case, f"{case}{i}", second)
+            for case in ("a", "b", "c")
+            for i, second in enumerate((0.000000001, 0, 0.000000009))
+        )
+    )
+    with pytest.raises(ValueError, match="cluster"):
+        inject_patterns(events, [Cluster(3, "1ns", 0.5)], seed=2)
+
+
+def test_outlier_minimum_delay_is_measured_against_gap_shifted_reference():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 10),
+        ("b", "b0", 1),
+        ("b", "b1", 8),
+        ("b", "b2", 16),
+        ("c", "c0", 40),
+    )
+    steps = [Outlier("10s", "3s", 0, (_at(10), _at(21))), TemporalGap("5s", _at(8))]
+    run = inject_patterns(events, steps, seed=3)
+    assert run.regions[0].event_ids == ("a1",) and run.regions[0].start == _at(25)
+    assert run.invalidated == ()
+
+    with_later_batch = inject_patterns(
+        events, [*steps, Batching(2, 2, center=_at(24), max_shift="4s")], seed=3
+    )
+    assert _times(with_later_batch.modified)["a1"] == _at(24)
+    assert [entry.step for entry in with_later_batch.invalidated] == [1]
+
+
+def test_gap_transforms_outlier_reference_at_manual_cutoff_between_events():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 10),
+        ("b", "b0", 1),
+        ("b", "b1", 16),
+        ("c", "c0", 2),
+        ("c", "c1", 40),
+    )
+    outlier = Outlier("10s", "2s", 0, (_at(10), _at(21)))
+    gap = TemporalGap("5s", _at(8), (_at(7), _at(9)))
+    batch = Batching(2, 2, center=_at(24), max_shift="4s")
+    result = inject_patterns(events, [outlier, gap, batch], seed=3)
+    assert _times(result.modified)["a1"] == _at(24)
+    assert [entry.step for entry in result.invalidated] == [1]
+    assert result.effective_recipe[1].parameters.cutoff == _at(8)
+    gap_region = next(region for region in result.regions if region.kind == "temporal_gap")
+    assert (gap_region.start, gap_region.end) == (_at(16), _at(21))
+    replay = inject_patterns(events, [step.parameters for step in result.effective_recipe], seed=3)
+    assert_frame_equal(result.modified, replay.modified)
+    assert result.regions == replay.regions
+
+
+def test_cluster_tries_next_endpoint_if_shortest_sequence_reorders_a_tie():
+    events = _events(
+        *(
+            (case, f"{case}{ticks}", ticks / 1e9)
+            for case in ("a", "b", "c")
+            for ticks in (0, 6, 5, 11)
+        )
+    )
+    cluster = Cluster(3, "3ns", 0.5, injection_window=(_START, _START + pd.Timedelta("4ns")))
+    result = inject_patterns(events, [cluster], seed=2)
+    assert list(result.modified.timestamp - _START) == [
+        pd.Timedelta(ns, unit="ns") for ns in (0, 1, 2, 3) * 3
+    ]
+    assert len(result.regions[0].event_ids) == 12
+
+
+def test_gap_transforms_batch_references_before_the_first_shifted_event():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 10),
+        ("b", "b0", 1),
+        ("b", "b1", 10),
+        ("c", "c0", 14),
+    )
+    recipe = [
+        Batching(2, 2, center=_at(6)),
+        TemporalGap("5s", _at(8)),
+        Batching(2, 2, center=_at(10)),
+    ]
+    result = inject_patterns(events, recipe, seed=3)
+    batch, gap = result.regions
+    assert (batch.kind, batch.steps, batch.start) == ("batching", (1, 3), _at(10))
+    assert (gap.start, gap.end) == (_at(14), _at(19))
+    assert result.invalidated == ()

@@ -8,10 +8,12 @@ This project investigates how reliably vision-language models (VLMs) and visual 
 
 Event logs record activities, timestamps, and case identifiers. A Dotted Chart visualizes these events as colored points, with time on the horizontal axis and cases on the vertical axis.
 
-Our current research focuses on two pattern classes:
+The pipeline supports four pattern classes:
 
 - **Temporal Gap:** An unusually empty time interval between visible events.
 - **Batching:** A concentration of events from multiple cases around the same time.
+- **Cluster:** Several neighboring cases contain contiguous event sequences compressed into a shared time range.
+- **Outlier:** A delayed final event is temporally isolated from events in its case and neighboring cases.
 
 We compare Qwen-based vision-language models with a DINOv3-based object detector. The immediate objective is visual pattern detection and bounding-box localization. Natural-language explanations and causal process analysis are outside the current implementation scope.
 
@@ -117,7 +119,7 @@ original_chart, modified_chart = render_chart_pair(
 
 Each result contains clean PNG bytes in `.png` and unconfirmed annotations in `.proposals`. With a timezone-aware rendering `window=(start, end)`, both charts use the same compact case rows. A row is included if a marker is visible in either chart, including a marker clipped at the plot edge. Rows are numbered consecutively and ordered from the earliest original case start at the bottom to the latest at the top. Use `ChartStyle` to set the pixel dimensions, marker diameter in points, alpha, or activity palette. The default color scale is shared within the pair and can reuse colors for large activity sets.
 
-Proposal boxes use original PNG pixels with the top-left origin and exclusive right and bottom edges. A gap with only one visible flank can retain a flagged box. A batch needs visible contributing markers from at least two cases. Proposals without enough visible evidence can carry a reason and no box. Visibility uses the marker footprint in the plot, so coincident markers are considered geometrically visible. Natural-gap proposals are off by default. When enabled, set `natural_gap_min` to override the 30-minute threshold. An overlapping injected gap suppresses a natural proposal only if the injected proposal has a box. `draw_overlay(png, proposals)` in `dotted_charts.rendering.annotations` returns a separate image for inspection.
+Proposal boxes use original PNG pixels with the top-left origin and exclusive right and bottom edges. A gap with only one visible flank can retain a flagged box. A batch needs visible contributing markers from at least two cases. A cluster needs three contributing cases with two visible sequence markers each. An outlier box covers the visible part of its single marker. A marker that Agg rasterizes without coverage receives no box. Temporal isolation in the log can look different after the chart compacts case rows. Proposals without enough visible evidence can carry a reason and no box. Visibility uses the marker footprint in the plot, so coincident markers are considered geometrically visible. Natural-gap proposals are off by default. When enabled, set `natural_gap_min` to override the 30-minute threshold. An overlapping injected gap suppresses a natural proposal only if the injected proposal has a box. `draw_overlay(png, proposals)` in `dotted_charts.rendering.annotations` returns a separate image for inspection.
 
 ### Human-in-the-loop Review
 
@@ -128,7 +130,7 @@ The team reviews a shared chart pool in a local Gradio application:
 3. Add, remove or adjust bounding boxes visually or through pixel coordinates.
 4. Save review decisions and short reasons in individual local JSONL files.
 
-Reviewers choose open charts from the pool. Both charts of a pair need a decision, which can come from different reviewers. Completed partner charts remain visible for context. Reviewers can correct their own decisions. One maintainer consolidates and publishes the results, which are bound to chart ID, image checksum and dataset revision.
+An approved review covers all four pattern classes. An empty annotation list confirms that none of the four patterns is present. Reviewers choose open charts from the pool. Both charts of a pair need a decision, which can come from different reviewers. Completed partner charts remain visible for context. Reviewers can correct their own decisions. One maintainer consolidates and publishes the results, which are bound to chart ID, image checksum and dataset revision.
 
 Confirmed negative charts and hard-negative regions remain part of the research dataset. New training runs use only fully resolved, approved samples.
 
@@ -190,6 +192,20 @@ Save a JSON configuration for your dataset. Replace `GIT_HEAD` with the full out
 - Sources accept `columns`, `source_timezone` and `download_to` as in `load_event_log()`. Relative source and download paths are resolved from the JSON directory.
 - Jobs accept `case_ids` or `case_count`, optional `case_start_window` and `case_event_window` for selection, a separate `window` for rendering, and `style` fields `width`, `height`, `marker_diameter_pt`, `alpha` and `palette`. Use `load_config_ref` with custom source-column mappings. Use two timezone-aware ISO 8601 strings for each time window. Omit `window` to render the full chart.
 - The recipe is applied in order. A gap accepts `duration`, optional `cutoff` and optional half-open `injection_window`; batching accepts `size`, `min_size`, optional `jitter`, `center`, `max_shift` and `injection_window`. An empty or omitted recipe produces one control. Choose case counts and pattern parameters that the source log can support.
+- A cluster accepts `size` (at least three adjacent cases), `duration`, `max_duration_ratio`, optional `max_shift` and optional `injection_window`. Each sequence has at least three events. Its start stays fixed, and its final timestamp is exactly one target duration later at injection time. The selector uses the shortest sequence per start that meets the duration and order constraints. Fractional nanoseconds are rounded to the nearest nanosecond with ties rounded up, and the recipe records the number of approximated timestamps.
+- An outlier accepts `delay`, `min_distance`, `neighbor_cases` (per direction, zero for the same case only) and optional `injection_window`. The delay applies to one last event, within the current log range. Final regions retain only patterns that still meet their validity conditions.
+- The effective recipe stores cluster sequence endpoints and the outlier event as zero-based positions in the source event order. Use the source checksum and recorded selection settings to replay them.
+
+Additional recipe entries:
+
+```json
+[
+  {"kind": "cluster", "size": 6, "duration": "30min", "max_duration_ratio": 0.5,
+   "max_shift": "4h", "injection_window": ["2025-01-03T09:00:00Z", "2025-01-03T14:00:00Z"]},
+  {"kind": "outlier", "delay": "2h", "min_distance": "15min", "neighbor_cases": 3,
+   "injection_window": ["2025-01-03T09:00:00Z", "2025-01-03T17:00:00Z"]}
+]
+```
 
 ```sh
 mkdir -p datasets

@@ -186,3 +186,106 @@ def test_explicit_hf_modes_delegate_to_existing_publishers(
     run_path(str(path), run_name="__main__")
     publish.assert_called_once_with(*call, expected_parent=_HF)
     assert _HF in capsys.readouterr().out
+
+
+def test_four_pattern_recipe_round_trips_through_cli_review_and_release(tmp_path):
+    from dotted_charts.review.annotations import edit_annotation, make_review, open_annotations
+
+    rows = ["case_id,activity,timestamp"]
+    for case, minutes in (
+        ("z", (0, 5, 20, 45)),
+        ("a", (1, 6, 21, 46)),
+        ("m", (2, 7, 22, 47)),
+        ("x", (23, 32)),
+    ):
+        for index, minute in enumerate(minutes):
+            rows.append(f"{case},activity-{index},2025-01-01T00:{minute:02}:00Z")
+    (tmp_path / "source.csv").write_text("\n".join(rows))
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=_REPO, text=True).strip()
+    config = tmp_path / "input.json"
+    config.write_text(
+        json.dumps(
+            {
+                "git_commit": commit,
+                "sources": {"demo": {"source": "source.csv", "source_group": "demo"}},
+                "jobs": [
+                    {
+                        "source_ref": "demo",
+                        "generation_id": "four-patterns",
+                        "seed": 12,
+                        "style": {"width": 640, "height": 320},
+                        "recipe": [
+                            {
+                                "kind": "cluster",
+                                "size": 3,
+                                "duration": "4min",
+                                "max_duration_ratio": 0.5,
+                            },
+                            {
+                                "kind": "temporal_gap",
+                                "duration": "2min",
+                                "cutoff": "2025-01-01T00:30:00Z",
+                                "injection_window": [
+                                    "2025-01-01T00:30:00Z",
+                                    "2025-01-01T00:31:00Z",
+                                ],
+                            },
+                            {
+                                "kind": "outlier",
+                                "delay": "8min",
+                                "min_distance": "2min",
+                                "neighbor_cases": 1,
+                                "injection_window": [
+                                    "2025-01-01T00:34:00Z",
+                                    "2025-01-01T00:44:00Z",
+                                ],
+                            },
+                            {
+                                "kind": "batching",
+                                "size": 3,
+                                "min_size": 2,
+                                "max_shift": "2min",
+                                "center": "2025-01-01T00:48:00Z",
+                            },
+                        ],
+                    }
+                ],
+                "splits": {"demo": "train"},
+            }
+        )
+    )
+    candidate, replay, work, release = (
+        tmp_path / name for name in ("candidate", "replay", "reviews", "release")
+    )
+    for output in (candidate, replay):
+        run = _run("generate_dataset.py", "--config", config, "--output", output)
+        assert run.returncode == 0, run.stderr
+
+    loaded = load_dataset(candidate)
+    assert loaded.revision == load_dataset(replay).revision
+    (group,) = loaded.groups
+    cluster, gap, outlier, _ = group.provenance.recipe
+    assert gap["cutoff"] == "2025-01-01T00:30:00+00:00"
+    assert cluster["sequence_bounds"] == [[0, 2], [4, 6], [8, 10]]
+    assert cluster["timestamp_unit"] == "ns" and cluster["approximated_timestamps"] == 0
+    assert outlier["event_row"] == 13
+    original, modified = group.charts
+    kinds = {"temporal_gap", "batching", "cluster", "outlier"}
+    assert {p.kind for p in modified.proposals if p.bbox} == kinds
+    reviews = {}
+    for chart in (original, modified):
+        draft = open_annotations(chart, None)
+        for index, item in enumerate(draft):
+            draft = edit_annotation(draft, index, chart, item.kind, "visible", item.bbox)
+        review = make_review(chart, loaded.revision, "approved", "Checked all four classes", draft)
+        reviews = save_reviewer_review(loaded, work, "markus", review, previous=reviews)
+
+    run = _run(
+        "finalize_dataset.py", "--dataset", candidate, "--reviews-dir", work, "--output", release
+    )
+    assert run.returncode == 0, run.stderr
+    released = load_dataset(release, require_reviewed=True)
+    assert {a.kind for a in released.reviews[modified.id][1].annotations} == kinds
+    negative = released.reviews[original.id][1]
+    assert negative.decision == "approved" and not negative.annotations
+    assert released.review_base_revision == loaded.revision

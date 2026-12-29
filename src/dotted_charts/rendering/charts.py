@@ -1,21 +1,25 @@
 """Render comparable dotted chart pairs with Matplotlib Agg."""
 
 from collections.abc import Sequence
+from copy import copy
 from dataclasses import dataclass
 from io import BytesIO
 from itertools import pairwise
+from math import ceil, floor
 
 import numpy as np
 import pandas as pd
 from matplotlib import colormaps
 from matplotlib.axes import Axes
-from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.backends.backend_agg import FigureCanvasAgg, RendererAgg
+from matplotlib.collections import PathCollection
 from matplotlib.colors import to_rgb
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, MaxNLocator
+from matplotlib.transforms import Affine2D, Bbox
 from PIL import Image
 
-from dotted_charts.data.patterns import PatternRegion
+from dotted_charts.data.patterns import PatternRegion, case_starts
 from dotted_charts.rendering.annotations import AnnotationProposal, _propose_annotations
 
 # A binary-exact conversion from integer pixels to inches also works for odd image sizes.
@@ -55,7 +59,7 @@ def render_chart_pair(
         raise ValueError("marker_diameter_pt must be finite and positive")
     if not 0 < style.alpha <= 1:
         raise ValueError("alpha must be in (0, 1]")
-    starts = original.groupby("case_id", sort=True)["timestamp"].min().sort_values(kind="stable")
+    starts = case_starts(original)
     if set(starts.index) != set(modified["case_id"]):
         raise ValueError("the chart pair must contain the same cases")
     colors = _activity_colors(original, modified, style.palette)
@@ -158,6 +162,7 @@ def render_chart_pair(
                 radius,
                 canvas.get_width_height()[1],
                 threshold,
+                lambda row: _marker_has_ink(markers, row, centers[row], radius, ax.bbox),
             )
         with BytesIO() as output:
             Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("RGB").save(
@@ -168,6 +173,27 @@ def render_chart_pair(
         return RenderedChart(png, proposals)
 
     return render(original, original_x, ()), render(modified, modified_x, regions)
+
+
+def _marker_has_ink(
+    markers: PathCollection, row: int, center: np.ndarray, radius: float, plot: Bbox
+) -> bool:
+    # Let Agg quantize the same marker and clip on a transparent tile at the original pixel phase.
+    x, y = center
+    left, bottom = floor(x - radius), floor(y - radius)
+    width, height = ceil(x + radius) - left, ceil(y + radius) - bottom
+    tile = RendererAgg(width, height, markers.get_figure().dpi)
+    marker = copy(markers)
+    marker.stale_callback = None
+    marker.set_offsets(markers.get_offsets()[[row]])
+    colors = markers.get_facecolors()
+    marker.set_facecolor(colors[row % len(colors)])
+    marker.set_offset_transform(
+        markers.get_offset_transform() + Affine2D().translate(-left, -bottom)
+    )
+    marker.set_clip_box(plot.translated(-left, -bottom))
+    marker.draw(tile)
+    return bool(np.asarray(tile.buffer_rgba())[..., 3].any())
 
 
 def _display_points(ax: Axes, x: np.ndarray, y: np.ndarray) -> np.ndarray:

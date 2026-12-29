@@ -12,15 +12,21 @@ import pandas as pd
 from matplotlib.transforms import Bbox
 from PIL import Image, ImageDraw
 
-from dotted_charts.data.patterns import PatternRegion
+from dotted_charts.data.patterns import PatternKind, PatternRegion
 
 Box = tuple[int, int, int, int]
 _Issue = Literal["clipped", "out_of_view", "insufficient_context"]
+_OVERLAY_COLORS = {
+    "temporal_gap": "#d73027",
+    "batching": "#542788",
+    "cluster": "#008837",
+    "outlier": "#0571b0",
+}
 
 
 @dataclass(frozen=True)
 class AnnotationProposal:
-    kind: Literal["temporal_gap", "batching"]
+    kind: PatternKind
     origin: Literal["injected", "natural"]
     bbox: Box | None
     issues: tuple[_Issue, ...] = ()
@@ -28,7 +34,7 @@ class AnnotationProposal:
 
 class _OverlayBox(Protocol):
     @property
-    def kind(self) -> str: ...
+    def kind(self) -> PatternKind: ...
 
     @property
     def bbox(self) -> Box | None: ...
@@ -48,7 +54,7 @@ def draw_overlay(
         for proposal in proposals:
             if proposal.bbox is not None:
                 left, top, right, bottom = proposal.bbox
-                color = "#d73027" if proposal.kind == "temporal_gap" else "#542788"
+                color = _OVERLAY_COLORS[proposal.kind]
                 draw.rectangle((left, top, right - 1, bottom - 1), outline=color, width=2)
         if selected is not None and (box := proposals[selected].bbox) is not None:
             left, top, right, bottom = box
@@ -71,6 +77,7 @@ def _propose_annotations(
     radius: float,
     height: int,
     natural_gap_min: pd.Timedelta | None,
+    marker_has_ink: Callable[[int], bool],
 ) -> tuple[AnnotationProposal, ...]:
     x = centers[:, 0]
     proposals = []
@@ -87,9 +94,23 @@ def _propose_annotations(
                     "a pattern region references event IDs absent from the modified chart"
                 )
             visible_rows = rows[visible[rows]]
-            if region.kind == "batching":
-                proposal = _batch_proposal(
-                    events, rows, visible_rows, centers, distance, radius, plot, height
+            if (
+                region.kind == "outlier"
+                and len(visible_rows)
+                and not marker_has_ink(visible_rows[0])
+            ):
+                visible_rows = visible_rows[:0]
+            if region.kind != "temporal_gap":
+                proposal = _marker_proposal(
+                    region.kind,
+                    events,
+                    len(rows),
+                    visible_rows,
+                    centers,
+                    distance,
+                    radius,
+                    plot,
+                    height,
                 )
             else:
                 flank_times = events["timestamp"].iloc[visible_rows]
@@ -153,9 +174,10 @@ def _gap_proposal(
     return AnnotationProposal("temporal_gap", origin, box, tuple(issues))
 
 
-def _batch_proposal(
+def _marker_proposal(
+    kind: PatternKind,
     events: pd.DataFrame,
-    rows: np.ndarray,
+    member_count: int,
     visible_rows: np.ndarray,
     centers: np.ndarray,
     distance: np.ndarray,
@@ -164,14 +186,20 @@ def _batch_proposal(
     height: int,
 ) -> AnnotationProposal:
     if not len(visible_rows):
-        return AnnotationProposal("batching", "injected", None, ("out_of_view",))
+        return AnnotationProposal(kind, "injected", None, ("out_of_view",))
     x, y = centers[visible_rows].T
     left, right = x.min() - radius, x.max() + radius
     issues: list[_Issue] = []
-    if len(visible_rows) < len(rows) or left < plot.x0 or right > plot.x1:
+    if len(visible_rows) < member_count or left < plot.x0 or right > plot.x1:
         issues.append("clipped")
-    if events["case_id"].iloc[visible_rows].nunique() < 2:
-        return AnnotationProposal("batching", "injected", None, (*issues, "insufficient_context"))
+    visible_cases = events["case_id"].iloc[visible_rows]
+    if (
+        kind == "batching"
+        and visible_cases.nunique() < 2
+        or kind == "cluster"
+        and (visible_cases.value_counts() >= 2).sum() < 3
+    ):
+        return AnnotationProposal(kind, "injected", None, (*issues, "insufficient_context"))
 
     # When a center lies outside the plot, the visible cap is shorter than the full circle.
     half_height = np.sqrt(radius**2 - distance[visible_rows] ** 2)
@@ -184,7 +212,7 @@ def _batch_proposal(
     )
     if box is None:
         issues.append("insufficient_context")
-    return AnnotationProposal("batching", "injected", box, tuple(issues))
+    return AnnotationProposal(kind, "injected", box, tuple(issues))
 
 
 def _png_box(left: float, bottom: float, right: float, top: float, height: int) -> Box | None:

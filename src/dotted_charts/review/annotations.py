@@ -12,16 +12,16 @@ from dotted_charts.data.dataset import (
     validate_box,
     validate_review,
 )
+from dotted_charts.data.patterns import PATTERN_KINDS, PatternKind
 from dotted_charts.rendering.annotations import Box
 
-Kind = Literal["temporal_gap", "batching"]
 Classification = Literal["visible", "partial", "hard_negative"]
 Point = tuple[int, int]
 
 
 @dataclass(frozen=True)
 class DraftAnnotation:
-    kind: Kind
+    kind: PatternKind
     bbox: Box | None
     classification: Classification | None = None
     issues: tuple[str, ...] = ()
@@ -84,11 +84,11 @@ def edit_annotation(
     entries: tuple[DraftAnnotation, ...],
     index: int | None,
     chart: Chart,
-    kind: Kind,
+    kind: PatternKind,
     classification: Classification | None,
     coordinates: Sequence[int | float | None],
 ) -> tuple[DraftAnnotation, ...]:
-    if kind not in ("temporal_gap", "batching") or classification not in (
+    if kind not in PATTERN_KINDS or classification not in (
         None,
         "visible",
         "partial",

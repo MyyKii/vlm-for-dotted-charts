@@ -22,6 +22,7 @@ from dotted_charts.data.dataset import (
     save_reviewer_review,
     validate_reviewer_id,
 )
+from dotted_charts.data.patterns import PATTERN_KINDS
 from dotted_charts.rendering.annotations import draw_overlay
 from dotted_charts.review.annotations import (
     DraftAnnotation,
@@ -266,9 +267,7 @@ def create_app(dataset: Dataset, directory: Path) -> gr.Blocks:
             remove = gr.Button("Annotation löschen", interactive=False)
             undo = gr.Button("Rückgängig", interactive=False)
         with gr.Row():
-            kind = gr.Dropdown(
-                ["temporal_gap", "batching"], label="Pattern-Klasse", interactive=False
-            )
+            kind = gr.Dropdown(list(PATTERN_KINDS), label="Pattern-Klasse", interactive=False)
             classification = gr.Dropdown(_CLASSIFICATIONS, label="Einstufung", interactive=False)
         with gr.Accordion("Pixelkoordinaten · Feinkorrektur", open=False):
             with gr.Row():

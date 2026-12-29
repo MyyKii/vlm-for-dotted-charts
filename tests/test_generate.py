@@ -49,7 +49,7 @@ def test_generated_pair_round_trip_keeps_clean_bytes_and_effective_provenance(
     assert [chart.role for chart in group.charts] == ["original", "modified"]
     assert group.provenance.case_ordinals == (0, 1)
     assert group.provenance.source_sha256 == log.source_sha256
-    assert group.provenance.recipe[0]["cutoff"] == "2025-01-01T12:00:00+00:00"
+    assert group.provenance.recipe[0]["cutoff"] == "2025-01-01T11:00:00.000000001+00:00"
     assert group.provenance.recipe[0]["cutoff_unit"] == "ns"
     assert group.provenance.window == ("2025-01-01T09:00:00+00:00", "2025-01-01T13:00:00+00:00")
     for chart, png in zip(group.charts, generated[1], strict=True):
