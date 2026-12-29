@@ -599,7 +599,7 @@ def main() -> None:
     parser.add_argument(
         "--dataset", required=True, type=Path, help="Lokaler Ordner oder Downloadziel"
     )
-    parser.add_argument("--revision", required=True, help="Vollständige HF-Commit-SHA")
+    parser.add_argument("--revision", help="HF-Commit-SHA oder lokale Inhaltsreferenz")
     parser.add_argument("--repo", help="Optionales HF-Dataset für den Download dieser Revision")
     parser.add_argument(
         "--reviews-dir", required=True, type=Path, help="Lokaler Ordner für Reviewer-Dateien"
@@ -607,6 +607,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7860)
     args = parser.parse_args()
     if args.repo:
+        if args.revision is None:
+            parser.error("--repo requires --revision with a full Hugging Face commit SHA")
         dataset = download_dataset(args.repo, args.dataset, revision=args.revision)
     else:
         dataset = load_dataset(args.dataset, revision=args.revision)

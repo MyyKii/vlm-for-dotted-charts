@@ -3,18 +3,23 @@
 from collections.abc import Sequence
 from hashlib import sha256
 from importlib.metadata import version
+from pathlib import Path
 from platform import python_version
+from urllib.parse import urlsplit
 
 import pandas as pd
 from matplotlib import style as mpl_style
 
 from dotted_charts.data.dataset import (
     _STANDARD_COLUMNS,
+    Assignments,
     Chart,
     ChartGroup,
     GenerationProvenance,
+    _read_json,
+    write_dataset,
 )
-from dotted_charts.data.event_logs import EventLog
+from dotted_charts.data.event_logs import EventLog, load_event_log
 from dotted_charts.data.patterns import Batching, TemporalGap, inject_patterns
 from dotted_charts.rendering.charts import ChartStyle, render_chart_pair
 
@@ -34,6 +39,7 @@ def generate_charts(
     natural_gaps: bool = False,
     natural_gap_min: str | pd.Timedelta = "30min",
     load_config_ref: str | None = None,
+    git_dirty: bool | None = None,
 ) -> tuple[ChartGroup, tuple[bytes, ...]]:
     """Use a safe source alias and full-log case ordinals in published metadata."""
     if load_config_ref is None and set(log.columns.values()) - _STANDARD_COLUMNS:
@@ -90,6 +96,7 @@ def generate_charts(
         source_timezone=log.source_timezone,
         load_config_ref=load_config_ref,
         git_commit=git_commit,
+        git_dirty=git_dirty,
         software={
             "python": python_version(),
             **{
@@ -133,3 +140,69 @@ def generate_charts(
     return ChartGroup(
         generation_id if recipe else None, log.source_group, provenance, tuple(charts)
     ), tuple(pngs)
+
+
+def generate_dataset(config_path: Path, output: Path, *, git_commit: str, git_dirty: bool) -> None:
+    """Translate a JSON configuration to the existing generation and storage interfaces."""
+    config = _read_json(config_path, Path.read_bytes)
+    if config.keys() != {"git_commit", "sources", "jobs", "splits", "assignments"}:
+        raise ValueError("config must contain git_commit, sources, jobs, splits and assignments")
+    if config["git_commit"] != git_commit:
+        raise ValueError(f"config git_commit must match the current checkout ({git_commit})")
+    if not isinstance(config["sources"], dict) or not isinstance(config["jobs"], list):
+        raise ValueError("config sources must be an object and jobs must be a list")
+    if not isinstance(config["splits"], dict):
+        raise ValueError("config splits must be an object")
+    assignments = Assignments(**config["assignments"])
+    if not isinstance(assignments.reviewers, list):
+        raise ValueError("config assignments.reviewers must be a list")
+    assignments = Assignments(tuple(assignments.reviewers), assignments.pairs, assignments.controls)
+
+    def jobs():
+        logs = {}
+        for number, job in enumerate(config["jobs"], start=1):
+            try:
+                options = {**job}
+                source_ref = options.pop("source_ref")
+                for field in ("case_ids", "window"):
+                    if options.get(field) is not None and not isinstance(options[field], list):
+                        raise ValueError(f"{field} must be a JSON array")
+                if source_ref not in logs:
+                    source_options = {**config["sources"][source_ref]}
+                    source = source_options.pop("source")
+                    if not isinstance(source, str):
+                        raise ValueError("source must be a path or URL string")
+                    if urlsplit(source).scheme not in {"http", "https"}:
+                        source = config_path.parent / source
+                    if "download_to" in source_options:
+                        source_options["download_to"] = (
+                            config_path.parent / source_options["download_to"]
+                        )
+                    logs[source_ref] = load_event_log(source, **source_options)
+                steps = options.pop("recipe", [])
+                if not isinstance(steps, list):
+                    raise ValueError("recipe must be a JSON array")
+                recipe = []
+                for step in steps:
+                    parameters = {**step}
+                    match parameters.pop("kind"):
+                        case "temporal_gap":
+                            recipe.append(TemporalGap(**parameters))
+                        case "batching":
+                            recipe.append(Batching(**parameters))
+                        case kind:
+                            raise ValueError(f"unknown injection kind: {kind}")
+                style = ChartStyle(**options.pop("style", {}))
+                yield generate_charts(
+                    logs[source_ref],
+                    source_ref=source_ref,
+                    git_commit=git_commit,
+                    git_dirty=git_dirty,
+                    recipe=recipe,
+                    style=style,
+                    **options,
+                )
+            except (KeyError, TypeError, ValueError, OSError) as error:
+                raise ValueError(f"generation job {number}: {error}") from error
+
+    write_dataset(output, jobs(), splits=config["splits"], assignments=assignments)

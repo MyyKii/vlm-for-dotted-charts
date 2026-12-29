@@ -35,6 +35,7 @@ _STANDARD_COLUMNS = {
     "identity:id",
 }
 _DATA_FILES = ("charts.jsonl", "splits.json", "assignments.json", "README.md")
+_LOCAL_REF = "local:"
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class GenerationProvenance:
     recipe: tuple[dict[str, str | int], ...]
     window: tuple[str, str] | None
     render: dict[str, float | bool | str | list[str] | None]
+    git_dirty: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -149,12 +151,36 @@ def load_dataset(
     review_base_revision: str | None = None,
     require_reviewed: bool = False,
 ) -> Dataset:
-    """Validate a local dataset, optionally bound to a known HF snapshot."""
+    """Validate a dataset and derive its review basis when no Hub SHA is supplied."""
     root = Path(root)
+    dataset = _bind_revision(_read_dataset(root, _read_file), revision)
+    reviewed = _load_reviews(dataset, root / "reviews", review_base_revision, require_reviewed)
+    base = reviewed.review_base_revision
+    if base is not None and base.startswith(_LOCAL_REF):
+        if base != dataset.revision:
+            raise ValueError("local review basis does not match the dataset")
+    elif base is not None and dataset.revision.startswith(_LOCAL_REF):
+        if revision is not None:
+            raise ValueError("a local reference cannot identify a Hugging Face release")
+        # A local copy of a Hub release can carry its review basis without its release SHA.
+        return replace(reviewed, revision=None)
+    return reviewed
+
+
+def _bind_revision(dataset: Dataset, revision: str | None) -> Dataset:
     if revision is not None:
-        _check_hash(revision, 40, "dataset revision")
-    dataset = replace(_read_dataset(root, _read_file), revision=revision)
-    return _load_reviews(dataset, root / "reviews", review_base_revision, require_reviewed)
+        _check_review_reference(revision, "dataset revision")
+        if not revision.startswith(_LOCAL_REF):
+            return replace(dataset, revision=revision)
+    records = {
+        "charts": [asdict(group) for group in dataset.groups],
+        "splits": dataset.splits,
+        "assignments": asdict(dataset.assignments),
+    }
+    local = _LOCAL_REF + sha256(_json_line(records).encode()).hexdigest()
+    if revision is not None and revision != local:
+        raise ValueError("local review basis does not match the dataset")
+    return replace(dataset, revision=local)
 
 
 def _read_dataset(root: Path, read: Callable[[Path], bytes]) -> Dataset:
@@ -175,10 +201,41 @@ def _read_dataset(root: Path, read: Callable[[Path], bytes]) -> Dataset:
 
 def consolidate_reviews(dataset: Dataset, directory: Path, *, expected_revision: str) -> Dataset:
     """Apply a complete set of reviewer files to its original review candidate in memory."""
-    _check_hash(expected_revision, 40, "review base revision")
+    _check_review_reference(expected_revision, "review base revision")
     if dataset.reviews or dataset.revision not in (None, expected_revision):
         raise ValueError("consolidation requires the unreviewed dataset at the expected revision")
     return _load_reviews(dataset, Path(directory), expected_revision, required=True, local=True)
+
+
+def finalize_dataset(
+    root: Path, directory: Path, output: Path, *, base_revision: str | None = None
+) -> Dataset:
+    """Write a new local release from validated candidate bytes and resolved reviews."""
+    root, directory, output = Path(root), Path(directory), Path(output)
+    if any(output.resolve().is_relative_to(source.resolve()) for source in (root, directory)):
+        raise ValueError("release output must be outside the candidate and review directories")
+    _require_new_path(output)
+    if _has_review_files(root):
+        raise ValueError("finalization requires an unreviewed candidate")
+    with TemporaryDirectory(dir=output.parent) as scratch:
+        stage = Path(scratch) / "dataset"
+        (stage / "images").mkdir(parents=True)
+        (stage / "reviews").mkdir()
+
+        def copy_for_release(path: Path) -> bytes:
+            data = _read_file(path)
+            (stage / path.relative_to(root)).write_bytes(data)
+            return data
+
+        candidate = _bind_revision(_read_dataset(root, copy_for_release), base_revision)
+        reviewed = consolidate_reviews(candidate, directory, expected_revision=candidate.revision)
+        for path, data in _review_files(reviewed).items():
+            (stage / path).write_bytes(data)
+        _require_new_path(output)
+        stage.rename(output)
+    # A local copy of an HF candidate still has its HF review basis, but no HF release SHA.
+    revision = reviewed.revision if reviewed.revision.startswith(_LOCAL_REF) else None
+    return replace(reviewed, root=output, revision=revision)
 
 
 def load_reviewer_reviews(dataset: Dataset, directory: Path, reviewer: str) -> dict[str, Review]:
@@ -241,7 +298,7 @@ def read_chart_png(dataset: Dataset, chart: Chart) -> bytes:
 def _local_review_path(dataset: Dataset, directory: Path, reviewer: str) -> Path:
     if dataset.reviews or dataset.revision is None:
         raise ValueError("local reviews require an unreviewed candidate with a known revision")
-    _check_hash(dataset.revision, 40, "review base revision")
+    _check_review_reference(dataset.revision, "review base revision")
     if reviewer not in dataset.assignments.reviewers:
         raise ValueError("unknown reviewer")
     directory = Path(directory)
@@ -265,6 +322,8 @@ def download_dataset(
 ) -> Dataset:
     """Materialize one exact Hub commit in a new directory and validate it."""
     _check_hash(revision, 40, "dataset revision")
+    if review_base_revision is not None:
+        _check_hash(review_base_revision, 40, "Hugging Face review base revision")
     destination = Path(destination)
     _require_new_path(destination)
     api = api if api is not None else HfApi()
@@ -338,21 +397,26 @@ def publish_reviews(
             repo_id, Path(scratch) / "candidate", revision=expected_parent, api=api
         )
         reviewed = consolidate_reviews(candidate, directory, expected_revision=expected_parent)
-    lines: dict[str, list[str]] = {}
-    for chart_id, (_, reviewer) in _assigned_charts(reviewed).items():
-        lines.setdefault(reviewer, []).append(_json_line(asdict(reviewed.reviews[chart_id])))
     return api.create_commit(
         repo_id=repo_id,
         repo_type="dataset",
         parent_commit=expected_parent,
         commit_message="Publish validated chart reviews",
         operations=[
-            CommitOperationAdd(
-                path_in_repo=f"reviews/{reviewer}.jsonl", path_or_fileobj="".join(rows).encode()
-            )
-            for reviewer, rows in sorted(lines.items())
+            CommitOperationAdd(path_in_repo=path, path_or_fileobj=data)
+            for path, data in _review_files(reviewed).items()
         ],
     ).oid
+
+
+def _review_files(dataset: Dataset) -> dict[str, bytes]:
+    lines: dict[str, list[str]] = {}
+    for chart_id, (_, reviewer) in _assigned_charts(dataset).items():
+        lines.setdefault(reviewer, []).append(_json_line(asdict(dataset.reviews[chart_id])))
+    return {
+        f"reviews/{reviewer}.jsonl": "".join(rows).encode()
+        for reviewer, rows in sorted(lines.items())
+    }
 
 
 def _private_head_files(api: HfApi, repo_id: str, expected_parent: str) -> set[str]:
@@ -455,6 +519,8 @@ def _validate_provenance(provenance: GenerationProvenance) -> None:
     _check_id(provenance.source_ref, "source reference")
     _check_hash(provenance.source_sha256, 64, "source checksum")
     _check_hash(provenance.git_commit, 40, "code commit")
+    if provenance.git_dirty is not None and type(provenance.git_dirty) is not bool:
+        raise ValueError("invalid Git working tree status in provenance")
     if provenance.load_config_ref is not None:
         _check_id(provenance.load_config_ref, "load configuration reference")
         if provenance.source_columns is not None:
@@ -634,6 +700,13 @@ def _check_hash(value: str, length: int, field: str) -> None:
         raise ValueError(f"invalid {field}")
 
 
+def _check_review_reference(value: str, field: str) -> None:
+    if isinstance(value, str) and value.startswith(_LOCAL_REF):
+        _check_hash(value.removeprefix(_LOCAL_REF), 64, field)
+    else:
+        _check_hash(value, 40, field)
+
+
 def _read_file(path: Path) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"expected a regular dataset file: {path.name}")
@@ -705,7 +778,7 @@ def _load_reviews(
     dataset: Dataset, directory: Path, base: str | None, required: bool, *, local: bool = False
 ) -> Dataset:
     if base is not None:
-        _check_hash(base, 40, "review base revision")
+        _check_review_reference(base, "review base revision")
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
         raise ValueError("reviews must be in a regular directory")
     assigned = _assigned_charts(dataset)
@@ -748,7 +821,7 @@ def _validate_bound_review(
     chart, expected_reviewer = assigned[review.chart_id]
     if reviewer != expected_reviewer:
         raise ValueError(f"wrong reviewer for chart {chart.id}")
-    _check_hash(review.reviewed_revision, 40, "review revision")
+    _check_review_reference(review.reviewed_revision, "review revision")
     if (
         base is not None and review.reviewed_revision != base
     ) or review.image_sha256 != chart.sha256:

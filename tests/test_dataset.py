@@ -20,6 +20,7 @@ from dotted_charts.data.dataset import (
     Review,
     consolidate_reviews,
     download_dataset,
+    finalize_dataset,
     load_dataset,
     load_reviewer_reviews,
     publish_candidate,
@@ -65,6 +66,51 @@ def test_local_review_can_be_saved_reopened_and_corrected(tmp_path):
     )
     reviewed = consolidate_reviews(dataset, work, expected_revision=_BASE)
     assert reviewed.reviews[chart.id] == correction
+
+
+def test_local_review_basis_is_content_bound_and_survives_review_files(tmp_path):
+    root = _candidate(tmp_path)
+    candidate = load_dataset(root)
+    assert candidate.revision.startswith("local:")
+    review_rows = _reviews(root)
+    for rows in review_rows.values():
+        for row in rows:
+            row["reviewed_revision"] = candidate.revision
+    _write_reviews(root / "reviews", review_rows)
+    assert load_dataset(root, require_reviewed=True).review_base_revision == candidate.revision
+    with pytest.raises(ValueError):
+        load_dataset(root, revision=_RELEASE)
+    (root / "splits.json").write_text('{"orders":"validation","billing":"test"}')
+    with pytest.raises(ValueError):
+        load_dataset(root, require_reviewed=True)
+
+
+def test_finalize_local_dataset_requires_complete_bound_reviews(tmp_path):
+    root = _candidate(tmp_path)
+    candidate = load_dataset(root)
+    work, release = tmp_path / "submissions", tmp_path / "release"
+    rows_by_reviewer = _reviews(root)
+    for rows in rows_by_reviewer.values():
+        for row in rows:
+            row["reviewed_revision"] = candidate.revision
+    with pytest.raises(ValueError, match="missing reviews"):
+        finalize_dataset(root, work, release)
+    assert not release.exists()
+    _write_reviews(work, rows_by_reviewer)
+    (work / "r1.lock").touch()
+    finalize_dataset(root, work, release)
+    reviewed = load_dataset(release, require_reviewed=True)
+    assert reviewed.revision == reviewed.review_base_revision == candidate.revision
+    assert len(reviewed.reviews) == 3
+    assert not reviewed.reviews["p1-original"].annotations
+    assert [a.type for a in reviewed.reviews["p1-modified"].annotations] == [
+        "positive",
+        "hard_negative",
+    ]
+    assert reviewed.reviews["c1"].decision == "excluded"
+    assert not list((root / "reviews").iterdir())
+    with pytest.raises(FileExistsError):
+        finalize_dataset(root, work, release)
 
 
 def _pause_review_before_replace(root, work, review, at_replace, release):
@@ -437,6 +483,29 @@ def test_review_publication_uploads_only_reviews_against_the_basis(tmp_path, mon
         for line in op.path_or_fileobj.splitlines()
     )
     assert not list((root / "reviews").iterdir())
+
+
+def test_local_review_references_do_not_cross_the_hub_boundary(tmp_path, monkeypatch):
+    root = _candidate(tmp_path)
+    local_ref = load_dataset(root).revision
+    work = tmp_path / "submissions"
+    records = _reviews(root)
+    for rows in records.values():
+        for row in rows:
+            row["reviewed_revision"] = local_ref
+    _write_reviews(work, records)
+    api = _hf_api()
+    api.snapshot_download = _mock_snapshot(monkeypatch, root)
+    with pytest.raises(ValueError):
+        download_dataset("team/charts", tmp_path / "download", revision=local_ref, api=api)
+    with pytest.raises(ValueError):
+        publish_reviews("team/charts", work, expected_parent=local_ref, api=api)
+    api.repo_info.assert_not_called()
+    api.snapshot_download.assert_not_called()
+
+    with pytest.raises(ValueError, match="stale revision"):
+        publish_reviews("team/charts", work, expected_parent=_BASE, api=api)
+    api.create_commit.assert_not_called()
 
 
 def test_review_basis_download_inherits_the_publication_client_configuration(tmp_path, monkeypatch):

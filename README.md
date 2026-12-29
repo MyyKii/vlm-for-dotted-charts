@@ -132,18 +132,89 @@ Each pair has one responsible reviewer. Unclear cases are resolved within the te
 
 Confirmed negative charts and hard-negative regions remain part of the research dataset. New training runs use only fully resolved, approved samples.
 
-Start the dashboard from the project directory with a local dataset and its full Hugging Face commit SHA.
+Start the dashboard from the project directory with a locally generated candidate.
 
 ```sh
 uv run python -m dotted_charts.review.app \
-  --dataset /path/to/dataset --revision "$REVISION" \
-  --reviews-dir /path/to/local-reviews
+  --dataset datasets/candidate --reviews-dir reviews/candidate
 ```
 
-Open `http://127.0.0.1:7860` and select your reviewer ID. Add `--repo owner/dataset` to download that exact revision into the local dataset directory. Published reviews are read-only in the dashboard. For a candidate, the dashboard stores your JSONL file in the separate local review directory and resumes at your first open chart.
+Open `http://127.0.0.1:7860` and select your reviewer ID. A local candidate uses a `local:<sha256>` reference derived from the validated chart records, splits and assignments, including the verified image hashes. Saving reviews leaves that reference stable. For a Hugging Face snapshot, pass its full commit SHA with `--revision`. Add `--repo owner/dataset` to download that exact revision to a new local directory. Finalized releases are read-only in the dashboard. For a candidate, the dashboard stores your JSONL file in the separate local review directory and resumes at your first open chart.
 Keep the review directory on a local filesystem. The dashboard keeps a small `.lock` file per reviewer there to coordinate saves across processes.
 
 Toggle overlays to compare proposals with the clean image. Use **Box wählen** to select a box by clicking it. Use **Box hinzufügen** or **Box neu setzen**, then click two opposite corners in the active chart. Check or edit the original-pixel coordinates, pattern class and classification, then select **Box übernehmen**. Resolve or discard each proposal before approving the chart. Enter a short reason before saving an approval or exclusion. Save or discard your draft before reloading or closing the page.
+
+### Generate and Finalize a Dataset
+
+Save a JSON configuration for your dataset. Replace `GIT_HEAD` with the full output of `git rev-parse HEAD`. The generator checks it against the checkout and records `git_dirty` in the provenance. If the working tree is dirty, retain the exact code changes separately for replay.
+
+```json
+{
+  "git_commit": "GIT_HEAD",
+  "sources": {
+    "orders": {"source": "../data/orders.xes.gz", "source_group": "order-process"},
+    "support": {"source": "../data/support.csv", "source_group": "support-process",
+                "source_timezone": "Europe/Berlin"}
+  },
+  "jobs": [
+    {
+      "source_ref": "orders",
+      "generation_id": "orders-patterns",
+      "seed": 42,
+      "case_count": 40,
+      "recipe": [
+        {"kind": "temporal_gap", "duration": "30min"},
+        {"kind": "batching", "size": 6, "min_size": 2, "jitter": "5s"}
+      ],
+      "style": {"width": 2400, "height": 1200, "marker_diameter_pt": 3.0}
+    },
+    {
+      "source_ref": "support",
+      "generation_id": "support-control",
+      "seed": 42,
+      "case_count": 20,
+      "natural_gaps": true,
+      "natural_gap_min": "45min"
+    }
+  ],
+  "splits": {"order-process": "train", "support-process": "test"},
+  "assignments": {
+    "reviewers": ["r1", "r2", "r3", "r4"],
+    "pairs": {"orders-patterns": "r1"},
+    "controls": {"support-control": "r2"}
+  }
+}
+```
+
+- Sources accept `columns`, `source_timezone` and `download_to` as in `load_event_log()`. Relative source and download paths are resolved from the JSON directory.
+- Jobs accept `case_ids` or `case_count`, a timezone-aware `window` of two ISO 8601 strings, and `style` fields `width`, `height`, `marker_diameter_pt`, `alpha` and `palette`. Use `load_config_ref` with custom source-column mappings. Omit the case selection to use the whole log and omit the window to render the full chart.
+- The recipe is applied in order. A gap accepts `duration` and optional `cutoff`; batching accepts `size`, `min_size`, optional `jitter` and `center`. An empty or omitted recipe produces one control. Choose case counts and pattern parameters that the source log can support.
+
+```sh
+mkdir -p datasets
+uv run python scripts/generate_dataset.py --config configs/dataset.json --output datasets/candidate
+# Complete the reviews in Gradio using reviews/candidate as shown above.
+uv run python scripts/finalize_dataset.py \
+  --dataset datasets/candidate --reviews-dir reviews/candidate --output datasets/release
+```
+
+Finalization requires a decision for every chart and a new output directory. It preserves the candidate and writes a validated release copy. When finalizing an HF candidate locally, pass its full review-basis SHA with `--base-revision`.
+
+#### Publish to a private Hugging Face repository
+
+Use an initialized private repository and the current expected parent SHA for each publication. Publish the candidate first, then review the returned HF revision in a separate reviewer directory. Locally bound reviews remain tied to their local basis.
+
+```sh
+uv run python scripts/generate_dataset.py --dataset datasets/candidate \
+  --publish-repo owner/dataset --expected-parent "$HF_HEAD"
+# Set HF_BASE to the candidate commit SHA printed above.
+uv run python -m dotted_charts.review.app --repo owner/dataset \
+  --dataset datasets/hf-candidate --revision "$HF_BASE" --reviews-dir reviews/hf-candidate
+uv run python scripts/finalize_dataset.py --publish-repo owner/dataset \
+  --base-revision "$HF_BASE" --reviews-dir reviews/hf-candidate
+```
+
+The final command prints the release commit SHA. Review records retain the candidate commit SHA as their basis.
 
 ### Dataset Storage
 
