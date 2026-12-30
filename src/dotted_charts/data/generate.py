@@ -203,7 +203,7 @@ def generate_charts(
                 style.width,
                 style.height,
                 sha256(rendered.png).hexdigest(),
-                rendered.proposals,
+                tuple(proposal for proposal in rendered.proposals if proposal.bbox is not None),
             )
         )
         pngs.append(rendered.png)

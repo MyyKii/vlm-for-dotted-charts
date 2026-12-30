@@ -16,11 +16,14 @@ def main() -> None:
     parser.add_argument(
         "--base-revision", help="Review basis, or full HF commit SHA for publication"
     )
+    parser.add_argument(
+        "--expected-parent", help="Current Hugging Face commit for a follow-up release"
+    )
     args = parser.parse_args()
     try:
         if args.dataset is not None:
-            if args.output is None:
-                parser.error("--dataset requires --output")
+            if args.output is None or args.expected_parent is not None:
+                parser.error("--dataset requires --output and does not take --expected-parent")
             release = finalize_dataset(
                 args.dataset, args.reviews_dir, args.output, base_revision=args.base_revision
             )
@@ -30,7 +33,10 @@ def main() -> None:
                 parser.error("--publish-repo requires --base-revision and produces a Hub release")
             print(
                 publish_reviews(
-                    args.publish_repo, args.reviews_dir, expected_parent=args.base_revision
+                    args.publish_repo,
+                    args.reviews_dir,
+                    expected_parent=args.expected_parent or args.base_revision,
+                    base_revision=args.base_revision,
                 )
             )
     except (OSError, ValueError) as error:

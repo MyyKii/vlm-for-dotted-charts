@@ -26,6 +26,7 @@ Die Reihenfolge darf bei begründetem fachlichem Bedarf nach Freigabe angepasst 
 - [x] 3. Chart Rendering und Annotationen (CR)
 - [x] 4. Dataset Management und Hugging Face (DS, HI)
 - [x] 5. Gradio Review Dashboard (RV, DS)
+- [ ] Nachtrag zu 4 und 5 (CR, DS, RV). Unabhängige Editoren und gemeinsame Review-Datei implementiert. Lokaler WebKit-Durchlauf mit synthetischen Pointer-Ereignissen bis zur Speicherung und zum erneuten Laden geprüft. Persönliche Abnahme steht aus.
 - [ ] 6. Gemeinsame Bild- und Vorhersageschnittstellen (MT-01 bis MT-03)
 - [ ] 7. Evaluation und Baselines (EV)
 - [ ] 8. DINOv3 (DI, MT, HW)

@@ -33,12 +33,12 @@ htmlcov/
 # Jupyter
 .ipynb_checkpoints/
 
-# Research datasets and per-dataset review submissions
+# Research datasets and shared review files
 /data/
 /datasets/
 /reviews/**
 !/reviews/*/
-!/reviews/*/[a-z0-9]*.jsonl
+!/reviews/*/reviews.jsonl
 
 # Model weights and checkpoints
 /models/

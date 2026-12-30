@@ -55,8 +55,8 @@ def test_natural_outlier_in_control_survives_round_trip_as_unconfirmed_proposal(
     assert group.provenance.render["natural_outlier_min_plot_fraction"] == 0.05
     assert "scipy" in group.provenance.software
     assert (chart.role, proposal.kind, proposal.origin) == ("control", "outlier", "natural")
-    assert draft.bbox == proposal.bbox and draft.bbox is not None
-    assert draft.classification is None and not loaded.reviews
+    assert draft["bbox"] == proposal.bbox and draft["bbox"] is not None
+    assert draft["classification"] == "visible" and not loaded.reviews
 
 
 @pytest.mark.parametrize(
@@ -239,3 +239,26 @@ def test_outlier_fallback_records_placement_and_renders_a_visible_marker(tmp_pat
     legacy = replace(group, provenance=replace(group.provenance, recipe=(old_step,)))
     with pytest.raises(ValueError, match="invalid effective recipe fields"):
         write_dataset(tmp_path / "legacy", [(legacy, pngs)], splits={"demo": "train"})
+
+
+def test_offscreen_injection_stays_in_provenance_without_a_proposed_box(tmp_path):
+    source = tmp_path / "source.csv"
+    source.write_text(
+        "case_id,activity,timestamp\na,start,2025-01-01T10:00:00Z\na,end,2025-01-01T11:00:00Z\n"
+    )
+    log = load_event_log(source, source_group="demo")
+    generated = generate_charts(
+        log,
+        generation_id="offscreen",
+        source_ref="demo",
+        git_commit="a" * 40,
+        seed=7,
+        recipe=[TemporalGap("30min", "2025-01-01T10:30:00Z")],
+        window=("2025-01-01T09:55:00Z", "2025-01-01T10:20:00Z"),
+        style=ChartStyle(width=420, height=240),
+    )
+    root = tmp_path / "dataset"
+    write_dataset(root, [generated], splits={"demo": "train"})
+    (group,) = load_dataset(root).groups
+    assert group.provenance.recipe[0]["kind"] == "temporal_gap"
+    assert group.charts[1].proposals == ()

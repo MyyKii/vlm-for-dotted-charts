@@ -130,31 +130,22 @@ Set `natural_outlier_min_distance_ratio` to a finite value greater than 1 to ena
 
 ### Human-in-the-loop Review
 
-The team reviews a shared chart pool in a local Gradio application:
+Run the local Gradio dashboard from your Git checkout. It uses `git config user.name` for the reviewer name. Pull before reviewing and use the same candidate revision and review directory as the team.
 
-1. Inspect original and modified charts side by side.
-2. Approve, correct or exclude charts and their annotations.
-3. Add, remove or adjust bounding boxes visually or through pixel coordinates.
-4. Save review decisions and short reasons in individual local JSONL files.
-
-An approved review covers all four pattern classes. An empty annotation list confirms that none of the four patterns is present. Reviewers choose open charts from the pool. Both charts of a pair need a decision, which can come from different reviewers. Completed partner charts remain visible for context. Reviewers can correct their own decisions. One maintainer consolidates and publishes the results, which are bound to chart ID, image checksum and dataset revision.
-
-Confirmed negative charts and hard-negative regions remain part of the research dataset. New training runs use only fully resolved, approved samples.
-
-Before reviewing, fetch and pull the project repository manually. Use the same candidate revision and dataset-specific review directory as the rest of the team. Share a copy of the exact candidate or use the same published candidate commit.
-
-```sh
+```bash
 uv run python -m dotted_charts.review.app \
-  --dataset datasets/candidate --reviews-dir reviews/candidate
+  --dataset datasets/candidate --reviews-dir reviews/v1
 ```
 
-Open `http://127.0.0.1:7860`, enter your reviewer ID, and press Enter. IDs are 1–64 lowercase letters, digits, hyphens or underscores, starting with a letter or digit. The current team uses `markus`, `tommy`, `lovepreet` and `mohsin`. Progress counts all valid submissions, and the dashboard opens the first open chart. Finalized releases are read-only.
+Open `http://127.0.0.1:7860`. The dashboard starts with the first open chart pair. Original and Modified each have an editor and a decision. A control chart uses one editor. Use the wheel or trackpad to zoom at the cursor and drag free space to pan. Zoom and pan can be linked. Each editor has its own view reset, box visibility toggle and annotation undo history.
 
-A local candidate uses a `local:<sha256>` reference derived from the validated charts and splits, including verified image hashes. Saving reviews leaves that reference stable. For a Hugging Face snapshot, pass its full commit SHA with `--revision`. Add `--repo owner/dataset` to download that exact revision into a new local directory.
+Select a box in the chart or through **Pattern**. Choose **Neues Pattern** and drag inside the chart to add a box. Escape cancels the gesture. Drag an existing box or its handles, or edit its pixel coordinates. Colors identify classes. A solid line means visible, a dashed line means partly visible and a dotted line marks a hard negative. Remove false or invisible proposals. Recheck ambiguous patterns or exclude the chart if removing them would create a false negative.
 
-Keep the review directory on a local filesystem. After reviewing, inspect and commit only your own `reviews/<dataset-id>/<reviewer-id>.jsonl`, then push manually. For example, Markus submits `reviews/candidate/markus.jsonl`. Keep review notes free of confidential information. If two people submit a review for the same chart, the dashboard and release validation report the conflict. The team resolves both files manually before continuing.
+Choose **Aufnehmen** or **Ausschließen** for each chart. **Speichern und weiter** saves the whole group once every chart has a decision. Navigation leaves the saved file untouched and asks before discarding a changed draft. Saved reviews can be edited. Annotation changes reopen that chart's decision. A saved approval with no positive boxes is a valid negative sample, and an excluded partner does not affect a saved approval.
 
-Choose the active chart and select an annotation from the dropdown to highlight it. Choose **Neue Annotation** to add a box or **Box korrigieren** to redraw the selected box, then click two opposite corners in the active chart. **Zeichnen abbrechen** cancels an unfinished box. Changes to class, classification and valid pixel coordinates update the draft directly. Resolve or delete each proposal before approving the chart. **Rückgängig** reverses the last draft edit. **Entwurf verwerfen** restores the proposals or the last saved review. Enter a short reason when saving an approval or exclusion. Save or discard your draft before reloading or closing the page.
+The dashboard updates one shared file, such as `reviews/v1/reviews.jsonl`. Inspect the diff, then commit and push that file manually. If someone changed the current group on disk, reopen the group before saving. Resolve Git conflicts as a team. Keep historical per-reviewer files in their archive.
+
+A local candidate uses a `local:<sha256>` basis derived from the validated manifests and image hashes. With a private Hugging Face candidate, pass the full commit SHA as `--revision`. Use `--repo owner/dataset` to materialize the candidate into a new local directory using the Hub cache. Reopen offline by omitting `--repo` and keeping the same directory and SHA.
 
 ### Generate and Finalize a Dataset
 
@@ -218,16 +209,16 @@ Outlier recipe entry:
 ```sh
 mkdir -p datasets
 uv run python scripts/generate_dataset.py --config configs/dataset.json --output datasets/candidate
-# Complete the reviews in Gradio using reviews/candidate as shown above.
+# Complete the reviews in Gradio using reviews/v1 as shown above.
 uv run python scripts/finalize_dataset.py \
-  --dataset datasets/candidate --reviews-dir reviews/candidate --output datasets/release
+  --dataset datasets/candidate --reviews-dir reviews/v1 --output datasets/release
 ```
 
 Finalization requires a decision for every chart and a new output directory. It preserves the candidate and writes a validated release copy. When finalizing an HF candidate locally, pass its full review-basis SHA with `--base-revision`.
 
 #### Publish to a private Hugging Face repository
 
-Use an initialized private repository and the current expected parent SHA for each publication. Publish the candidate first, then review the returned HF revision in a separate reviewer directory. Locally bound reviews remain tied to their local basis.
+Use an initialized private repository and the current expected parent SHA for each publication. Publish the candidate first, then review the returned HF revision in the shared dataset-specific directory. Locally bound reviews remain tied to their local basis.
 
 ```sh
 uv run python scripts/generate_dataset.py --dataset datasets/candidate \
@@ -251,7 +242,7 @@ dotted-charts-dataset/
 ├── charts.jsonl
 ├── splits.json
 ├── reviews/
-│   └── <reviewer>.jsonl
+│   └── reviews.jsonl
 └── README.md
 ```
 
@@ -259,11 +250,11 @@ dotted-charts-dataset/
 
 `load_dataset` validates a local folder offline. Chart IDs, PNG paths, dimensions, hashes, original-pixel boxes and split consistency are checked. Split leakage also checks decoded RGB pixels, so PNG encoding differences do not hide identical images. Freeze the reviewed HF commit and the evaluation protocol's Git commit before model comparisons. The test split is reserved for final evaluation.
 
-Each reviewer supplies a JSONL file with final `approved` or `excluded` decisions. The consolidated dataset stores these under `reviews/<reviewer>.jsonl` and requires exactly one decision per chart. An approved review can replace proposed annotations with corrected positives and hard negatives. An approved review with no positives is a confirmed negative. Missing reviews remain open. `consolidate_reviews` validates complete submissions without writing to the source dataset.
+A release has one final decision per chart in `reviews/reviews.jsonl`. Load it with `require_reviewed=True` to check completeness. `Dataset.approved_charts` exposes the independently approved image samples, including approved negatives. The original source groups and splits stay in the release. All review entries retain the reviewed chart ID, image hash and candidate revision. Fully invisible injections stay in generation provenance and are omitted from new annotation proposals.
 
-For authorized publication, `publish_candidate` requires an initialized private repository with no existing dataset files. It preserves any existing repository README and passes the validated file bytes directly to the SDK. `publish_reviews` uses the same Hub client to load the exact review-base commit and to publish only the new review files. Both calls require the expected parent SHA. Load a published commit with `download_dataset`, or reopen its local folder with `load_dataset`. Use `require_reviewed=True` to require complete reviews and pass `review_base_revision` when checking against a known basis. A review keeps the original basis SHA after the release receives its own commit SHA. A local folder alone does not authenticate its HF origin.
+`publish_candidate` requires an initialized private repository and the expected parent SHA. `publish_reviews` validates against the exact candidate and commits only the shared review file. For a later release, pass the initial candidate as `--base-revision` and the current release as `--expected-parent`. The publisher checks that charts, splits and images still match the candidate. Keep the returned release SHA for reproducibility. Use `review_base_revision` when loading a published commit against a known basis.
 
-GitHub stores source code, configurations, documentation and small test fixtures. Large datasets, credentials, model weights and generated training artifacts are kept outside the Git repository. Data may only be uploaded to external services when its use and publication are authorized.
+GitHub stores source code, configurations, documentation, shared review files and small test fixtures. Keep large datasets, credentials, model weights and generated training artifacts outside Git. Only publish data authorized for the destination.
 
 Historical artifacts have not been inventoried from an authorized collection. Their availability, including files held on other machines, is unverified. Keep originals and uncertain annotations in their existing archive. Historical uncertainty stays outside new training releases until a separate, authorized review resolves it.
 

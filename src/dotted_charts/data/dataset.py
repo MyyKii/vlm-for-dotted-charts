@@ -3,20 +3,21 @@
 import json
 import os
 import re
+import shutil
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta
 from fcntl import LOCK_EX, LOCK_NB, flock
 from hashlib import sha256
 from io import BytesIO
 from math import isfinite
-from ntpath import isreserved
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
-from huggingface_hub import CommitOperationAdd, HfApi
+from huggingface_hub import CommitOperationAdd, HfApi, RepoFile
 from matplotlib.colors import is_color_like
 from PIL import Image
 
@@ -37,6 +38,9 @@ _STANDARD_COLUMNS = {
 }
 _DATA_FILES = ("charts.jsonl", "splits.json", "README.md")
 _LOCAL_REF = "local:"
+_REVIEW_FILE = "reviews.jsonl"
+_REVIEW_PATH = f"reviews/{_REVIEW_FILE}"
+ReviewDecision = Literal["approved", "excluded"]
 
 
 @dataclass(frozen=True)
@@ -90,9 +94,10 @@ class Review:
     chart_id: str
     image_sha256: str
     reviewed_revision: str
-    decision: Literal["approved", "excluded"]
-    reason: str
+    decision: ReviewDecision
     annotations: tuple[PatternAnnotation, ...]
+    reviewer: str
+    reviewed_at: str
 
 
 @dataclass(frozen=True)
@@ -100,9 +105,19 @@ class Dataset:
     root: Path
     groups: tuple[ChartGroup, ...]
     splits: dict[str, Split]
-    reviews: dict[str, tuple[str, Review]]
+    reviews: dict[str, Review]
     revision: str | None = None
     review_base_revision: str | None = None
+
+    @property
+    def approved_charts(self) -> tuple[Chart, ...]:
+        """Return the independently approved image samples in manifest order."""
+        return tuple(
+            chart
+            for group in self.groups
+            for chart in group.charts
+            if chart.id in self.reviews and self.reviews[chart.id].decision == "approved"
+        )
 
 
 def write_dataset(
@@ -122,6 +137,8 @@ def write_dataset(
         with (stage / "charts.jsonl").open("w", encoding="utf-8") as records:
             for group, images in generated:
                 for chart, png in zip(group.charts, images, strict=True):
+                    if any(proposal.bbox is None for proposal in chart.proposals):
+                        raise ValueError(f"proposal without a box for chart {chart.id}")
                     with (stage / _image_path(chart)).open("xb") as stream:
                         stream.write(png)
                 records.write(_json_line(_group_record(group)))
@@ -184,11 +201,13 @@ def _read_dataset(root: Path, read: Callable[[Path], bytes]) -> Dataset:
 
 
 def consolidate_reviews(dataset: Dataset, directory: Path, *, expected_revision: str) -> Dataset:
-    """Apply a complete set of reviewer files to its original review candidate in memory."""
+    """Apply a complete shared review file to its candidate in memory."""
     _check_review_reference(expected_revision, "review base revision")
-    if dataset.reviews or dataset.revision not in (None, expected_revision):
+    if dataset.reviews or dataset.revision != expected_revision:
         raise ValueError("consolidation requires the unreviewed dataset at the expected revision")
-    return _load_reviews(dataset, Path(directory), expected_revision, required=True, local=True)
+    return _load_reviews(
+        dataset, _local_review_directory(dataset, directory), expected_revision, required=True
+    )
 
 
 def finalize_dataset(
@@ -213,8 +232,7 @@ def finalize_dataset(
 
         candidate = _bind_revision(_read_dataset(root, copy_for_release), base_revision)
         reviewed = consolidate_reviews(candidate, directory, expected_revision=candidate.revision)
-        for path, data in _review_files(reviewed).items():
-            (stage / path).write_bytes(data)
+        (stage / _REVIEW_PATH).write_bytes(_review_bytes(reviewed.reviews))
         _require_new_path(output)
         stage.rename(output)
     # A local copy of an HF candidate still has its HF review basis, but no HF release SHA.
@@ -222,53 +240,62 @@ def finalize_dataset(
     return replace(reviewed, root=output, revision=revision)
 
 
-def load_review_pool(dataset: Dataset, directory: Path) -> dict[str, tuple[str, Review]]:
-    """Read all local reviews against the candidate revision."""
+def load_review_pool(dataset: Dataset, directory: Path) -> dict[str, Review]:
+    """Read the shared review file against the candidate revision."""
     directory = _local_review_directory(dataset, directory)
-    return _load_reviews(dataset, directory, dataset.revision, required=False, local=True).reviews
+    return _load_reviews(dataset, directory, dataset.revision, required=False).reviews
 
 
-def save_reviewer_review(
+def save_group_reviews(
     dataset: Dataset,
     directory: Path,
-    reviewer: str,
-    review: Review,
+    group: ChartGroup,
+    reviews: Iterable[Review],
     *,
-    previous: Mapping[str, tuple[str, Review]],
-) -> dict[str, tuple[str, Review]]:
-    """Write the reviewer's own file and return the updated pool."""
-    validate_reviewer_id(reviewer)
+    previous: Mapping[str, Review],
+) -> dict[str, Review]:
+    """Validate and atomically replace all decisions of one pair or control."""
     directory = _local_review_directory(dataset, directory)
-    path = directory / f"{reviewer}.jsonl"
-    chart = _validate_bound_review(review, _charts_by_id(dataset), dataset.revision)
-    read_chart_png(dataset, chart)
+    records = tuple(reviews)
+    ids = {chart.id for chart in group.charts}
+    if (
+        group not in dataset.groups
+        or len(records) != len(ids)
+        or {review.chart_id for review in records} != ids
+    ):
+        raise ValueError("A save requires one final review for each chart in the group.")
+    charts = {chart.id: chart for chart in group.charts}
+    for review in records:
+        chart = _validate_bound_review(review, charts, dataset.revision)
+        read_chart_png(dataset, chart)
+
     directory.mkdir(parents=True, exist_ok=True)
-    # Keep a stable lock inode while the review file itself is replaced.
-    lock = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_NOFOLLOW | os.O_RDONLY, 0o600)
+    path = directory / _REVIEW_FILE
+    lock_path = path.with_suffix(".lock")
+    # Keep a stable lock inode while the shared file itself is replaced.
+    lock = os.open(lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_RDONLY, 0o600)
     try:
         try:
             flock(lock, LOCK_EX | LOCK_NB)
         except BlockingIOError as error:
-            raise ValueError("The local reviewer file is being saved. Try again.") from error
-        pool = _load_reviews(
-            dataset, directory, dataset.revision, required=False, local=True
-        ).reviews
-        existing = pool.get(review.chart_id)
-        if existing is not None and existing[0] != reviewer:
-            raise ValueError(f"Chart {review.chart_id} was already reviewed in {existing[0]}.jsonl")
-        own = {key: item for key, (owner, item) in pool.items() if owner == reviewer}
-        if own != {key: item for key, (owner, item) in previous.items() if owner == reviewer}:
-            raise ValueError("The local reviewer file changed. Reload the dashboard before saving.")
-        own[review.chart_id] = review
-        with TemporaryDirectory(dir=directory) as scratch:
-            staged = Path(scratch) / path.name
-            staged.write_text(
-                "".join(_json_line(asdict(item)) for item in own.values()), encoding="utf-8"
-            )
-            staged.replace(path)
+            raise ValueError("The shared review file is being saved. Try again.") from error
+        pool = _load_reviews(dataset, directory, dataset.revision, required=False).reviews
+        if any(pool.get(chart_id) != previous.get(chart_id) for chart_id in ids):
+            raise ValueError("The chart group changed on disk. Reload before saving.")
+        updated = {**pool, **{review.chart_id: review for review in records}}
+        if updated != pool:
+            with TemporaryDirectory(dir=directory) as scratch:
+                staged = Path(scratch) / path.name
+                staged.write_bytes(_review_bytes(updated))
+                if (
+                    _load_reviews(dataset, directory, dataset.revision, required=False).reviews
+                    != pool
+                ):
+                    raise ValueError("The shared review file changed on disk. Try again.")
+                staged.replace(path)
+        return updated
     finally:
         os.close(lock)
-    return {**pool, review.chart_id: (reviewer, review)}
 
 
 def read_chart_png(dataset: Dataset, chart: Chart) -> bytes:
@@ -310,15 +337,27 @@ def download_dataset(
     destination = Path(destination)
     _require_new_path(destination)
     api = api if api is not None else HfApi()
-    with TemporaryDirectory(dir=destination.parent) as scratch:
-        stage = Path(scratch) / "snapshot"
+    snapshot = Path(
         api.snapshot_download(
             repo_id,
             repo_type="dataset",
             revision=revision,
-            local_dir=stage,
             allow_patterns=[*_DATA_FILES, "images/*.png", "reviews/*.jsonl"],
         )
+    )
+    with TemporaryDirectory(dir=destination.parent) as scratch:
+        stage = Path(scratch) / "snapshot"
+        stage.mkdir()
+        # The SDK's cache can use symlinks to its blob store. Materialize only
+        # dataset files, then use the regular-file and integrity checks as usual.
+        for path in (
+            *(snapshot / name for name in _DATA_FILES),
+            *(snapshot / "images").glob("*.png"),
+            *(snapshot / "reviews").glob("*.jsonl"),
+        ):
+            target = stage / path.relative_to(snapshot)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
         dataset = load_dataset(
             stage,
             revision=revision,
@@ -368,38 +407,63 @@ def publish_candidate(
 
 
 def publish_reviews(
-    repo_id: str, directory: Path, *, expected_parent: str, api: HfApi | None = None
+    repo_id: str,
+    directory: Path,
+    *,
+    expected_parent: str,
+    base_revision: str | None = None,
+    api: HfApi | None = None,
 ) -> str:
-    """Publish a complete reviewed release, uploading only the new review files."""
+    """Publish a validated release by committing only the shared review file."""
+    base_revision = expected_parent if base_revision is None else base_revision
+    _check_hash(base_revision, 40, "Hugging Face review base revision")
     api = api if api is not None else HfApi()
     existing = _private_head_files(api, repo_id, expected_parent)
-    if any(path == "reviews" or path.startswith("reviews/") for path in existing):
-        raise ValueError("publication would replace existing reviews")
+    existing_reviews = {
+        path for path in existing if path == "reviews" or path.startswith("reviews/")
+    }
+    if expected_parent == base_revision:
+        if existing_reviews:
+            raise ValueError("the review basis already contains existing reviews")
+    else:
+        if existing_reviews != {_REVIEW_PATH}:
+            raise ValueError("the expected parent must be an existing shared-review release")
+        if _hub_chart_files(api, repo_id, expected_parent) != _hub_chart_files(
+            api, repo_id, base_revision
+        ):
+            raise ValueError("Hugging Face chart or split files changed since the review basis")
+
     with TemporaryDirectory() as scratch:
         candidate = download_dataset(
-            repo_id, Path(scratch) / "candidate", revision=expected_parent, api=api
+            repo_id, Path(scratch) / "candidate", revision=base_revision, api=api
         )
-        reviewed = consolidate_reviews(candidate, directory, expected_revision=expected_parent)
+        reviewed = consolidate_reviews(candidate, directory, expected_revision=base_revision)
     return api.create_commit(
         repo_id=repo_id,
         repo_type="dataset",
         parent_commit=expected_parent,
         commit_message="Publish validated chart reviews",
         operations=[
-            CommitOperationAdd(path_in_repo=path, path_or_fileobj=data)
-            for path, data in _review_files(reviewed).items()
+            CommitOperationAdd(
+                path_in_repo=_REVIEW_PATH, path_or_fileobj=_review_bytes(reviewed.reviews)
+            )
         ],
     ).oid
 
 
-def _review_files(dataset: Dataset) -> dict[str, bytes]:
-    lines: dict[str, list[str]] = {}
-    for reviewer, review in dataset.reviews.values():
-        lines.setdefault(reviewer, []).append(_json_line(asdict(review)))
+def _hub_chart_files(api: HfApi, repo_id: str, revision: str) -> dict[str, str]:
     return {
-        f"reviews/{reviewer}.jsonl": "".join(rows).encode()
-        for reviewer, rows in sorted(lines.items())
+        item.path: item.blob_id
+        for item in api.list_repo_tree(
+            repo_id, repo_type="dataset", revision=revision, recursive=True
+        )
+        if isinstance(item, RepoFile)
+        and (item.path in {"charts.jsonl", "splits.json"} or item.path.startswith("images/"))
     }
+
+
+def _review_bytes(reviews: Mapping[str, Review]) -> bytes:
+    return "".join(_json_line(asdict(reviews[key])) for key in sorted(reviews)).encode("utf-8")
 
 
 def _private_head_files(api: HfApi, repo_id: str, expected_parent: str) -> set[str]:
@@ -835,33 +899,24 @@ def _parse_group(row: dict) -> ChartGroup:
         raise ValueError("invalid chart group record") from error
 
 
-def _load_reviews(
-    dataset: Dataset, directory: Path, base: str | None, required: bool, *, local: bool = False
-) -> Dataset:
+def _load_reviews(dataset: Dataset, directory: Path, base: str | None, required: bool) -> Dataset:
     if base is not None:
         _check_review_reference(base, "review base revision")
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
         raise ValueError("reviews must be in a regular directory")
     charts = _charts_by_id(dataset)
-    reviews = {}
-    if directory.exists():
-        for path in sorted(directory.iterdir()):
-            if path.suffix != ".jsonl":
-                if local:
-                    continue
-                raise ValueError(f"unexpected review file: {path.name}")
-            validate_reviewer_id(path.stem)
-            for record in _read_jsonl(path):
-                review = _parse_review(record)
-                chart_id = review.chart_id
-                if chart_id in reviews:
-                    owner = reviews[chart_id][0]
-                    raise ValueError(
-                        f"Review conflict for chart {chart_id}: {owner}.jsonl and {path.name}"
-                    )
-                _validate_bound_review(review, charts, base)
-                base = review.reviewed_revision
-                reviews[chart_id] = (path.stem, review)
+    reviews: dict[str, Review] = {}
+    path = directory / _REVIEW_FILE
+    if directory.exists() and any(item.name != _REVIEW_FILE for item in directory.glob("*.jsonl")):
+        raise ValueError("expected one reviews.jsonl file; use a separate path for legacy reviews")
+    if path.exists() or path.is_symlink():
+        for record in _read_jsonl(path):
+            review = _parse_review(record)
+            if review.chart_id in reviews:
+                raise ValueError(f"duplicate review for chart {review.chart_id}")
+            _validate_bound_review(review, charts, base)
+            base = review.reviewed_revision
+            reviews[review.chart_id] = review
     if required and reviews.keys() != charts.keys():
         missing = ", ".join(sorted(charts.keys() - reviews.keys())[:5])
         raise ValueError(f"missing reviews for chart(s): {missing}")
@@ -885,15 +940,6 @@ def _charts_by_id(dataset: Dataset) -> dict[str, Chart]:
     return {chart.id: chart for group in dataset.groups for chart in group.charts}
 
 
-def validate_reviewer_id(reviewer: str) -> None:
-    if not isinstance(reviewer, str) or re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", reviewer) is None:
-        raise ValueError(
-            "Reviewer ID must use 1–64 lowercase letters, digits, hyphens or underscores"
-        )
-    if isreserved(f"{reviewer}.jsonl"):
-        raise ValueError("Reviewer ID is a reserved filename")
-
-
 def _parse_review(row: dict) -> Review:
     try:
         annotations = tuple(
@@ -910,8 +956,14 @@ def _parse_review(row: dict) -> Review:
 def validate_review(review: Review, chart: Chart) -> None:
     if review.decision not in ("approved", "excluded"):
         raise ValueError(f"review of chart {chart.id} requires an approved or excluded decision")
-    if not isinstance(review.reason, str) or not review.reason.strip():
-        raise ValueError(f"review of chart {chart.id} requires a reason")
+    if not isinstance(review.reviewer, str) or not review.reviewer.strip():
+        raise ValueError(f"review of chart {chart.id} requires a reviewer name")
+    try:
+        stamp = datetime.fromisoformat(review.reviewed_at)
+        if stamp.utcoffset() != timedelta(0):
+            raise ValueError("timezone must be UTC")
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"invalid UTC review timestamp for chart {chart.id}") from error
     if review.decision == "excluded" and review.annotations:
         raise ValueError(f"excluded chart {chart.id} cannot carry confirmed annotations")
     seen = set()

@@ -2,13 +2,7 @@ import pytest
 
 from dotted_charts.data.dataset import Chart, PatternAnnotation
 from dotted_charts.rendering.annotations import AnnotationProposal
-from dotted_charts.review.annotations import (
-    box_from_clicks,
-    displayed_image_point,
-    edit_annotation,
-    make_review,
-    open_annotations,
-)
+from dotted_charts.review.annotations import make_review, open_annotations
 
 _CHART = Chart(
     "chart",
@@ -17,53 +11,53 @@ _CHART = Chart(
     300,
     180,
     "a" * 64,
-    (AnnotationProposal("temporal_gap", "natural", (30, 20, 200, 150)),),
+    (
+        AnnotationProposal("temporal_gap", "natural", (30, 20, 200, 150)),
+        AnnotationProposal("outlier", "injected", None, ("out_of_view",)),
+    ),
 )
 
 
-def test_reverse_corner_clicks_include_the_last_pixels():
-    assert box_from_clicks(_CHART, [299, 179], [20, 30]) == (20, 30, 300, 180)
-    assert box_from_clicks(_CHART, [0, 0], [0, 0]) == (0, 0, 1, 1)
-    with pytest.raises(ValueError):
-        box_from_clicks(_CHART, [300, 10], [0, 0])
+def test_opening_a_candidate_only_shows_proposals_with_boxes():
+    assert open_annotations(_CHART, None) == [
+        {"kind": "temporal_gap", "bbox": (30, 20, 200, 150), "classification": "visible"}
+    ]
 
 
-@pytest.mark.parametrize(
-    ("viewport", "last", "outside"),
-    [
-        ((200, 90), (174.875, 89.875), [(175, 89), (174, 90), (24.875, 0)]),
-        ((150, 100), (149.875, 94.875), [(150, 94), (149, 95), (0, 4.875)]),
-        ((500, 300), (399.75, 239.75), [(400, 239), (399, 240), (99.75, 60)]),
-    ],
-)
-def test_display_coordinates_include_last_pixel_but_reject_letterbox(viewport, last, outside):
-    assert displayed_image_point(_CHART, (*last, *viewport)) == (299, 179)
-    for point in outside:
-        assert displayed_image_point(_CHART, (*point, *viewport)) is None
-
-
-def test_draft_supports_add_correct_and_delete():
-    entries = open_annotations(_CHART, None)
-    box = box_from_clicks(_CHART, [10, 10], [39, 39])
-    entries = edit_annotation(entries, None, _CHART, "batching", "hard_negative", box)
-    entries = edit_annotation(entries, 0, _CHART, "batching", "partial", (50.0, 30.0, 220.0, 140.0))
-    with pytest.raises(ValueError):
-        edit_annotation(entries, 0, _CHART, "batching", "visible", (20.5, 0, 301, 10))
-    saved = make_review(_CHART, "b" * 40, "approved", "Checked both regions", entries)
-    assert saved.annotations == (
-        PatternAnnotation("batching", "positive", (50, 30, 220, 140), "partial"),
-        PatternAnnotation("batching", "hard_negative", (10, 10, 40, 40)),
+def test_a_chart_review_round_trips_the_three_classifications():
+    entries = [
+        {"kind": "temporal_gap", "bbox": [30, 20, 200, 150], "classification": "partial"},
+        {"kind": "batching", "bbox": [10, 10, 40, 40], "classification": "hard_negative"},
+        {"kind": "outlier", "bbox": [280, 150, 300, 180], "classification": "visible"},
+    ]
+    review = make_review(
+        _CHART,
+        "b" * 40,
+        "First Reviewer",
+        {"id": _CHART.id, "decision": "approved", "annotations": entries},
     )
-    reopened = open_annotations(_CHART, saved)
-    updated = make_review(_CHART, "b" * 40, "approved", "Removed wrong box", reopened[1:])
-    assert updated.annotations == saved.annotations[1:]
+    assert review.annotations == (
+        PatternAnnotation("temporal_gap", "positive", (30, 20, 200, 150), "partial"),
+        PatternAnnotation("batching", "hard_negative", (10, 10, 40, 40)),
+        PatternAnnotation("outlier", "positive", (280, 150, 300, 180), "visible"),
+    )
+    assert open_annotations(_CHART, review) == [
+        {**entry, "bbox": tuple(entry["bbox"])} for entry in entries
+    ]
 
 
-def test_pending_suggestions_are_not_targets_and_negative_requires_explicit_approval():
-    entries = open_annotations(_CHART, None)
-    with pytest.raises(ValueError, match="offen"):
-        make_review(_CHART, "b" * 40, "approved", "Checked", entries)
-    negative = make_review(_CHART, "b" * 40, "approved", "False suggestion", ())
-    excluded = make_review(_CHART, "b" * 40, "excluded", "Unreadable", entries)
-    assert negative.decision == "approved" and negative.annotations == ()
-    assert excluded.decision == "excluded" and excluded.annotations == ()
+@pytest.mark.parametrize("classification", ["not_visible", "uncertain", "rejected"])
+def test_removed_classifications_are_rejected(classification):
+    with pytest.raises(ValueError):
+        make_review(
+            _CHART,
+            "b" * 40,
+            "First Reviewer",
+            {
+                "id": _CHART.id,
+                "decision": "approved",
+                "annotations": [
+                    {"kind": "batching", "bbox": [10, 10, 40, 40], "classification": classification}
+                ],
+            },
+        )

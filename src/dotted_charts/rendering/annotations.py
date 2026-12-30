@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 Box = tuple[int, int, int, int]
 _MIN_CLUSTER_POINTS = 7
 _Issue = Literal["clipped", "out_of_view", "insufficient_context"]
-_OVERLAY_COLORS = {
+PATTERN_COLORS = {
     "temporal_gap": "#d73027",
     "batching": "#542788",
     "cluster": "#008837",
@@ -46,13 +46,7 @@ class _OverlayBox(Protocol):
     def bbox(self) -> Box | None: ...
 
 
-def draw_overlay(
-    png: bytes,
-    proposals: Sequence[_OverlayBox],
-    *,
-    selected: int | None = None,
-    corner: tuple[int, int] | None = None,
-) -> bytes:
+def draw_overlay(png: bytes, proposals: Sequence[_OverlayBox]) -> bytes:
     """Draw proposal boxes on a copy of the clean image for inspection."""
     with Image.open(BytesIO(png)) as image, BytesIO() as output:
         overlay = image.convert("RGB")
@@ -60,16 +54,8 @@ def draw_overlay(
         for proposal in proposals:
             if proposal.bbox is not None:
                 left, top, right, bottom = proposal.bbox
-                color = _OVERLAY_COLORS[proposal.kind]
+                color = PATTERN_COLORS[proposal.kind]
                 draw.rectangle((left, top, right - 1, bottom - 1), outline=color, width=2)
-        if selected is not None and (box := proposals[selected].bbox) is not None:
-            left, top, right, bottom = box
-            outline = (left, top, right - 1, bottom - 1)
-            draw.rectangle(outline, outline="white", width=5)
-            draw.rectangle(outline, outline="black", width=2)
-        if corner is not None:
-            x, y = corner
-            draw.ellipse((x - 5, y - 5, x + 5, y + 5), fill="black", outline="white", width=2)
         overlay.save(output, format="PNG")
         return output.getvalue()
 

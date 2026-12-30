@@ -8,8 +8,9 @@ from unittest.mock import Mock
 import pytest
 
 from dotted_charts.data import dataset
-from dotted_charts.data.dataset import Review, load_dataset, save_reviewer_review
+from dotted_charts.data.dataset import load_dataset, save_group_reviews
 from dotted_charts.review import app as dashboard
+from dotted_charts.review.annotations import make_review, open_annotations
 
 _REPO = Path(__file__).resolve().parents[1]
 _HF = "a" * 40
@@ -17,9 +18,10 @@ _HF = "a" * 40
 
 def test_git_exposes_only_dataset_scoped_jsonl_submissions():
     paths = [
+        "reviews/dataset-v1/reviews.jsonl",
         "reviews/dataset-v1/markus.jsonl",
         "reviews/markus.jsonl",
-        "reviews/dataset-v1/markus.lock",
+        "reviews/dataset-v1/reviews.lock",
         "reviews/dataset-v1/images/large.png",
         "reviews/dataset-v1/notes.txt",
         "datasets/candidate/images/chart.png",
@@ -33,6 +35,19 @@ def test_git_exposes_only_dataset_scoped_jsonl_submissions():
         text=True,
     )
     assert result.stdout.splitlines() == paths[1:]
+
+
+def _review(dataset, chart, entries):
+    return make_review(
+        chart,
+        dataset.revision,
+        "Team Reviewer",
+        {
+            "id": chart.id,
+            "decision": "approved",
+            "annotations": [{**item, "bbox": list(item["bbox"])} for item in entries],
+        },
+    )
 
 
 def _run(script, *args):
@@ -128,6 +143,7 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
     assert all(g.provenance.git_dirty is bool(status) for g in loaded.groups)
 
     launch = Mock()
+    monkeypatch.setattr(dashboard, "reviewer_name", lambda _: "Team Reviewer")
     monkeypatch.setattr(dashboard, "create_app", Mock(return_value=launch))
     monkeypatch.setattr(
         sys,
@@ -135,7 +151,7 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
         ["dotted_charts.review.app", "--dataset", str(candidate), "--reviews-dir", str(work)],
     )
     dashboard.main()
-    assert dashboard.create_app.call_args.args == (loaded, work)
+    assert dashboard.create_app.call_args.args == (loaded, work, "Team Reviewer")
     launch.launch.assert_called_once()
 
     args = ("--dataset", candidate, "--reviews-dir", work, "--output", release)
@@ -143,9 +159,8 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
     assert failure.returncode != 0 and "missing reviews" in failure.stderr and not release.exists()
     saved = {}
     for group in loaded.groups:
-        for chart in group.charts:
-            review = Review(chart.id, chart.sha256, loaded.revision, "approved", "Checked", ())
-            saved = save_reviewer_review(loaded, work, "markus", review, previous=saved)
+        records = [_review(loaded, chart, []) for chart in group.charts]
+        saved = save_group_reviews(loaded, work, group, records, previous=saved)
     run = _run("finalize_dataset.py", *args)
     assert run.returncode == 0, run.stderr
     released = load_dataset(release, require_reviewed=True)
@@ -179,13 +194,12 @@ def test_explicit_hf_modes_delegate_to_existing_publishers(
     path = _REPO / "scripts" / script
     monkeypatch.setattr(sys, "argv", [str(path), *arguments, "--publish-repo", "team/charts"])
     run_path(str(path), run_name="__main__")
-    publish.assert_called_once_with(*call, expected_parent=_HF)
+    options = {"base_revision": _HF} if function == "publish_reviews" else {}
+    publish.assert_called_once_with(*call, expected_parent=_HF, **options)
     assert _HF in capsys.readouterr().out
 
 
 def test_injection_recipe_and_manual_cluster_round_trip_through_cli_review_and_release(tmp_path):
-    from dotted_charts.review.annotations import edit_annotation, make_review, open_annotations
-
     rows = ["case_id,activity,timestamp"]
     for case, minutes in (
         ("z", (0, 5, 19, 26)),
@@ -266,33 +280,33 @@ def test_injection_recipe_and_manual_cluster_round_trip_through_cli_review_and_r
     injected_kinds = {"temporal_gap", "batching", "outlier"}
     assert {p.kind for p in modified.proposals if p.bbox} == injected_kinds
     assert all(proposal.kind != "cluster" for proposal in modified.proposals)
-    reviews = {}
-    for chart in (original, modified):
-        draft = open_annotations(chart, None)
-        for index, item in enumerate(draft):
-            draft = edit_annotation(draft, index, chart, item.kind, "visible", item.bbox)
-        if chart == modified:
-            draft = edit_annotation(draft, None, chart, "cluster", "visible", (110, 30, 180, 90))
-        review = make_review(chart, loaded.revision, "approved", "Checked all four classes", draft)
-        reviews = save_reviewer_review(loaded, work, "markus", review, previous=reviews)
+    modified_entries = open_annotations(modified, None)
+    modified_entries.append(
+        {"kind": "cluster", "classification": "visible", "bbox": (110, 30, 180, 90)}
+    )
+    save_group_reviews(
+        loaded,
+        work,
+        group,
+        [_review(loaded, original, []), _review(loaded, modified, modified_entries)],
+        previous={},
+    )
 
     run = _run(
         "finalize_dataset.py", "--dataset", candidate, "--reviews-dir", work, "--output", release
     )
     assert run.returncode == 0, run.stderr
     released = load_dataset(release, require_reviewed=True)
-    assert {a.kind for a in released.reviews[modified.id][1].annotations} == injected_kinds | {
+    assert {a.kind for a in released.reviews[modified.id].annotations} == injected_kinds | {
         "cluster"
     }
-    negative = released.reviews[original.id][1]
+    negative = released.reviews[original.id]
     assert negative.decision == "approved" and not negative.annotations
     assert released.review_base_revision == loaded.revision
 
 
 def test_injected_cluster_round_trips_from_recipe_to_review(tmp_path):
     from datetime import UTC, datetime, timedelta
-
-    from dotted_charts.review.annotations import edit_annotation, make_review, open_annotations
 
     start = datetime(2025, 1, 1, tzinfo=UTC)
     rows = ["case_id,activity,timestamp"]
@@ -339,12 +353,16 @@ def test_injected_cluster_round_trips_from_recipe_to_review(tmp_path):
     assert proposal.kind == "cluster"
     left, top, right, bottom = proposal.bbox
     assert 0 < left < right < modified.width and 0 < top < bottom < modified.height
-    draft = open_annotations(modified, None)
     adjusted = (left - 1, top - 1, right + 1, bottom + 1)
-    draft = edit_annotation(draft, 0, modified, "cluster", "visible", adjusted)
-    review = make_review(modified, loaded.revision, "approved", "Expanded the box", draft)
-    saved = save_reviewer_review(loaded, tmp_path / "reviews", "markus", review, previous={})
-    assert saved[modified.id][1].annotations[0].bbox == adjusted
+    entries = [{"kind": "cluster", "classification": "visible", "bbox": adjusted}]
+    saved = save_group_reviews(
+        loaded,
+        tmp_path / "reviews",
+        group,
+        [_review(loaded, original, []), _review(loaded, modified, entries)],
+        previous={},
+    )
+    assert saved[modified.id].annotations[0].bbox == adjusted
 
     manifest = candidate / "charts.jsonl"
     record = json.loads(manifest.read_text())
