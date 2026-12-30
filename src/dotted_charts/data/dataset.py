@@ -515,7 +515,8 @@ def _validate_provenance(provenance: GenerationProvenance) -> None:
     if (
         not isinstance(software, dict)
         or "python" not in software
-        or software.keys() - {"python", "pandas", "pm4py", "lxml", "numpy", "matplotlib", "pillow"}
+        or software.keys()
+        - {"python", "pandas", "pm4py", "lxml", "numpy", "matplotlib", "pillow", "scipy"}
         or any(
             not isinstance(value, str) or re.fullmatch(r"[0-9][A-Za-z0-9_.+!-]*", value) is None
             for value in software.values()
@@ -596,7 +597,15 @@ def _validate_step(step: dict) -> None:
         }
         optional.add("max_shift")
     elif kind == "outlier":
-        fields = common | {"delay", "min_distance", "neighbor_cases", "event_row"}
+        fields = common | {
+            "min_distance_ratio",
+            "offset",
+            "event_row",
+            "target",
+            "target_unit",
+            "placement",
+        }
+        position = "target"
     else:
         raise ValueError("invalid effective recipe kind")
     if not fields <= step.keys() <= fields | optional:
@@ -636,15 +645,18 @@ def _validate_step(step: dict) -> None:
         ):
             raise ValueError("invalid effective cluster parameters or sequence bounds")
     elif kind == "outlier":
+        ratio = step["min_distance_ratio"]
         if (
             moved != 1
-            or any(
-                type(step[key]) is not int or step[key] < 0
-                for key in ("neighbor_cases", "event_row")
-            )
-            or any(_duration(step[key]) <= pd.Timedelta(0) for key in ("delay", "min_distance"))
+            or type(step["event_row"]) is not int
+            or step["event_row"] < 0
+            or type(ratio) not in (int, float)
+            or not isfinite(ratio)
+            or ratio <= 1
+            or _duration(step["offset"]) <= pd.Timedelta(0)
+            or step["placement"] not in ("internal", "fallback")
         ):
-            raise ValueError("invalid effective outlier parameters or event row")
+            raise ValueError("invalid effective outlier parameters, placement or event row")
 
     window = (
         _validate_utc_window(step["injection_window"], "injection_window")

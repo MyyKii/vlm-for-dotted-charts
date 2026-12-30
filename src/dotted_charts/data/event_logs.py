@@ -29,6 +29,10 @@ _XES_STRUCTURAL_CHILDREN = {
 }
 
 
+def case_starts(events: pd.DataFrame) -> pd.Series:
+    return events.groupby("case_id", sort=True)["timestamp"].min().sort_values(kind="stable")
+
+
 @dataclass(frozen=True)
 class EventLog:
     events: pd.DataFrame

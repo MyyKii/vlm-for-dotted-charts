@@ -1,5 +1,4 @@
 {
-  "git_commit": "1a4b9134b7132a392f2414a53fb203af991ebe7a",
   "sources": {
     "bpic2012": {
       "source": "../../data/raw/BPI_Challenge_2012.xes.gz",
@@ -298,9 +297,8 @@
       "recipe": [
         {
           "kind": "outlier",
-          "delay": "75min",
-          "min_distance": "45min",
-          "neighbor_cases": 6,
+          "min_distance_ratio": 1.5,
+          "offset": "75min",
           "injection_window": [
             "2011-10-17T08:00:00Z",
             "2011-10-17T18:00:00Z"
@@ -396,9 +394,8 @@
         },
         {
           "kind": "outlier",
-          "delay": "35min",
-          "min_distance": "20min",
-          "neighbor_cases": 3,
+          "min_distance_ratio": 1.5,
+          "offset": "35min",
           "injection_window": [
             "2011-10-17T08:00:00Z",
             "2011-10-17T18:00:00Z"

@@ -5,11 +5,21 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import pairwise
-from math import isfinite
+from math import ceil, isfinite
 from typing import Literal, get_args
 
 import numpy as np
 import pandas as pd
+from scipy.spatial import cKDTree
+
+from dotted_charts.data.event_logs import case_starts
+from dotted_charts.rendering.charts import (
+    ChartStyle,
+    _display_points,
+    _elapsed,
+    _setup_pair_axes,
+    _visible_markers,
+)
 
 _UNITS = ("s", "ms", "us", "ns")
 _MAX_TICK = np.iinfo(np.int64).max
@@ -46,9 +56,8 @@ class Cluster:
 
 @dataclass(frozen=True)
 class Outlier:
-    delay: str | pd.Timedelta
-    min_distance: str | pd.Timedelta
-    neighbor_cases: int
+    min_distance_ratio: float
+    offset: str | pd.Timedelta
     injection_window: TimeWindow | None = None
 
 
@@ -62,6 +71,8 @@ class AppliedInjection:
     sequence_bounds: tuple[tuple[int, int], ...] = ()
     event_row: int | None = None
     approximated_timestamps: int = 0
+    target: pd.Timestamp | None = None
+    placement: Literal["internal", "fallback"] | None = None
 
 
 @dataclass(frozen=True)
@@ -113,15 +124,9 @@ class _Cluster:
 
 @dataclass
 class _Outlier:
-    case_index: int
+    row: int
     before: int
-    delay: int
-    min_distance: int
-    neighbors: int
-
-
-def case_starts(events: pd.DataFrame) -> pd.Series:
-    return events.groupby("case_id", sort=True)["timestamp"].min().sort_values(kind="stable")
+    min_distance_ratio: float
 
 
 def inject_patterns(
@@ -133,6 +138,8 @@ def inject_patterns(
     case_count: int | None = None,
     case_start_window: TimeWindow | None = None,
     case_event_window: TimeWindow | None = None,
+    window: TimeWindow | None = None,
+    style: ChartStyle = ChartStyle(),
 ) -> InjectionResult:
     """Apply a recipe to complete cases from a Module 1 event table."""
     rng = np.random.default_rng(seed)
@@ -149,6 +156,11 @@ def inject_patterns(
         )
 
     steps, unit = _prepare_recipe(recipe, original["timestamp"].dt.unit)
+    chart_window = (
+        _utc_window(window, "Chart window")
+        if any(isinstance(step, Outlier) for step in steps)
+        else None
+    )
     try:
         times = original["timestamp"].dt.as_unit(unit).array.asi8.copy()
     except (ValueError, OverflowError) as error:
@@ -196,16 +208,32 @@ def inject_patterns(
                     AppliedInjection(step, moved, bounds, approximated_timestamps=approximated)
                 )
             else:
-                outlier = _inject_outlier(times, traces, step, unit, step_rng)
-                pending.append(outlier)
-                row = traces[outlier.case_index].stop - 1
-                applied.append(AppliedInjection(step, 1, event_row=int(source_rows[row])))
+                row, target, placement = _outlier_target(
+                    original, times, source_rows, traces, step, unit, chart_window, style
+                )
+                pending.append(_Outlier(row, int(times[row]), step.min_distance_ratio))
+                times[row] = target
+                applied.append(
+                    AppliedInjection(
+                        step,
+                        1,
+                        event_row=int(source_rows[row]),
+                        target=_timestamp(target, unit),
+                        placement=placement,
+                    )
+                )
         except (ValueError, OverflowError) as error:
             raise ValueError(f"Injection step {step_number}: {error}") from error
 
     modified["timestamp"] = pd.DatetimeIndex(times.view(f"datetime64[{unit}]"), tz="UTC").array
+    outliers = [pattern for pattern in pending if isinstance(pattern, _Outlier)]
+    final_isolation = (
+        _final_outlier_isolation(original, modified, outliers, chart_window, style)
+        if outliers
+        else {}
+    )
     regions, invalidated = _final_regions(
-        times, original["event_id"].to_numpy(), pending, unit, traces
+        times, original["event_id"].to_numpy(), pending, unit, final_isolation
     )
     return InjectionResult(
         original,
@@ -317,18 +345,12 @@ def _prepare_recipe(
                 durations = (duration, max_shift)
                 unit = "ns"
             else:
-                if (
-                    not isinstance(step.neighbor_cases, (int, np.integer))
-                    or isinstance(step.neighbor_cases, bool)
-                    or step.neighbor_cases < 0
-                ):
-                    raise ValueError("neighbor_cases must be a non-negative integer")
-                delay = _positive_duration(step.delay, "outlier delay")
-                distance = _positive_duration(step.min_distance, "outlier min_distance")
-                steps.append(
-                    replace(step, delay=delay, min_distance=distance, injection_window=window)
-                )
-                durations = (delay, distance)
+                ratio = step.min_distance_ratio
+                if type(ratio) not in (int, float) or not isfinite(ratio) or ratio <= 1:
+                    raise ValueError("outlier min_distance_ratio must be finite and greater than 1")
+                offset = _positive_duration(step.offset, "outlier offset")
+                steps.append(replace(step, offset=offset, injection_window=window))
+                durations = (offset,)
 
             for stamp in (position, *(window or ())):
                 if stamp is not None and _UNITS.index(stamp.unit) > _UNITS.index(unit):
@@ -661,53 +683,170 @@ def _inject_cluster(
     raise ValueError(f"no cluster of {step.size} adjacent cases fits the configured limits")
 
 
-def _isolated(
-    times: np.ndarray,
-    traces: tuple[slice, ...],
-    case_index: int,
-    neighbors: int,
-    target: int,
-    distance: int,
-) -> bool:
-    for index in range(
-        max(0, case_index - neighbors), min(len(traces), case_index + neighbors + 1)
-    ):
-        trace = traces[index]
-        stop = trace.stop - int(index == case_index)
-        right = bisect_left(times, target, trace.start, stop)
-        if (
-            right < stop
-            and int(times[right]) - target < distance
-            or right > trace.start
-            and target - int(times[right - 1]) < distance
-        ):
-            return False
-    return True
+def _outlier_distances(
+    background: np.ndarray, destinations: np.ndarray, diameter: float
+) -> tuple[np.ndarray, float]:
+    if not len(background):
+        return np.zeros(len(destinations)), diameter
+    tree = cKDTree(background)
+    reference = diameter
+    if tree.n >= 2:
+        distances, _ = tree.query(tree.data, k=2)
+        reference = max(reference, float(np.percentile(distances[:, 1], 95)))
+    distances, _ = tree.query(destinations)
+    return distances, reference
 
 
-def _inject_outlier(
+def _outlier_target(
+    original: pd.DataFrame,
     times: np.ndarray,
+    source_rows: np.ndarray,
     traces: tuple[slice, ...],
     step: Outlier,
     unit: str,
-    rng: np.random.Generator,
-) -> _Outlier:
-    delay, distance = _ticks(step.delay, unit), _ticks(step.min_distance, unit)
+    window: TimeWindow | None,
+    style: ChartStyle,
+) -> tuple[int, int, Literal["internal", "fallback"]]:
+    current = original.assign(
+        timestamp=pd.DatetimeIndex(times.view(f"datetime64[{unit}]"), tz="UTC")
+    )
+    ax, origin, rows, radius = _setup_pair_axes(original, current, window, style)
+    x = _elapsed(pd.DatetimeIndex(current["timestamp"]), origin)
+    y = current["case_id"].map(rows).to_numpy(dtype=float)
+    points = _display_points(ax, x, y)
+    visible = _visible_markers(points, ax.bbox, radius, style.alpha)
     low, high = _tick_window(step.injection_window, unit)
-    last = int(times.max()) if len(times) else 0
-    for index in rng.permutation(len(traces)):
-        trace = traces[index]
-        if trace.stop - trace.start < 2:
-            continue
-        row = trace.stop - 1
-        before = int(times[row])
-        target = before + delay
-        if before < low or target >= high or target > last:
-            continue
-        if _isolated(times, traces, index, step.neighbor_cases, target, distance):
-            times[row] = target
-            return _Outlier(index, before, delay, distance, step.neighbor_cases)
-    raise ValueError("no outlier fits the configured delay, local distance and time limits")
+    candidates = sorted(
+        (
+            trace.stop - 1
+            for trace in traces
+            if trace.stop - trace.start >= 2
+            and visible[trace.stop - 1]
+            and low <= times[trace.stop - 1] < high
+        ),
+        key=source_rows.__getitem__,
+    )
+    if not candidates or visible.sum() < 2:
+        raise ValueError("outlier requires a visible eligible last event and another visible event")
+
+    visible_times = times[visible]
+    first_visible, last_visible = int(visible_times.min()), int(visible_times.max())
+    chart_low, chart_high = (
+        (_ticks(window[0].ceil(unit), unit), _ticks(window[1].floor(unit), unit))
+        if window is not None
+        else (first_visible, last_visible)
+    )
+    first = max(low, chart_low, first_visible)
+    last = min(high - 1, chart_high, last_visible)
+    visible_rows = np.flatnonzero(visible)
+    neighbors = points[visible_rows]
+    diameter = 2 * radius
+
+    best_row, best_target, best_distance = -1, 0, 0.0
+    if first <= last:
+        bounds = pd.DatetimeIndex([_timestamp(first, unit), _timestamp(last, unit)])
+        bounds_x = _display_points(ax, _elapsed(bounds, origin), np.zeros(2))[:, 0]
+        left, right = bounds_x
+        grid = np.empty(0, dtype=np.int64)
+        if right > left:
+            pixels = np.arange(ceil(left - 0.5), ceil(right - 0.5)) + 0.5
+            fractions = (pixels - left) / (right - left)
+            grid = np.unique(
+                np.fromiter(
+                    (
+                        min(last, first + round(float(fraction) * (last - first)))
+                        for fraction in fractions
+                    ),
+                    dtype=np.int64,
+                )
+            )
+        for row in candidates:
+            start = max(first, int(times[row]) + 1)
+            if start > last:
+                continue
+            inside = grid[(grid > start) & (grid < last)]
+            targets = (
+                np.r_[np.int64(start), inside, np.int64(last)] if start < last else np.array([last])
+            )
+            seconds = _elapsed(
+                pd.DatetimeIndex(targets.view(f"datetime64[{unit}]"), tz="UTC"), origin
+            )
+            destinations = _display_points(ax, seconds, np.full(len(targets), y[row]))
+            nearest, reference = _outlier_distances(
+                neighbors[visible_rows != row], destinations, diameter
+            )
+            allowed = (nearest / reference >= step.min_distance_ratio) & _visible_markers(
+                destinations, ax.bbox, radius, style.alpha
+            )
+            if allowed.any():
+                best = int(np.argmax(np.where(allowed, nearest, 0.0)))
+                if nearest[best] > best_distance:
+                    best_row, best_target, best_distance = row, int(targets[best]), nearest[best]
+    if best_row >= 0:
+        return best_row, best_target, "internal"
+
+    target = last_visible + _ticks(step.offset, unit)
+    if target > _MAX_TICK:
+        raise ValueError("outlier fallback timestamp is outside the representable range")
+    if target >= high:
+        raise ValueError("outlier fallback timestamp is outside injection_window")
+    if window is not None and not chart_low <= target <= chart_high:
+        raise ValueError("outlier fallback timestamp is outside the Chart window")
+    if window is None:
+        # In a full view, every case stays on its row. Only the time scale can change.
+        projected_times = times.copy()
+        projected_times[candidates[0]] = target
+        projected = original.assign(
+            timestamp=pd.DatetimeIndex(projected_times.view(f"datetime64[{unit}]"), tz="UTC")
+        )
+        ax, origin, _, _ = _setup_pair_axes(original, projected, None, style)
+        x = _elapsed(pd.DatetimeIndex(current["timestamp"]), origin)
+        points = _display_points(ax, x, y)
+        visible_rows = np.flatnonzero(_visible_markers(points, ax.bbox, radius, style.alpha))
+        neighbors = points[visible_rows]
+    seconds = _elapsed(pd.DatetimeIndex([_timestamp(target, unit)]), origin)[0]
+    destinations = _display_points(ax, np.full(len(candidates), seconds), y[candidates])
+    visible_destinations = _visible_markers(destinations, ax.bbox, radius, style.alpha)
+    for row, destination in zip(
+        np.asarray(candidates)[visible_destinations],
+        destinations[visible_destinations],
+        strict=True,
+    ):
+        nearest, reference = _outlier_distances(
+            neighbors[visible_rows != row], destination[None, :], diameter
+        )
+        if nearest[0] / reference >= step.min_distance_ratio and nearest[0] > best_distance:
+            best_row, best_distance = row, nearest[0]
+    if best_row < 0:
+        raise ValueError(
+            "outlier fallback has no visible target meeting the global isolation threshold"
+        )
+    return best_row, target, "fallback"
+
+
+def _final_outlier_isolation(
+    original: pd.DataFrame,
+    modified: pd.DataFrame,
+    outliers: list[_Outlier],
+    window: TimeWindow | None,
+    style: ChartStyle,
+) -> dict[int, float]:
+    ax, origin, case_rows, radius = _setup_pair_axes(original, modified, window, style)
+    x = _elapsed(pd.DatetimeIndex(modified["timestamp"]), origin)
+    y = modified["case_id"].map(case_rows).to_numpy(dtype=float)
+    points = _display_points(ax, x, y)
+    visible = _visible_markers(points, ax.bbox, radius, style.alpha)
+    if visible.sum() < 2:
+        return {}
+    visible_rows = np.flatnonzero(visible)
+    neighbors = points[visible_rows]
+    isolation = {}
+    for row in {pattern.row for pattern in outliers if visible[pattern.row]}:
+        nearest, reference = _outlier_distances(
+            neighbors[visible_rows != row], points[[row]], 2 * radius
+        )
+        isolation[row] = nearest[0] / reference
+    return isolation
 
 
 def _shift_pattern(
@@ -756,7 +895,7 @@ def _final_regions(
     event_ids: np.ndarray,
     pending: list[_Gap | _Batch | _Cluster | _Outlier],
     unit: str,
-    traces: tuple[slice, ...],
+    final_isolation: dict[int, float],
 ) -> tuple[tuple[PatternRegion, ...], tuple[InvalidatedPattern, ...]]:
     ordered = None
     valid_gaps = []
@@ -785,19 +924,15 @@ def _final_regions(
                     )
                 reason = "cluster sequences no longer satisfy the compression limits"
             else:
-                row = traces[pattern.case_index].stop - 1
+                row = pattern.row
                 target = int(times[row])
-                if target - pattern.before >= pattern.delay and _isolated(
-                    times,
-                    traces,
-                    pattern.case_index,
-                    pattern.neighbors,
-                    target,
-                    pattern.min_distance,
+                if (
+                    target > pattern.before
+                    and final_isolation.get(row, 0) >= pattern.min_distance_ratio
                 ):
                     stamp = _timestamp(target, unit)
                     region = PatternRegion("outlier", stamp, stamp, (event_ids[row],), (step,))
-                reason = "outlier no longer satisfies the minimum delay or local isolation"
+                reason = "outlier is no longer visible, delayed or globally isolated"
             if region is None:
                 invalidated.append(InvalidatedPattern(step, reason))
             else:

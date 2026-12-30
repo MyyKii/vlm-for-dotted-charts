@@ -1,0 +1,85 @@
+{
+  "sources": {
+    "bpic2012": {
+      "source": "../../data/raw/BPI_Challenge_2012.xes.gz",
+      "source_group": "bpic2012"
+    }
+  },
+  "jobs": [
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "outlier-6h",
+      "seed": 42,
+      "case_count": 100,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T14:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T14:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.8
+      },
+      "recipe": [
+        {
+          "kind": "outlier",
+          "min_distance_ratio": 1.5,
+          "offset": "30min"
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "outlier-24h",
+      "seed": 42,
+      "case_count": 250,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.5
+      },
+      "recipe": [
+        {
+          "kind": "outlier",
+          "min_distance_ratio": 1.5,
+          "offset": "75min"
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "outlier-72h",
+      "seed": 42,
+      "case_count": 500,
+      "case_event_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.0
+      },
+      "recipe": [
+        {
+          "kind": "outlier",
+          "min_distance_ratio": 1.5,
+          "offset": "3h"
+        }
+      ]
+    }
+  ],
+  "splits": {
+    "bpic2012": "train"
+  }
+}

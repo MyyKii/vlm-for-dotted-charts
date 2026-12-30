@@ -56,7 +56,6 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=_REPO, text=True).strip()
     config = tmp_path / "input.json"
     settings = {
-        "git_commit": "0" * 40,
         "sources": {
             name: {"source": f"{name}.csv", "source_group": name} for name in ("orders", "support")
         },
@@ -98,10 +97,6 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
         tmp_path / name for name in ("candidate", "replay", "reviews", "release")
     )
     args = ("--config", config, "--output")
-    bad = _run("generate_dataset.py", *args, candidate)
-    assert bad.returncode != 0 and "git_commit" in bad.stderr and not candidate.exists()
-    settings["git_commit"] = commit
-    config.write_text(json.dumps(settings))
     for target in (candidate, replay):
         run = _run("generate_dataset.py", *args, target)
         assert run.returncode == 0, run.stderr
@@ -201,12 +196,10 @@ def test_four_pattern_recipe_round_trips_through_cli_review_and_release(tmp_path
         for index, minute in enumerate(minutes):
             rows.append(f"{case},activity-{index},2025-01-01T00:{minute:02}:00Z")
     (tmp_path / "source.csv").write_text("\n".join(rows))
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=_REPO, text=True).strip()
     config = tmp_path / "input.json"
     config.write_text(
         json.dumps(
             {
-                "git_commit": commit,
                 "sources": {"demo": {"source": "source.csv", "source_group": "demo"}},
                 "jobs": [
                     {
@@ -232,9 +225,8 @@ def test_four_pattern_recipe_round_trips_through_cli_review_and_release(tmp_path
                             },
                             {
                                 "kind": "outlier",
-                                "delay": "8min",
-                                "min_distance": "2min",
-                                "neighbor_cases": 1,
+                                "min_distance_ratio": 1.01,
+                                "offset": "8min",
                                 "injection_window": [
                                     "2025-01-01T00:34:00Z",
                                     "2025-01-01T00:44:00Z",
@@ -269,6 +261,9 @@ def test_four_pattern_recipe_round_trips_through_cli_review_and_release(tmp_path
     assert cluster["sequence_bounds"] == [[0, 2], [4, 6], [8, 10]]
     assert cluster["timestamp_unit"] == "ns" and cluster["approximated_timestamps"] == 0
     assert outlier["event_row"] == 13
+    assert outlier["placement"] == "internal"
+    assert outlier["target_unit"] == "ns"
+    assert "scipy" in group.provenance.software
     original, modified = group.charts
     kinds = {"temporal_gap", "batching", "cluster", "outlier"}
     assert {p.kind for p in modified.proposals if p.bbox} == kinds

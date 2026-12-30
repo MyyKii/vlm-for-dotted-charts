@@ -93,6 +93,19 @@ def test_pair_renders_257_activities_with_consistent_colors():
     assert np.ptp(original_pixels[:, :1500].astype(int), axis=2).max() > 50
 
 
+def test_window_compacts_case_with_only_an_inkless_edge_cap():
+    events = _events(("edge", "e", 10, "A"), ("inside", "i", 15, "A"))
+    inside = events.loc[events.case_id == "inside"]
+    options = dict(
+        window=(_at(10.1709438), _at(20.1709438)),
+        style=ChartStyle(width=401, height=244, marker_diameter_pt=5, alpha=1),
+    )
+
+    assert render_chart_pair(events, events, **options) == render_chart_pair(
+        inside, inside, **options
+    )
+
+
 def test_default_png_size_and_empty_window():
     events = _events(("a", "one", 0, "A"))
     left, right = render_chart_pair(events, events, window=(_at(10), _at(20)))

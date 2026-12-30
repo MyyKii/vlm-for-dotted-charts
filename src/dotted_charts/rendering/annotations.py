@@ -1,18 +1,21 @@
 """Derive provisional pattern boxes from the rendered plot and visible markers."""
 
+from __future__ import annotations
+
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from itertools import pairwise
 from math import ceil, floor
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import numpy as np
 import pandas as pd
 from matplotlib.transforms import Bbox
 from PIL import Image, ImageDraw
 
-from dotted_charts.data.patterns import PatternKind, PatternRegion
+if TYPE_CHECKING:
+    from dotted_charts.data.patterns import PatternKind, PatternRegion
 
 Box = tuple[int, int, int, int]
 _Issue = Literal["clipped", "out_of_view", "insufficient_context"]

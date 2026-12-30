@@ -2,7 +2,15 @@ import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
 
-from dotted_charts.data.patterns import Batching, Cluster, Outlier, TemporalGap, inject_patterns
+from dotted_charts.data.patterns import (
+    Batching,
+    Cluster,
+    Outlier,
+    PatternRegion,
+    TemporalGap,
+    inject_patterns,
+)
+from dotted_charts.rendering.charts import ChartStyle, render_chart_pair
 
 _START = pd.Timestamp("2025-01-01T00:00:00Z")
 
@@ -573,37 +581,107 @@ def test_cluster_cannot_skip_an_ineligible_case_row():
         inject_patterns(events, [Cluster(3, "4s", 0.5)], seed=2)
 
 
-def test_outlier_uses_stable_last_event_and_checks_neighbor_distance():
-    events = _events(
-        ("z", "z0", 0),
-        ("z", "z1", 10),
-        ("z", "z2", 10),
-        ("a", "a0", 1),
-        ("a", "a1", 23),
-        ("b", "b0", 50),
-    )
-    window = (_at(10), _at(22))
-    with pytest.raises(ValueError, match="outlier"):
-        inject_patterns(events, [Outlier("10s", "4s", 1, window)], seed=4)
-    result = inject_patterns(events, [Outlier("10s", "3s", 1, window)], seed=4)
-    assert result.regions[0].event_ids == ("z2",)
-    assert _times(result.modified) == {**_times(events), "z2": _at(20)}
-
-
-def test_final_outlier_requires_full_delay_even_if_still_isolated():
+@pytest.mark.parametrize(("height", "expected"), [(1200, (53, 54)), (200, (50.5, 50.6))])
+def test_outlier_uses_stable_last_event_and_searches_for_the_most_isolated_target(height, expected):
     events = _events(
         ("a", "a0", 0),
-        ("a", "a1", 10),
-        ("b", "b0", 1),
-        ("b", "b1", 16),
-        ("c", "c0", 2),
-        ("c", "c1", 40),
+        ("a", "a1", 1),
+        ("a", "a2", 1),
+        ("b", "b0", 0),
+        ("b", "b1", 1),
+        ("b", "b2", 100),
+        ("b", "b3", 100),
     )
-    outlier = Outlier("10s", "3s", 0, (_at(10), _at(21)))
-    batch = Batching(2, 2, center=_at(18))
-    result = inject_patterns(events, [outlier, batch], seed=3)
-    assert result.regions[0].kind == "batching"
-    assert [entry.step for entry in result.invalidated] == [1]
+    outlier = Outlier(2, "20s", (_at(1), _at(90)))
+    result = inject_patterns(events, [outlier], seed=4, style=ChartStyle(height=height))
+    (region,) = result.regions
+    (applied,) = result.effective_recipe
+
+    assert applied.placement == "internal"
+    assert applied.event_row == 2
+    # The last event of the neighboring case near t=100 makes the right edge
+    # worse than the interior, even though t=90 is farther from the source.
+    assert _at(expected[0]) < region.start < _at(expected[1])
+    assert region.event_ids == ("a2",)
+    assert _times(result.modified) == {**_times(events), "a2": region.start}
+    assert_frame_equal(result.original, events)
+    assert_frame_equal(result.modified.drop(columns="timestamp"), events.drop(columns="timestamp"))
+
+
+def test_outlier_fallback_uses_offset_after_last_visible_timestamp():
+    events = _events(("a", "a0", 0), ("a", "a1", 1), ("a", "a2", 9), ("a", "a3", 10))
+    outlier = Outlier(2, "20s")
+    result = inject_patterns(events, [outlier], seed=2)
+    (applied,) = result.effective_recipe
+
+    assert applied.placement == "fallback"
+    assert applied.target == _at(30)
+    assert result.regions[0].event_ids == ("a3",)
+    assert _times(result.modified)["a3"] == _at(30)
+
+    with pytest.raises(ValueError, match="step 1: outlier fallback.*Chart window"):
+        inject_patterns(events, [outlier], seed=2, window=(_at(0), _at(10)))
+    shown = inject_patterns(events, [outlier], seed=2, window=(_at(0), _at(30)))
+    assert shown.regions[0].start == _at(30)
+
+    bounded = Outlier(2, "20s", (_at(0), _at(30)))
+    with pytest.raises(ValueError, match="fallback.*injection_window"):
+        inject_patterns(events, [bounded], seed=2)
+
+
+def test_outlier_fallback_rejects_nonisolated_target():
+    events = _events(("a", "a0", 0), ("a", "a1", 1), ("a", "a2", 99), ("a", "a3", 100))
+    with pytest.raises(ValueError, match="step 1: outlier fallback.*global isolation threshold"):
+        inject_patterns(events, [Outlier(2, "20s")], seed=2)
+
+
+def test_outlier_uses_fallback_when_internal_target_fails_background_isolation():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 1),
+        ("a", "a2", 99),
+        ("a", "a3", 100),
+        ("b", "b0", 200),
+        ("b", "b1", 200),
+    )
+    result = inject_patterns(
+        events,
+        [Outlier(1.5, "200s")],
+        seed=2,
+        style=ChartStyle(height=190),
+    )
+    (step,) = result.effective_recipe
+    (region,) = result.regions
+    assert step.placement == "fallback"
+    assert step.target == _at(400)
+    assert region.event_ids == ("a3",)
+    assert region.start == step.target
+
+
+def test_outlier_fallback_ignores_raster_invisible_marker_at_right_edge():
+    events = _events(
+        ("a", "a0", 0),
+        ("a", "a1", 1),
+        ("a", "a2", 2),
+        ("a", "a3", 599),
+        ("b", "b0", 610.2948),
+    )
+    style = ChartStyle(width=401, height=241, marker_diameter_pt=5, alpha=1)
+    window = (_at(0), _at(600))
+    edge = PatternRegion("outlier", _at(610.2948), _at(610.2948), ("b0",), (1,))
+    _, chart = render_chart_pair(events, events, regions=[edge], window=window, style=style)
+    assert chart.proposals[0].bbox is None
+
+    recipe = [Outlier(1.5, "1s")]
+    result = inject_patterns(events, recipe, seed=2, window=window, style=style)
+    without = inject_patterns(
+        events[events.case_id == "a"], recipe, seed=2, window=window, style=style
+    )
+    assert result.regions == without.regions
+    (step,) = result.effective_recipe
+    assert step.placement == "fallback"
+    assert step.target == _at(600)
+    assert result.regions[0].event_ids == ("a3",)
 
 
 def test_later_temporal_gap_can_keep_or_break_a_cluster():
@@ -629,23 +707,26 @@ def test_later_temporal_gap_can_keep_or_break_a_cluster():
 def test_final_outlier_checks_isolation_after_batching_and_merges_identical_regions():
     events = _events(
         ("a", "a0", 0),
-        ("a", "a1", 10),
-        ("b", "b0", 1),
-        ("b", "b1", 14),
-        ("c", "c0", 2),
-        ("c", "c1", 12),
-        ("d", "d0", 90),
+        ("a", "a1", 1),
+        ("a", "a2", 10),
+        ("b", "b0", 0),
+        ("b", "b1", 1),
+        ("b", "b2", 2),
+        ("c", "c0", 90),
+        ("c", "c1", 90),
     )
-    first = Outlier("10s", "4s", 1, (_at(10), _at(21)))
-    second = Outlier("10s", "4s", 1, (_at(20), _at(31)))
-    run = inject_patterns(events, [first, second], seed=4)
+    style = ChartStyle(width=900, height=190)
+    first = Outlier(1.1, "10s", (_at(10), _at(26)))
+    second = Outlier(1.1, "10s", (_at(25), _at(41)))
+    run = inject_patterns(events, [first, second], seed=4, style=style)
     (outlier,) = run.regions
-    assert outlier.event_ids == ("a1",) and outlier.steps == (1, 2)
-    assert outlier.start == _at(30)
+    assert outlier.event_ids == ("a2",) and outlier.steps == (1, 2)
+    assert _at(40) < outlier.start < _at(41)
     assert run.invalidated == ()
 
-    batch = Batching(2, 2, center=_at(18), max_shift="6s")
-    crowded = inject_patterns(events, [first, batch], seed=4)
+    batch = Batching(2, 2, center=_at(22), max_shift="30s")
+    crowded = inject_patterns(events, [first, batch], seed=4, style=style)
+    assert [region.kind for region in crowded.regions] == ["batching"]
     assert [entry.step for entry in crowded.invalidated] == [1]
 
 
@@ -661,48 +742,30 @@ def test_cluster_rejects_rounded_ties_that_would_reorder_events():
         inject_patterns(events, [Cluster(3, "1ns", 0.5)], seed=2)
 
 
-def test_outlier_minimum_delay_is_measured_against_gap_shifted_reference():
+def test_outlier_revalidates_the_final_timestamp_after_a_gap():
     events = _events(
         ("a", "a0", 0),
-        ("a", "a1", 10),
-        ("b", "b0", 1),
-        ("b", "b1", 8),
-        ("b", "b2", 16),
-        ("c", "c0", 40),
+        ("a", "a1", 1),
+        ("a", "a2", 10),
+        ("b", "b0", 0),
+        ("b", "b1", 1),
+        ("b", "b2", 2),
+        ("c", "c0", 90),
+        ("c", "c1", 90),
     )
-    steps = [Outlier("10s", "3s", 0, (_at(10), _at(21))), TemporalGap("5s", _at(8))]
-    run = inject_patterns(events, steps, seed=3)
-    assert run.regions[0].event_ids == ("a1",) and run.regions[0].start == _at(25)
-    assert run.invalidated == ()
+    outlier = Outlier(1.1, "10s", (_at(10), _at(26)))
+    gap = TemporalGap("5s", _at(8))
+    result = inject_patterns(events, [outlier, gap], seed=3)
+    applied = result.effective_recipe[0]
+    region = next(region for region in result.regions if region.kind == "outlier")
+    assert result.invalidated == ()
+    assert region.event_ids == ("a2",)
+    assert region.start == applied.target + pd.Timedelta("5s")
+    assert region.start == _times(result.modified)["a2"]
 
-    with_later_batch = inject_patterns(
-        events, [*steps, Batching(2, 2, center=_at(24), max_shift="4s")], seed=3
-    )
-    assert _times(with_later_batch.modified)["a1"] == _at(24)
-    assert [entry.step for entry in with_later_batch.invalidated] == [1]
-
-
-def test_gap_transforms_outlier_reference_at_manual_cutoff_between_events():
-    events = _events(
-        ("a", "a0", 0),
-        ("a", "a1", 10),
-        ("b", "b0", 1),
-        ("b", "b1", 16),
-        ("c", "c0", 2),
-        ("c", "c1", 40),
-    )
-    outlier = Outlier("10s", "2s", 0, (_at(10), _at(21)))
-    gap = TemporalGap("5s", _at(8), (_at(7), _at(9)))
-    batch = Batching(2, 2, center=_at(24), max_shift="4s")
-    result = inject_patterns(events, [outlier, gap, batch], seed=3)
-    assert _times(result.modified)["a1"] == _at(24)
-    assert [entry.step for entry in result.invalidated] == [1]
-    assert result.effective_recipe[1].parameters.cutoff == _at(8)
-    gap_region = next(region for region in result.regions if region.kind == "temporal_gap")
-    assert (gap_region.start, gap_region.end) == (_at(16), _at(21))
-    replay = inject_patterns(events, [step.parameters for step in result.effective_recipe], seed=3)
-    assert_frame_equal(result.modified, replay.modified)
-    assert result.regions == replay.regions
+    cropped = inject_patterns(events, [outlier, gap], seed=3, window=(_at(0), _at(23)))
+    assert [entry.step for entry in cropped.invalidated] == [1]
+    assert all(region.kind != "outlier" for region in cropped.regions)
 
 
 def test_cluster_tries_next_endpoint_if_shortest_sequence_reorders_a_tie():

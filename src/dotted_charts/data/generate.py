@@ -53,16 +53,18 @@ def generate_charts(
     """Use a safe source alias and full-log case ordinals in published metadata."""
     if load_config_ref is None and set(log.columns.values()) - _STANDARD_COLUMNS:
         raise ValueError("custom source columns require an approved load_config_ref")
-    injected = inject_patterns(
-        log.events,
-        recipe,
-        seed=seed,
-        case_ids=case_ids,
-        case_count=case_count,
-        case_start_window=case_start_window,
-        case_event_window=case_event_window,
-    )
     with mpl_style.context("default"):
+        injected = inject_patterns(
+            log.events,
+            recipe,
+            seed=seed,
+            case_ids=case_ids,
+            case_count=case_count,
+            case_start_window=case_start_window,
+            case_event_window=case_event_window,
+            window=window,
+            style=style,
+        )
         original, modified = render_chart_pair(
             injected.original,
             injected.modified,
@@ -110,10 +112,12 @@ def generate_charts(
         else:
             record = {
                 "kind": "outlier",
-                "delay": step.delay.isoformat(),
-                "min_distance": step.min_distance.isoformat(),
-                "neighbor_cases": int(step.neighbor_cases),
+                "min_distance_ratio": step.min_distance_ratio,
+                "offset": step.offset.isoformat(),
                 "event_row": applied.event_row,
+                "target": applied.target.isoformat(),
+                "target_unit": applied.target.unit,
+                "placement": applied.placement,
             }
         if isinstance(step, (Batching, Cluster)) and step.max_shift is not None:
             record["max_shift"] = step.max_shift.isoformat()
@@ -140,6 +144,11 @@ def generate_charts(
                 name: version(name)
                 for name in ("pandas", "pm4py", "lxml", "numpy", "matplotlib", "pillow")
             },
+            **(
+                {"scipy": version("scipy")}
+                if any(isinstance(step, Outlier) for step in recipe)
+                else {}
+            ),
         },
         seed=int(seed),
         case_ordinals=ordinals,
@@ -188,10 +197,8 @@ def generate_charts(
 def generate_dataset(config_path: Path, output: Path, *, git_commit: str, git_dirty: bool) -> None:
     """Translate a JSON configuration to the existing generation and storage interfaces."""
     config = _read_json(config_path, Path.read_bytes)
-    if config.keys() != {"git_commit", "sources", "jobs", "splits"}:
-        raise ValueError("config must contain git_commit, sources, jobs and splits")
-    if config["git_commit"] != git_commit:
-        raise ValueError(f"config git_commit must match the current checkout ({git_commit})")
+    if config.keys() != {"sources", "jobs", "splits"}:
+        raise ValueError("config must contain exactly sources, jobs and splits")
     if not isinstance(config["sources"], dict) or not isinstance(config["jobs"], list):
         raise ValueError("config sources must be an object and jobs must be a list")
     if not isinstance(config["splits"], dict):

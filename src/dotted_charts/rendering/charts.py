@@ -1,29 +1,35 @@
 """Render comparable dotted chart pairs with Matplotlib Agg."""
 
+from __future__ import annotations
+
 from collections.abc import Sequence
-from copy import copy
 from dataclasses import dataclass
 from io import BytesIO
 from itertools import pairwise
-from math import ceil, floor
+from math import ceil, floor, sqrt
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-from matplotlib import colormaps
+from matplotlib import colormaps, rcParams
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg, RendererAgg
-from matplotlib.collections import PathCollection
 from matplotlib.colors import to_rgb
 from matplotlib.figure import Figure
+from matplotlib.path import Path
 from matplotlib.ticker import FuncFormatter, MaxNLocator
-from matplotlib.transforms import Affine2D, Bbox
+from matplotlib.transforms import Affine2D, Bbox, IdentityTransform
 from PIL import Image
 
-from dotted_charts.data.patterns import PatternRegion, case_starts
+from dotted_charts.data.event_logs import case_starts
 from dotted_charts.rendering.annotations import AnnotationProposal, _propose_annotations
+
+if TYPE_CHECKING:
+    from dotted_charts.data.patterns import PatternRegion
 
 # A binary-exact conversion from integer pixels to inches also works for odd image sizes.
 _DPI = 128
+_RIGHT_MARGIN = 70
 _TICKS_PER_SECOND = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}
 
 
@@ -53,29 +59,110 @@ def render_chart_pair(
     natural_gap_min: str | pd.Timedelta = "30min",
 ) -> tuple[RenderedChart, RenderedChart]:
     """Render two clean PNGs and separate proposals from normalized event tables."""
-    if any(type(size) is not int or size <= 0 for size in (style.width, style.height)):
-        raise ValueError("width and height must be positive integer pixel dimensions")
-    if not np.isfinite(style.marker_diameter_pt) or style.marker_diameter_pt <= 0:
-        raise ValueError("marker_diameter_pt must be finite and positive")
     if not 0 < style.alpha <= 1:
         raise ValueError("alpha must be in (0, 1]")
-    starts = case_starts(original)
-    if set(starts.index) != set(modified["case_id"]):
-        raise ValueError("the chart pair must contain the same cases")
+    ax, origin, rows, radius = _setup_pair_axes(original, modified, window, style)
+    canvas = ax.get_figure().canvas
+    renderer = canvas.get_renderer()
     colors = _activity_colors(original, modified, style.palette)
-    origin, end = _time_bounds(original, modified, window)
-    span = _elapsed(pd.DatetimeIndex([end]), origin)[0]
-    limits = (0.0, span) if span else (-0.5, 0.5)
+    original_x = _elapsed(pd.DatetimeIndex(original["timestamp"]), origin)
+    modified_x = _elapsed(pd.DatetimeIndex(modified["timestamp"]), origin)
     threshold = pd.Timedelta(natural_gap_min) if natural_gaps else None
     if threshold is not None and (pd.isna(threshold) or threshold <= pd.Timedelta(0)):
         raise ValueError("natural_gap_min must be a positive duration")
 
+    ax.set_xlabel("UTC", fontsize=8)
+    ax.set_ylabel("Case", fontsize=8)
+    ax.tick_params(labelsize=7)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=5 if style.width >= 600 else 3))
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda tick, _: _utc_tick(origin, tick)))
+    low, high = ax.get_xlim()
+    tick_labels = [
+        label.get_window_extent(renderer)
+        for label in ax.get_xticklabels()
+        if low <= label.get_position()[0] <= high
+    ]
+    if any(first.x1 >= second.x0 for first, second in pairwise(tick_labels)):
+        # Keep the usual ticks unless long timestamps collide on a narrow chart.
+        ax.xaxis.set_major_locator(
+            MaxNLocator(nbins=max(1, round(ax.bbox.width) // (2 * _RIGHT_MARGIN)), min_n_ticks=1)
+        )
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=6, integer=True, min_n_ticks=1))
+    if not rows:
+        ax.set_yticks([])
+
+    def render(
+        frame: pd.DataFrame, x: np.ndarray, injected: Sequence[PatternRegion]
+    ) -> RenderedChart:
+        # Keep all event IDs available to annotate regions with members outside the view.
+        y = frame["case_id"].map(rows).to_numpy(dtype=float, na_value=np.nan)
+        centers = _display_points(ax, x, y)
+        centers[:, 1] = np.rint(centers[:, 1])
+        markers = ax.scatter(
+            centers[:, 0],
+            centers[:, 1],
+            c=frame["activity"].map(colors).tolist(),
+            marker="o",
+            s=style.marker_diameter_pt**2,
+            edgecolors="none",
+            linewidths=0,
+            alpha=style.alpha,
+            clip_on=True,
+            transform=IdentityTransform(),
+            zorder=3,
+        )
+        canvas.draw()
+        proposals = ()
+        if injected or threshold is not None:
+
+            def to_pixel_x(times: pd.DatetimeIndex) -> np.ndarray:
+                seconds = _elapsed(times, origin)
+                return _display_points(ax, seconds, np.zeros_like(seconds))[:, 0]
+
+            proposals = _propose_annotations(
+                frame,
+                injected,
+                centers,
+                to_pixel_x,
+                ax.bbox,
+                radius,
+                canvas.get_width_height()[1],
+                threshold,
+                lambda row: _marker_has_ink(centers[row], radius, ax.bbox, style.alpha),
+            )
+        with BytesIO() as output:
+            Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("RGB").save(
+                output, format="PNG"
+            )
+            png = output.getvalue()
+        markers.remove()
+        return RenderedChart(png, proposals)
+
+    return render(original, original_x, ()), render(modified, modified_x, regions)
+
+
+def _setup_pair_axes(
+    original: pd.DataFrame,
+    modified: pd.DataFrame,
+    window: tuple[str | pd.Timestamp, str | pd.Timestamp] | None,
+    style: ChartStyle,
+) -> tuple[Axes, pd.Timestamp, dict[str, int], float]:
+    if any(type(size) is not int or size <= 0 for size in (style.width, style.height)):
+        raise ValueError("width and height must be positive integer pixel dimensions")
+    if not np.isfinite(style.marker_diameter_pt) or style.marker_diameter_pt <= 0:
+        raise ValueError("marker_diameter_pt must be finite and positive")
+    starts = case_starts(original)
+    if set(starts.index) != set(modified["case_id"]):
+        raise ValueError("the chart pair must contain the same cases")
+    origin, end = _time_bounds(original, modified, window)
+    span = _elapsed(pd.DatetimeIndex([end]), origin)[0]
+    limits = (0.0, span) if span else (-0.5, 0.5)
     figure = Figure(figsize=(style.width / _DPI, style.height / _DPI), dpi=_DPI, facecolor="white")
     canvas = FigureCanvasAgg(figure)
     # Text and ticks have fixed point sizes, so their margins need not scale with the canvas.
     # Allow for long fractional-second ticks and for case numbers above five digits.
     left = max(72, 38 + 8 * len(str(len(starts))))
-    right, bottom, top = 70, 69, 10
+    right, bottom, top = _RIGHT_MARGIN, 69, 10
     plot_width, plot_height = style.width - left - right, style.height - bottom - top
     renderer = canvas.get_renderer()
     radius = renderer.points_to_pixels(style.marker_diameter_pt) / 2
@@ -94,105 +181,48 @@ def render_chart_pair(
     )
     ax.set_xlim(*(_pad_limits(limits, radius + 1, ax.bbox.width) if window is None else limits))
 
-    original_x = _elapsed(pd.DatetimeIndex(original["timestamp"]), origin)
-    modified_x = _elapsed(pd.DatetimeIndex(modified["timestamp"]), origin)
     case_order = starts.index
     if window is not None:
         visible_cases = set()
-        for frame, x in ((original, original_x), (modified, modified_x)):
-            pixels = _display_points(ax, x, np.zeros_like(x))[:, 0]
-            distance = np.maximum(ax.bbox.x0 - pixels, pixels - ax.bbox.x1)
-            visible_cases.update(frame.loc[distance < radius, "case_id"])
+        for frame in (original, modified):
+            x = _elapsed(pd.DatetimeIndex(frame["timestamp"]), origin)
+            centers = _display_points(ax, x, np.zeros_like(x))
+            # Case rows have vertical padding and share the same raster pixel phase.
+            centers[:, 1] = (ax.bbox.y0 + ax.bbox.y1) / 2
+            visible_cases.update(
+                frame.loc[_visible_markers(centers, ax.bbox, radius, style.alpha), "case_id"]
+            )
         case_order = case_order[case_order.isin(visible_cases)]
     rows = {case_id: number for number, case_id in enumerate(case_order, start=1)}
 
     ax.set_ylim(*_pad_limits((0.5, max(len(rows), 1) + 0.5), radius + 1, ax.bbox.height))
-    ax.set_xlabel("UTC", fontsize=8)
-    ax.set_ylabel("Case", fontsize=8)
-    ax.tick_params(labelsize=7)
-    ax.xaxis.set_major_locator(MaxNLocator(nbins=5 if style.width >= 600 else 3))
-    ax.xaxis.set_major_formatter(FuncFormatter(lambda tick, _: _utc_tick(origin, tick)))
-    low, high = ax.get_xlim()
-    tick_labels = [
-        label.get_window_extent(renderer)
-        for label in ax.get_xticklabels()
-        if low <= label.get_position()[0] <= high
-    ]
-    if any(first.x1 >= second.x0 for first, second in pairwise(tick_labels)):
-        # Keep the usual ticks unless long timestamps collide on a narrow chart.
-        ax.xaxis.set_major_locator(
-            MaxNLocator(nbins=max(1, plot_width // (2 * right)), min_n_ticks=1)
-        )
-    ax.yaxis.set_major_locator(MaxNLocator(nbins=6, integer=True, min_n_ticks=1))
-    if not rows:
-        ax.set_yticks([])
-
-    def render(
-        frame: pd.DataFrame, x: np.ndarray, injected: Sequence[PatternRegion]
-    ) -> RenderedChart:
-        # Keep all event IDs available to annotate regions with members outside the view.
-        y = frame["case_id"].map(rows).to_numpy(dtype=float, na_value=np.nan)
-        markers = ax.scatter(
-            x,
-            y,
-            c=frame["activity"].map(colors).tolist(),
-            marker="o",
-            s=style.marker_diameter_pt**2,
-            edgecolors="none",
-            linewidths=0,
-            alpha=style.alpha,
-            clip_on=True,
-            zorder=3,
-        )
-        canvas.draw()
-        proposals = ()
-        if injected or threshold is not None:
-            centers = _display_points(ax, x, y)
-
-            def to_pixel_x(times: pd.DatetimeIndex) -> np.ndarray:
-                seconds = _elapsed(times, origin)
-                return _display_points(ax, seconds, np.zeros_like(seconds))[:, 0]
-
-            proposals = _propose_annotations(
-                frame,
-                injected,
-                centers,
-                to_pixel_x,
-                ax.bbox,
-                radius,
-                canvas.get_width_height()[1],
-                threshold,
-                lambda row: _marker_has_ink(markers, row, centers[row], radius, ax.bbox),
-            )
-        with BytesIO() as output:
-            Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("RGB").save(
-                output, format="PNG"
-            )
-            png = output.getvalue()
-        markers.remove()
-        return RenderedChart(png, proposals)
-
-    return render(original, original_x, ()), render(modified, modified_x, regions)
+    return ax, origin, rows, radius
 
 
-def _marker_has_ink(
-    markers: PathCollection, row: int, center: np.ndarray, radius: float, plot: Bbox
-) -> bool:
-    # Let Agg quantize the same marker and clip on a transparent tile at the original pixel phase.
+def _visible_markers(centers: np.ndarray, plot: Bbox, radius: float, alpha: float) -> np.ndarray:
+    x = centers[:, 0]
+    distance = np.maximum(plot.x0 - x, x - plot.x1)
+    visible = np.isfinite(centers[:, 1]) & (distance < radius)
+    # A full pixel is guaranteed only when the disk covers its farthest corner
+    # and the full-coverage alpha can be represented in the 8-bit raster.
+    needs_raster = (distance >= -radius) | (radius < sqrt(2)) | (alpha < 1 / 255)
+    for row in np.flatnonzero(visible & needs_raster):
+        visible[row] = _marker_has_ink(centers[row], radius, plot, alpha)
+    return visible
+
+
+def _marker_has_ink(center: np.ndarray, radius: float, plot: Bbox, alpha: float) -> bool:
+    # Use the same whole-pixel y phase as the scatter, independent of the case row.
     x, y = center
+    y = np.rint(y)
     left, bottom = floor(x - radius), floor(y - radius)
-    width, height = ceil(x + radius) - left, ceil(y + radius) - bottom
-    tile = RendererAgg(width, height, markers.get_figure().dpi)
-    marker = copy(markers)
-    marker.stale_callback = None
-    marker.set_offsets(markers.get_offsets()[[row]])
-    colors = markers.get_facecolors()
-    marker.set_facecolor(colors[row % len(colors)])
-    marker.set_offset_transform(
-        markers.get_offset_transform() + Affine2D().translate(-left, -bottom)
-    )
-    marker.set_clip_box(plot.translated(-left, -bottom))
-    marker.draw(tile)
+    tile = RendererAgg(ceil(x + radius) - left, ceil(y + radius) - bottom, _DPI)
+    gc = tile.new_gc()
+    gc.set_clip_rectangle(plot.translated(-left, -bottom))
+    gc.set_linewidth(0)
+    gc.set_antialiased(rcParams["patch.antialiased"])
+    transform = Affine2D().scale(radius).translate(x - left, y - bottom)
+    tile.draw_path(gc, Path.unit_circle(), transform, (0, 0, 0, alpha))
     return bool(np.asarray(tile.buffer_rgba())[..., 3].any())
 
 

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from io import BytesIO
 
 import pandas as pd
@@ -8,7 +9,7 @@ from PIL import Image
 from dotted_charts.data.dataset import load_dataset, write_dataset
 from dotted_charts.data.event_logs import load_event_log
 from dotted_charts.data.generate import generate_charts
-from dotted_charts.data.patterns import TemporalGap
+from dotted_charts.data.patterns import Outlier, TemporalGap
 from dotted_charts.rendering.charts import ChartStyle
 
 
@@ -140,3 +141,55 @@ def test_temporal_gap_injection_window_is_recorded_in_effective_provenance(tmp_p
     ]
     cutoff = pd.Timestamp(step["cutoff"])
     assert pd.Timestamp(window[0]) <= cutoff < pd.Timestamp(window[1])
+
+
+@pytest.mark.parametrize("explicit_window", [False, True])
+def test_outlier_fallback_records_placement_and_renders_a_visible_marker(tmp_path, explicit_window):
+    source = tmp_path / "source.csv"
+    source.write_text(
+        "case_id,activity,timestamp\n"
+        "a,start,2025-01-01T10:00:00Z\n"
+        "a,work,2025-01-01T10:00:01Z\n"
+        "a,work,2025-01-01T10:00:09Z\n"
+        "a,finish,2025-01-01T10:00:10Z\n"
+    )
+    log = load_event_log(source, source_group="demo")
+    window = ("2025-01-01T10:00:00+00:00", "2025-01-01T10:00:30+00:00") if explicit_window else None
+    options = dict(
+        generation_id="outlier-01",
+        source_ref="source-01",
+        git_commit="a" * 40,
+        seed=7,
+        style=ChartStyle(width=420, height=240),
+        window=window,
+    )
+    group, pngs = generate_charts(log, recipe=[Outlier(2, "20s")], **options)
+    root = tmp_path / "dataset"
+    write_dataset(root, [(group, pngs)], splits={"demo": "train"})
+    (loaded,) = load_dataset(root).groups
+    assert loaded == group
+    assert group.provenance.window == window
+    assert "scipy" in group.provenance.software
+    (step,) = group.provenance.recipe
+    assert step["placement"] == "fallback"
+    assert step["target"] == "2025-01-01T10:00:30+00:00"
+    assert step["event_row"] == 3
+    assert group.charts[0].proposals == ()
+    (proposal,) = group.charts[1].proposals
+    assert proposal.kind == "outlier" and proposal.bbox is not None
+    assert ("clipped" in proposal.issues) == explicit_window
+
+    replay = [Outlier(step["min_distance_ratio"], step["offset"])]
+    assert generate_charts(log, recipe=replay, case_ids=["a"], **options) == (group, pngs)
+
+    old_step = {
+        "kind": "outlier",
+        "moved_count": 1,
+        "delay": "PT20S",
+        "min_distance": "PT1S",
+        "neighbor_cases": 1,
+        "event_row": 3,
+    }
+    legacy = replace(group, provenance=replace(group.provenance, recipe=(old_step,)))
+    with pytest.raises(ValueError, match="invalid effective recipe fields"):
+        write_dataset(tmp_path / "legacy", [(legacy, pngs)], splits={"demo": "train"})
