@@ -296,7 +296,7 @@ def test_injected_cluster_round_trips_from_recipe_to_review(tmp_path):
 
     start = datetime(2025, 1, 1, tzinfo=UTC)
     rows = ["case_id,activity,timestamp"]
-    for case in range(32):
+    for case in range(100):
         for second in (case, 2400 + case, 2500 + case):
             rows.append(f"{case},work,{(start + timedelta(seconds=second)).isoformat()}")
     (tmp_path / "source.csv").write_text("\n".join(rows))
@@ -311,7 +311,7 @@ def test_injected_cluster_round_trips_from_recipe_to_review(tmp_path):
                         "generation_id": "cluster",
                         "seed": 42,
                         "window": [start.isoformat(), (start + timedelta(minutes=30)).isoformat()],
-                        "recipe": [{"kind": "cluster"}],
+                        "recipe": [{"kind": "cluster", "min_points": 30, "min_cases": 8}],
                     }
                 ],
                 "splits": {"demo": "train"},
@@ -325,7 +325,9 @@ def test_injected_cluster_round_trips_from_recipe_to_review(tmp_path):
     (group,) = loaded.groups
     (step,) = group.provenance.recipe
     assert step["kind"] == "cluster"
-    assert step["moved_count"] == len(step["moves"]) >= 7
+    assert (step["min_points"], step["min_cases"]) == (30, 8)
+    assert step["moved_count"] == len(step["moves"]) >= 30
+    assert len({move["event_row"] // 3 for move in step["moves"]}) >= 8
     assert len({move["event_row"] for move in step["moves"]}) == len(step["moves"])
     assert all(
         start < datetime.fromisoformat(move["target"]) < start + timedelta(minutes=30)
@@ -346,7 +348,14 @@ def test_injected_cluster_round_trips_from_recipe_to_review(tmp_path):
 
     manifest = candidate / "charts.jsonl"
     record = json.loads(manifest.read_text())
-    moves = record["provenance"]["recipe"][0]["moves"]
+    stored_step = record["provenance"]["recipe"][0]
+    stored_step["min_cases"] = stored_step["moved_count"] + 1
+    manifest.write_text(json.dumps(record) + "\n")
+    with pytest.raises(ValueError, match="cluster min_cases"):
+        load_dataset(candidate)
+
+    stored_step["min_cases"] = 8
+    moves = stored_step["moves"]
     moves[1]["event_row"] = moves[0]["event_row"]
     manifest.write_text(json.dumps(record) + "\n")
     with pytest.raises(ValueError, match="duplicate cluster event row"):

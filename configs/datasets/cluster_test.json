@@ -1,3 +1,4 @@
+
 {
   "sources": {
     "bpic2012": {
@@ -11,14 +12,8 @@
       "generation_id": "cluster-6h-seed-12",
       "seed": 12,
       "case_count": 100,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T14:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T14:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-17T14:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-17T14:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.8
       },
@@ -33,20 +28,16 @@
       "generation_id": "cluster-6h-seed-17",
       "seed": 17,
       "case_count": 100,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T14:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T14:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-17T14:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-17T14:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.8
       },
       "recipe": [
         {
-          "kind": "cluster"
+          "kind": "cluster",
+          "min_points": 20,
+          "min_cases": 5
         }
       ]
     },
@@ -55,20 +46,16 @@
       "generation_id": "cluster-6h-seed-31",
       "seed": 31,
       "case_count": 100,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T14:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T14:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-17T14:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-17T14:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.8
       },
       "recipe": [
         {
-          "kind": "cluster"
+          "kind": "cluster",
+          "min_points": 30,
+          "min_cases": 8
         }
       ]
     },
@@ -77,20 +64,16 @@
       "generation_id": "cluster-6h-seed-54",
       "seed": 54,
       "case_count": 100,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T14:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T14:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-17T14:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-17T14:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.8
       },
       "recipe": [
         {
-          "kind": "cluster"
+          "kind": "cluster",
+          "min_points": 40,
+          "min_cases": 10
         }
       ]
     },
@@ -99,14 +82,8 @@
       "generation_id": "cluster-24h-seed-2",
       "seed": 2,
       "case_count": 250,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-18T08:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-18T08:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-18T08:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-18T08:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.5
       },
@@ -121,20 +98,16 @@
       "generation_id": "cluster-24h-seed-12",
       "seed": 12,
       "case_count": 250,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-18T08:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-18T08:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-18T08:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-18T08:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.5
       },
       "recipe": [
         {
-          "kind": "cluster"
+          "kind": "cluster",
+          "min_points": 30,
+          "min_cases": 8
         }
       ]
     },
@@ -143,20 +116,16 @@
       "generation_id": "cluster-24h-seed-54",
       "seed": 54,
       "case_count": 250,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-18T08:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-18T08:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-18T08:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-18T08:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.5
       },
       "recipe": [
         {
-          "kind": "cluster"
+          "kind": "cluster",
+          "min_points": 45,
+          "min_cases": 12
         }
       ]
     },
@@ -165,20 +134,16 @@
       "generation_id": "cluster-24h-seed-76",
       "seed": 76,
       "case_count": 250,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-18T08:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-18T08:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-18T08:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-18T08:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.5
       },
       "recipe": [
         {
-          "kind": "cluster"
+          "kind": "cluster",
+          "min_points": 60,
+          "min_cases": 16
         }
       ]
     },
@@ -187,14 +152,8 @@
       "generation_id": "cluster-72h-seed-2",
       "seed": 2,
       "case_count": 500,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-20T08:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-20T08:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-20T08:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-20T08:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.0
       },
@@ -209,20 +168,16 @@
       "generation_id": "cluster-72h-seed-12",
       "seed": 12,
       "case_count": 500,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-20T08:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-20T08:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-20T08:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-20T08:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.0
       },
       "recipe": [
         {
-          "kind": "cluster"
+          "kind": "cluster",
+          "min_points": 40,
+          "min_cases": 10
         }
       ]
     },
@@ -231,20 +186,16 @@
       "generation_id": "cluster-72h-seed-42",
       "seed": 42,
       "case_count": 500,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-20T08:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-20T08:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-20T08:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-20T08:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.0
       },
       "recipe": [
         {
-          "kind": "cluster"
+          "kind": "cluster",
+          "min_points": 60,
+          "min_cases": 15
         }
       ]
     },
@@ -253,20 +204,16 @@
       "generation_id": "cluster-72h-seed-54",
       "seed": 54,
       "case_count": 500,
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-20T08:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-20T08:00:00Z"
-      ],
+      "case_event_window": ["2011-10-17T08:00:00Z", "2011-10-20T08:00:00Z"],
+      "window": ["2011-10-17T08:00:00Z", "2011-10-20T08:00:00Z"],
       "style": {
         "marker_diameter_pt": 1.0
       },
       "recipe": [
         {
-          "kind": "cluster"
+          "kind": "cluster",
+          "min_points": 80,
+          "min_cases": 20
         }
       ]
     }

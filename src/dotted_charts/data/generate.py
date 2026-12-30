@@ -114,6 +114,10 @@ def generate_charts(
                     for row, target in applied.cluster_moves
                 ],
             }
+            if step.min_points is not None:
+                record["min_points"] = step.min_points
+            if step.min_cases is not None:
+                record["min_cases"] = step.min_cases
         else:
             record = {
                 "kind": "outlier",

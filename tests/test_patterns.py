@@ -1,3 +1,4 @@
+from dataclasses import replace
 from io import BytesIO
 
 import pandas as pd
@@ -104,6 +105,66 @@ def test_infeasible_cluster_reports_its_recipe_step():
     events = _events(*((str(case), str(case), case) for case in range(30)))
     with pytest.raises(ValueError, match="Injection step 1.*cluster"):
         inject_patterns(events, [Cluster()], seed=4)
+
+
+@pytest.mark.parametrize(
+    ("parameter", "value"),
+    [("min_points", 0), ("min_points", True), ("min_cases", -1), ("min_cases", 1.5)],
+)
+def test_cluster_minima_must_be_positive_integers(parameter, value):
+    events = _events(("a", "a0", 0), ("a", "a1", 1))
+    with pytest.raises(ValueError, match=rf"Injection step 1.*{parameter}.*positive integer"):
+        inject_patterns(events, [Cluster(**{parameter: value})], seed=4)
+
+
+@pytest.mark.parametrize("step", [Cluster(min_points=65), Cluster(min_cases=33)])
+def test_cluster_fails_when_the_available_events_cannot_meet_its_minimum(step):
+    events = _events(
+        *(
+            (str(case), f"{case}-{index}", second)
+            for case in range(32)
+            for index, second in enumerate((case, 2400 + case, 2500 + case))
+        )
+    )
+    with pytest.raises(ValueError, match="Injection step 1.*too few movable events"):
+        inject_patterns(events, [step], seed=42, window=(_at(0), _at(1800)))
+
+
+@pytest.mark.parametrize(
+    ("step", "visible_fraction"),
+    [(Cluster(min_points=30), 0.50), (Cluster(min_cases=12), 0.55)],
+)
+def test_final_cluster_enforces_configured_minimum_after_a_partial_displacement(
+    step, visible_fraction
+):
+    events = _events(
+        *(
+            (str(case), f"{case}-{index}", second)
+            for case in range(100)
+            for index, second in enumerate((case, 2400 + case, 2500 + case))
+        )
+    )
+    window = (_at(0), _at(1800))
+    original = inject_patterns(events, [step], seed=42, window=window)
+    (cluster,) = original.regions
+    moved = original.modified.loc[original.modified.event_id.isin(cluster.event_ids)]
+    assert len(moved) > (step.min_points or 0)
+    assert moved.case_id.nunique() > (step.min_cases or 0)
+    cutoff = moved.timestamp.sort_values().iloc[int(len(moved) * visible_fraction)]
+
+    changed = inject_patterns(events, [step, TemporalGap("1800s", cutoff)], seed=42, window=window)
+    assert all(region.kind != "cluster" for region in changed.regions)
+    assert any(item.step == 1 for item in changed.invalidated)
+    _, without_limits = render_chart_pair(
+        events, changed.modified, regions=[replace(cluster, cluster=None)], window=window
+    )
+    _, with_limits = render_chart_pair(events, changed.modified, regions=[cluster], window=window)
+    assert any(
+        proposal.kind == "cluster" and proposal.bbox for proposal in without_limits.proposals
+    )
+    assert not any(
+        proposal.kind == "cluster" and proposal.bbox for proposal in with_limits.proposals
+    )
 
 
 def test_final_cluster_survives_an_unrelated_gap_but_not_displacement_out_of_view():

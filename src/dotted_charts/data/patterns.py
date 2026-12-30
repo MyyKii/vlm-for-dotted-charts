@@ -57,6 +57,9 @@ class Outlier:
 class Cluster:
     """Construct a compact point cloud in the visible chart."""
 
+    min_points: int | None = None
+    min_cases: int | None = None
+
 
 InjectionStep = TemporalGap | Batching | Cluster | Outlier
 
@@ -78,6 +81,7 @@ class PatternRegion:
     end: pd.Timestamp
     event_ids: tuple[str, ...]
     steps: tuple[int, ...]
+    cluster: Cluster | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +126,7 @@ class _Outlier:
 @dataclass(frozen=True)
 class _Cluster:
     rows: np.ndarray
+    parameters: Cluster
 
 
 def inject_patterns(
@@ -189,10 +194,10 @@ def inject_patterns(
                 )
             elif isinstance(step, Cluster):
                 rows, targets = _inject_cluster(
-                    original, times, traces, unit, chart_window, style, step_rng
+                    original, times, traces, step, unit, chart_window, style, step_rng
                 )
                 times[rows] = targets
-                pending.append(_Cluster(rows))
+                pending.append(_Cluster(rows, step))
                 applied.append(
                     AppliedInjection(
                         step,
@@ -237,7 +242,9 @@ def inject_patterns(
         if outliers:
             final_isolation = _final_outlier_isolation(outliers, points, visible, 2 * radius)
         final_clusters = {
-            step: _cluster_members(points, visible, pattern.rows, plot, radius)
+            step: _cluster_members(
+                points, visible, pattern.rows, plot, radius, cases, pattern.parameters
+            )
             for step, pattern in clusters.items()
         }
     regions, invalidated = _final_regions(
@@ -306,6 +313,9 @@ def _prepare_recipe(
     for step_number, step in enumerate(recipe, start=1):
         try:
             if isinstance(step, Cluster):
+                for name, value in (("min_points", step.min_points), ("min_cases", step.min_cases)):
+                    if value is not None and (type(value) is not int or value < 1):
+                        raise ValueError(f"cluster {name} must be a positive integer")
                 steps.append(step)
                 continue
             if not isinstance(step, (TemporalGap, Batching, Outlier)):
@@ -744,6 +754,7 @@ def _inject_cluster(
     original: pd.DataFrame,
     times: np.ndarray,
     traces: tuple[slice, ...],
+    step: Cluster,
     unit: str,
     window: TimeWindow | None,
     style: ChartStyle,
@@ -760,9 +771,10 @@ def _inject_cluster(
     points = _display_points(ax, x, y)
     visible = _visible_markers(points, ax.bbox, marker_radius, style.alpha)
     plot = ax.bbox
-    minimum = _cluster_minimum(int(visible.sum()), plot)
+    minimum = max(_cluster_minimum(int(visible.sum()), plot), step.min_points or 0)
+    min_cases = max(3, step.min_cases or 0)
     capacity = np.array([trace.stop - trace.start - 1 for trace in traces])
-    if (capacity > 0).sum() < 3 or capacity.sum() < minimum:
+    if (capacity > 0).sum() < min_cases or capacity.sum() < minimum:
         raise ValueError("cluster has too few movable events across neighboring cases")
 
     # Give offscreen cases a provisional height between their visible neighbors.
@@ -779,7 +791,8 @@ def _inject_cluster(
         levels = plot.y0 + (indices + 0.5) * pitch
 
     short_side = min(plot.width, plot.height)
-    rows_needed = minimum / max(1, np.median(capacity))
+    # Leave room for the sampled ellipse to skip rows and still meet the case floor.
+    rows_needed = max(minimum / max(1, np.median(capacity)), 0.75 * (step.min_cases or 0))
     base_radius = min(
         0.20 * short_side,
         max(max(2.8, rows_needed) * pitch, 10 * marker_radius, 0.027 * short_side),
@@ -791,6 +804,7 @@ def _inject_cluster(
     seconds_low, seconds_high = ax.get_xlim()
     ticks_per_pixel = (seconds_high - seconds_low) * ticks_per_second / plot.width
     starts = times[first_rows]
+    cases = original["case_id"].to_numpy()
 
     for _ in range(24):
         y_radius = min(0.22 * short_side, base_radius * rng.uniform(0.85, 1.30))
@@ -805,11 +819,13 @@ def _inject_cluster(
         widths = np.rint(chords * ticks_per_pixel)
         slots = np.minimum(capacity, np.floor(chords / max(1, marker_radius)).astype(int))
         slots[(starts > center_tick) & ((starts - center_tick) >= widths)] = 0
-        if slots.sum() < minimum:
+        if slots.sum() < minimum or (
+            step.min_cases is not None and np.count_nonzero(slots) < min_cases
+        ):
             continue
         pool = np.repeat(indices, slots)
         weights = np.repeat(chords / np.maximum(1, slots), slots)
-        count = min(len(pool), ceil(minimum * rng.uniform(1.25, 1.85)))
+        count = min(len(pool), ceil(max(minimum, min_cases) * rng.uniform(1.25, 1.85)))
         picked = rng.choice(len(pool), size=count, replace=False, p=weights / weights.sum())
         per_case = np.bincount(pool[picked], minlength=len(traces))
         moves = {}
@@ -847,9 +863,9 @@ def _inject_cluster(
         trial_points, trial_visible, radius, trial_plot = _visible_plot_points(
             original, candidate, window, style
         )
-        if len(_cluster_members(trial_points, trial_visible, rows, trial_plot, radius)) == len(
-            rows
-        ):
+        if len(
+            _cluster_members(trial_points, trial_visible, rows, trial_plot, radius, cases, step)
+        ) == len(rows):
             return rows, targets
     raise ValueError(
         "cluster could not place a compact visible group with sufficient density contrast"
@@ -954,10 +970,13 @@ def _final_regions(
                         _timestamp(int(times[rows].max()), unit),
                         tuple(sorted(event_ids[rows])),
                         (step,),
+                        pattern.parameters if pattern.parameters != Cluster() else None,
                     )
                 reason = (
                     "cluster is no longer a visible compact group with sufficient density contrast"
                 )
+                if pattern.parameters != Cluster():
+                    reason += " and the configured minimum counts"
             else:
                 row = pattern.row
                 target = int(times[row])
@@ -973,7 +992,20 @@ def _final_regions(
             else:
                 key = (region.kind, region.start, region.end, region.event_ids)
                 if key in instances:
-                    region = replace(region, steps=(*instances[key].steps, step))
+                    previous = instances[key]
+                    limits = region.cluster or previous.cluster
+                    if region.cluster is not None and previous.cluster is not None:
+                        limits = Cluster(
+                            min_points=max(
+                                region.cluster.min_points or 0, previous.cluster.min_points or 0
+                            )
+                            or None,
+                            min_cases=max(
+                                region.cluster.min_cases or 0, previous.cluster.min_cases or 0
+                            )
+                            or None,
+                        )
+                    region = replace(region, steps=(*previous.steps, step), cluster=limits)
                 instances[key] = region
             continue
         gap = pattern

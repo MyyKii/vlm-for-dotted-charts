@@ -601,7 +601,7 @@ def _validate_step(step: dict) -> None:
         position = "center"
     elif kind == "cluster":
         fields = common | {"moves", "target_unit"}
-        optional.clear()
+        optional = {"min_points", "min_cases"}
     elif kind == "outlier":
         fields = common | {
             "min_distance_ratio",
@@ -629,6 +629,9 @@ def _validate_step(step: dict) -> None:
             raise ValueError("invalid effective batch jitter")
     elif kind == "cluster":
         moves, unit = step["moves"], step["target_unit"]
+        for field in ("min_points", "min_cases"):
+            if field in step and (type(step[field]) is not int or not 1 <= step[field] <= moved):
+                raise ValueError(f"invalid effective cluster {field}")
         if (
             not isinstance(moves, list)
             or moved != len(moves)

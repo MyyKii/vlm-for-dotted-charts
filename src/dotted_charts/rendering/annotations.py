@@ -17,7 +17,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial.distance import cdist
 
 if TYPE_CHECKING:
-    from dotted_charts.data.patterns import PatternKind, PatternRegion
+    from dotted_charts.data.patterns import Cluster, PatternKind, PatternRegion
 
 Box = tuple[int, int, int, int]
 _MIN_CLUSTER_POINTS = 7
@@ -111,7 +111,15 @@ def _propose_annotations(
                 continue
             if region.kind == "cluster":
                 assert marker_visibility is not None
-                members = _cluster_members(centers, marker_visibility, rows, plot, radius)
+                members = _cluster_members(
+                    centers,
+                    marker_visibility,
+                    rows,
+                    plot,
+                    radius,
+                    events["case_id"].to_numpy(),
+                    region.cluster,
+                )
                 if len(members):
                     left, bottom = centers[members].min(axis=0) - radius
                     right, top = centers[members].max(axis=0) + radius
@@ -191,11 +199,19 @@ def _cluster_minimum(visible_count: int, plot: Bbox) -> int:
 
 
 def _cluster_members(
-    centers: np.ndarray, visible: np.ndarray, rows: np.ndarray, plot: Bbox, radius: float
+    centers: np.ndarray,
+    visible: np.ndarray,
+    rows: np.ndarray,
+    plot: Bbox,
+    radius: float,
+    cases: np.ndarray,
+    cluster: Cluster | None,
 ) -> np.ndarray:
     """Check a proposed group of moved events in raster space."""
     rows = np.sort(rows[visible[rows]])
     minimum = _cluster_minimum(int(visible.sum()), plot)
+    if cluster is not None and cluster.min_points is not None:
+        minimum = max(minimum, cluster.min_points)
     if len(rows) < minimum:
         return rows[:0]
 
@@ -221,6 +237,9 @@ def _cluster_members(
     count = sizes[main]
     if count < minimum or count < 0.75 * member_mask.sum():
         return rows[:0]
+    if cluster is not None and cluster.min_cases is not None:
+        if len(set(cases[rows[member_mask]])) < cluster.min_cases:
+            return rows[:0]
 
     group = points[member_mask]
     low, high = group.min(axis=0), group.max(axis=0)
