@@ -1,7 +1,6 @@
 """Model-independent predictions, output validity, and JSONL persistence."""
 
 import json
-import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -10,9 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, get_args
 
-from dotted_charts.data.dataset import Split
+from dotted_charts.data.dataset import HFRevision, Split, _check_hash
 from dotted_charts.data.patterns import PATTERN_KINDS, PatternKind
-from dotted_charts.data.samples import Sample, index_samples
+from dotted_charts.data.samples import DataReference, Sample, index_samples
 from dotted_charts.models.image_space import XYXY
 
 PredictionStatus = Literal["valid", "partial", "invalid"]
@@ -78,26 +77,34 @@ class ChartPrediction:
 
 @dataclass(frozen=True)
 class RunMetadata:
-    """Provenance stored once beside the predictions, with no HF SHA for local tests."""
+    """Provenance stored once beside the predictions."""
 
     run_id: str
     model_id: str
     model_revision: str
-    dataset_revision: str | None
+    code_commit: str
+    effective_config: dict[str, object]
     split: Split
     protocol_ref: str
+    data_refs: dict[Split, DataReference]
 
     def __post_init__(self) -> None:
         for field in ("run_id", "model_id", "model_revision", "protocol_ref"):
             reference = getattr(self, field)
             if not isinstance(reference, str) or not reference.strip():
                 raise ValueError(f"Expected a nonblank {field}")
+        _check_hash(self.code_commit, 40, "code commit")
+        if not isinstance(self.effective_config, dict):
+            raise ValueError("Expected an effective run configuration")
         if self.split not in get_args(Split):
             raise ValueError(f"Unknown split: {self.split!r}")
-        if self.dataset_revision is not None and not re.fullmatch(
-            r"[0-9a-f]{40}", self.dataset_revision
+        if not isinstance(self.data_refs, dict) or any(
+            split not in get_args(Split) or not isinstance(reference, DataReference)
+            for split, reference in self.data_refs.items()
         ):
-            raise ValueError("Expected an HF release commit SHA")
+            raise ValueError("Expected HF and Git data references keyed by split")
+        if self.data_refs and self.split not in self.data_refs:
+            raise ValueError(f"Missing data reference for run split {self.split!r}")
 
 
 def _parse_prediction(record: object) -> Prediction:
@@ -181,6 +188,15 @@ def read_run_metadata(path: Path) -> RunMetadata:
     """Read the run provenance alongside the stored model predictions."""
     try:
         record = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_keys)
+        if not isinstance(record, dict):
+            raise ValueError("Expected a run metadata object")
+        refs = record.get("data_refs")
+        if not isinstance(refs, dict):
+            raise ValueError("Expected a mapping of data references")
+        for split, entry in refs.items():
+            if not isinstance(entry, dict) or not isinstance(entry.get("hf"), dict):
+                raise ValueError(f"Expected an HF and Git data reference for {split!r}")
+            refs[split] = DataReference(**{**entry, "hf": HFRevision(**entry["hf"])})
         return RunMetadata(**record)
     except (TypeError, ValueError) as error:
         raise ValueError(f"{path.name}: {error}") from error

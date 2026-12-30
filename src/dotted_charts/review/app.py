@@ -7,19 +7,19 @@ from base64 import b64encode
 from pathlib import Path
 
 import gradio as gr
+from huggingface_hub.errors import HfHubHTTPError
 
 from dotted_charts.data.dataset import (
     ChartGroup,
     Dataset,
-    Review,
-    download_dataset,
+    dataset_repo_id,
     load_dataset,
-    load_review_pool,
+    load_hf_dataset,
     read_chart_png,
-    save_group_reviews,
 )
 from dotted_charts.rendering.annotations import PATTERN_COLORS
 from dotted_charts.review.annotations import make_review, open_annotations
+from dotted_charts.review.store import REVIEW_PATH, Review, load_review_pool, save_group_reviews
 
 _ROLES = {"original": "Original", "modified": "Modified", "control": "Control"}
 _TEMPLATE = """
@@ -191,51 +191,48 @@ def next_open_group(groups: tuple[ChartGroup, ...], reviews: dict[str, Review], 
     return start % len(groups)
 
 
-def create_app(dataset: Dataset, directory: Path, reviewer: str) -> gr.Blocks:
+def create_app(dataset: Dataset, review_path: Path, reviewer: str) -> gr.Blocks:
     """Load one validated dataset into a local pair-review workspace."""
-    load_review_pool(dataset, directory)
     groups = dataset.groups
     total = sum(len(group.charts) for group in groups)
 
     def charts_at(index):
         return sorted(groups[index].charts, key=lambda chart: chart.role == "modified")
 
-    def view(index, reviews, serial=0):
+    def view(index, reviews, serial=0, *, include_images=True):
         charts = []
         for chart in charts_at(index):
             saved = reviews.get(chart.id)
-            png = b64encode(read_chart_png(dataset, chart)).decode("ascii")
-            charts.append(
-                {
-                    "id": chart.id,
-                    "role": _ROLES[chart.role],
-                    "width": chart.width,
-                    "height": chart.height,
-                    "image": f"data:image/png;base64,{png}",
-                    "decision": saved.decision if saved else "",
-                    "reviewer": saved.reviewer if saved else "",
-                    "annotations": open_annotations(chart, saved),
-                }
-            )
-        included = sum(review.decision == "approved" for review in reviews.values())
-        return json.dumps(
-            {
-                "serial": serial,
-                "index": index,
-                "groups": len(groups),
-                "total": total,
-                "completed": len(reviews),
-                "approved": included,
-                "excluded": len(reviews) - included,
-                "charts": charts,
-                "colors": PATTERN_COLORS,
+            card = {
+                "id": chart.id,
+                "role": _ROLES[chart.role],
+                "width": chart.width,
+                "height": chart.height,
+                "decision": saved.decision if saved else "",
+                "reviewer": saved.reviewer if saved else "",
+                "annotations": open_annotations(chart, saved),
             }
-        )
+            if include_images:
+                png = b64encode(read_chart_png(dataset, chart)).decode("ascii")
+                card["image"] = f"data:image/png;base64,{png}"
+            charts.append(card)
+        included = sum(review.decision == "approved" for review in reviews.values())
+        return {
+            "serial": serial,
+            "index": index,
+            "groups": len(groups),
+            "total": total,
+            "completed": len(reviews),
+            "approved": included,
+            "excluded": len(reviews) - included,
+            "charts": charts,
+            "colors": PATTERN_COLORS,
+        }
 
     def load():
-        reviews = load_review_pool(dataset, directory)
+        reviews = load_review_pool(dataset, review_path)
         index = next_open_group(groups, reviews, 0)
-        return (index, reviews), view(index, reviews)
+        return (index, reviews), json.dumps(view(index, reviews))
 
     def request(session, event: gr.EventData):
         if session is None:
@@ -251,25 +248,35 @@ def create_app(dataset: Dataset, directory: Path, reviewer: str) -> gr.Blocks:
                 if not isinstance(drafts, list) or len(drafts) != len(charts):
                     raise ValueError("Der Entwurf muss jeden Chart der Gruppe enthalten.")
                 records = [
-                    make_review(chart, dataset.revision, reviewer, draft, reviews.get(chart.id))
+                    make_review(chart, reviewer, draft, reviews.get(chart.id))
                     for chart, draft in zip(charts, drafts, strict=True)
                 ]
                 reviews = save_group_reviews(
-                    dataset, directory, groups[index], records, previous=reviews
+                    dataset, review_path, groups[index], records, previous=reviews
                 )
-                if len(reviews) < total:
-                    index = next_open_group(groups, reviews, index + 1)
             elif event.action in ("previous", "next"):
                 target = index + (-1 if event.action == "previous" else 1)
                 if not 0 <= target < len(groups):
                     raise ValueError("Diese Chart-Gruppe ist nicht verfügbar.")
-                reviews = load_review_pool(dataset, directory)
-                index = target
+                reviews = load_review_pool(dataset, review_path)
+                return (target, reviews), json.dumps(view(target, reviews, serial))
             else:
                 raise ValueError("Ungültige Review-Aktion.")
-            return (index, reviews), view(index, reviews, serial)
-        except (AttributeError, OSError, ValueError) as error:
+        except (AttributeError, OSError, ValueError, HfHubHTTPError) as error:
             return session, json.dumps({"error": str(error), "serial": serial})
+
+        # Saving succeeded. A missing next image must leave the saved pair on screen.
+        if len(reviews) < total:
+            target = next_open_group(groups, reviews, index + 1)
+            try:
+                return (target, reviews), json.dumps(view(target, reviews, serial))
+            except (OSError, ValueError, HfHubHTTPError) as error:
+                saved = view(index, reviews, serial, include_images=False)
+                saved["navigation_error"] = (
+                    f"Review gespeichert. Nächste Gruppe konnte nicht geladen werden. {error}"
+                )
+                return (index, reviews), json.dumps(saved)
+        return (index, reviews), json.dumps(view(index, reviews, serial, include_images=False))
 
     with gr.Blocks(title="Dotted Charts Review", fill_width=True, analytics_enabled=False) as app:
         session = gr.State()
@@ -290,26 +297,31 @@ def create_app(dataset: Dataset, directory: Path, reviewer: str) -> gr.Blocks:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Dotted Charts lokal prüfen")
-    parser.add_argument(
-        "--dataset", required=True, type=Path, help="Lokaler Ordner oder Downloadziel"
-    )
-    parser.add_argument("--revision", help="HF-Commit-SHA oder lokale Inhaltsreferenz")
-    parser.add_argument("--repo", help="Optionales HF-Dataset für den Download dieser Revision")
-    parser.add_argument("--reviews-dir", required=True, type=Path, help="Ordner mit reviews.jsonl")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--dataset", type=Path, help="Lokales Entwicklungsdataset")
+    source.add_argument("--repo", help="HF-Dataset abweichend von configs/huggingface.json")
+    parser.add_argument("--revision", help="Konkrete HF-Commit-SHA")
+    parser.add_argument("--offline", action="store_true", help="Nur aus dem HF-Cache lesen")
+    parser.add_argument("--reviews", type=Path, help="Pfad zur Review-JSONL-Datei")
     parser.add_argument("--port", type=int, default=7860)
     args = parser.parse_args()
-    if args.repo and not args.revision:
-        parser.error("--repo requires --revision with a full Hugging Face commit SHA")
+    if args.dataset is not None and (args.revision is not None or args.offline):
+        parser.error("--revision and --offline apply to Hugging Face datasets")
+    if args.offline and args.revision is None:
+        parser.error("--offline requires --revision")
 
     try:
         reviewer = reviewer_name(Path.cwd())
-        dataset = (
-            download_dataset(args.repo, args.dataset, revision=args.revision)
-            if args.repo
-            else load_dataset(args.dataset, revision=args.revision)
-        )
-        app = create_app(dataset, args.reviews_dir, reviewer)
-    except (OSError, ValueError) as error:
+        if args.dataset is not None:
+            dataset = load_dataset(args.dataset)
+            review_path = args.reviews or args.dataset / REVIEW_PATH.name
+        else:
+            dataset = load_hf_dataset(
+                dataset_repo_id(args.repo), revision=args.revision, local_files_only=args.offline
+            )
+            review_path = args.reviews or REVIEW_PATH
+        app = create_app(dataset, review_path, reviewer)
+    except (OSError, ValueError, HfHubHTTPError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
     app.launch(
         server_name="127.0.0.1",

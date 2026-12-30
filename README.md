@@ -24,9 +24,12 @@ flowchart TD
     A["Event logs (CSV / XES / XES.GZ)"] --> B["Loading and preprocessing"]
     B --> C["Pattern injection"]
     C --> D["Chart rendering and annotation proposals"]
-    D --> E["Private Hugging Face dataset"]
+    D --> LOCAL["Local dataset"]
+    LOCAL -->|Explicit upload| E["Private Hugging Face dataset"]
     E --> F["Local Gradio review"]
-    F --> G["Reviewed dataset with fixed splits"]
+    F --> LABELS["Git reviews"]
+    E --> G["Derive reviewed samples"]
+    LABELS --> G
     G --> S["Train"]
     G --> V["Validation"]
     G --> T["Held-out test"]
@@ -130,12 +133,15 @@ Set `natural_outlier_min_distance_ratio` to a finite value greater than 1 to ena
 
 ### Human-in-the-loop Review
 
-Run the local Gradio dashboard from your Git checkout. It uses `git config user.name` for the reviewer name. Pull before reviewing and use the same candidate revision and review directory as the team.
+Run the local Gradio dashboard from your Git checkout. It uses `git config user.name` for the reviewer name. Pull the latest Git reviews before starting. The dashboard pins the current Hugging Face commit, loads the chart and split metadata, and fetches each group's images through the Hub cache as you open it.
 
-```bash
-uv run python -m dotted_charts.review.app \
-  --dataset datasets/candidate --reviews-dir reviews/v1
+```sh
+uv run python -m dotted_charts.review.app
 ```
+
+Set the shared private repository in `configs/huggingface.json` or pass `--repo owner/dataset`. Use your individual Hugging Face account or token with read access. For offline review, use `--revision "$HF_COMMIT" --offline` with the required metadata and images already cached and a review file for that snapshot.
+
+For local development, run `uv run python -m dotted_charts.review.app --dataset datasets/local-batch`. It saves to `datasets/local-batch/reviews.jsonl` by default. `--reviews PATH` overrides the review file for either source. Use a separate review file when testing against a different HF repository.
 
 Open `http://127.0.0.1:7860`. The dashboard starts with the first open chart pair. Original and Modified each have an editor and a decision. A control chart uses one editor. Use the wheel or trackpad to zoom at the cursor and drag free space to pan. Zoom and pan can be linked. Each editor has its own view reset, box visibility toggle and annotation undo history.
 
@@ -143,11 +149,9 @@ Select a box in the chart or through **Pattern**. Choose **Neues Pattern** and d
 
 Choose **Aufnehmen** or **Ausschließen** for each chart. **Speichern und weiter** saves the whole group once every chart has a decision. Navigation leaves the saved file untouched and asks before discarding a changed draft. Saved reviews can be edited. Annotation changes reopen that chart's decision. A saved approval with no positive boxes is a valid negative sample, and an excluded partner does not affect a saved approval.
 
-The dashboard updates one shared file, such as `reviews/v1/reviews.jsonl`. Inspect the diff, then commit and push that file manually. If someone changed the current group on disk, reopen the group before saving. Resolve Git conflicts as a team. Keep historical per-reviewer files in their archive.
+The scientific review file is `reviews/reviews.jsonl`. Inspect its diff and share it through regular Git commits and pushes. If someone changed the displayed group on disk, reopen it before saving. Resolve Git conflicts as a team. Review decisions remain valid when new charts are uploaded because chart IDs and image hashes stay fixed.
 
-A local candidate uses a `local:<sha256>` basis derived from the validated manifests and image hashes. With a private Hugging Face candidate, pass the full commit SHA as `--revision`. Use `--repo owner/dataset` to materialize the candidate into a new local directory using the Hub cache. Reopen offline by omitting `--repo` and keeping the same directory and SHA.
-
-### Generate and Finalize a Dataset
+### Generate a Dataset
 
 Save a JSON configuration for your dataset. The generator records the current checkout's `git_commit` and `git_dirty` in the provenance. If the working tree is dirty, retain the exact code changes separately for replay.
 
@@ -208,55 +212,35 @@ Outlier recipe entry:
 
 ```sh
 mkdir -p datasets
-uv run python scripts/generate_dataset.py --config configs/dataset.json --output datasets/candidate
-# Complete the reviews in Gradio using reviews/v1 as shown above.
-uv run python scripts/finalize_dataset.py \
-  --dataset datasets/candidate --reviews-dir reviews/v1 --output datasets/release
+uv run python scripts/generate_dataset.py --config configs/dataset.json --output datasets/local-batch
 ```
 
-Finalization requires a decision for every chart and a new output directory. It preserves the candidate and writes a validated release copy. When finalizing an HF candidate locally, pass its full review-basis SHA with `--base-revision`.
-
-#### Publish to a private Hugging Face repository
-
-Use an initialized private repository and the current expected parent SHA for each publication. Publish the candidate first, then review the returned HF revision in the shared dataset-specific directory. Locally bound reviews remain tied to their local basis.
+Generation writes a local batch of charts, proposed annotations and provenance. Upload is a separate command for the person with write access to the initialized private repository.
 
 ```sh
-uv run python scripts/generate_dataset.py --dataset datasets/candidate \
-  --publish-repo owner/dataset --expected-parent "$HF_HEAD"
-# Set HF_BASE to the candidate commit SHA printed above.
-uv run python -m dotted_charts.review.app --repo owner/dataset \
-  --dataset datasets/hf-candidate --revision "$HF_BASE" --reviews-dir reviews/hf-candidate
-uv run python scripts/finalize_dataset.py --publish-repo owner/dataset \
-  --base-revision "$HF_BASE" --reviews-dir reviews/hf-candidate
+uv run python scripts/upload_dataset.py --dataset datasets/local-batch
 ```
 
-The final command prints the release commit SHA. Review records retain the candidate commit SHA as their basis.
+Use `--repo owner/dataset` to override the repository in `configs/huggingface.json`. Upload skips identical entries, rejects collisions and changes to existing splits, and checks for leakage across the combined chart population. New images and the updated manifests go into one native HF commit. If the parent has changed, upload aborts. The command prints the HF commit SHA.
 
 ### Dataset Storage
 
-The local dataset and private Hugging Face repository use the same layout:
+A generated batch and the shared private Hugging Face dataset use the same structure:
 
 ```text
-dotted-charts-dataset/
-├── images/
-├── charts.jsonl
-├── splits.json
-├── reviews/
-│   └── reviews.jsonl
-└── README.md
+images/
+charts.jsonl
+splits.json
+README.md
 ```
 
-`generate_charts` takes the loaded `EventLog`, an approved source alias, the code commit, and the generation parameters. Pass its results to `write_dataset` with fixed source-group splits. `charts.jsonl` has one record per pair or individual control. Its provenance contains zero-based case positions in the full log's sorted case IDs. Replay uses the original source verified by its SHA-256, the stored positions, and the effective recipe. Restore explicit timestamp units with `Timestamp.as_unit()` when recreating the effective cutoffs or centers. For custom source columns, keep the exact load configuration in an authorized location and supply its stable reference as `load_config_ref`.
+`generate_charts` takes the loaded `EventLog`, an approved source alias, the code commit, and the generation parameters. Pass its results to `write_dataset` with fixed source-group splits. `charts.jsonl` has one record per pair or individual control. Its provenance contains zero-based case positions in the full log's sorted case IDs. Replay uses the original source verified by its SHA-256, the stored positions, and the effective recipe. Restore explicit timestamp units with `Timestamp.as_unit()` when recreating the effective cutoffs or centers. For custom source columns, keep the exact load configuration in an authorized location and supply its stable reference as `load_config_ref`. The provenance retains fully invisible injections, which are omitted from annotation proposals.
 
-`load_dataset` validates a local folder offline. Chart IDs, PNG paths, dimensions, hashes, original-pixel boxes and split consistency are checked. Split leakage also checks decoded RGB pixels, so PNG encoding differences do not hide identical images. Freeze the reviewed HF commit and the evaluation protocol's Git commit before model comparisons. The test split is reserved for final evaluation.
+Upload checks PNG integrity, dimensions, the proposals and the generation metadata. Each chart carries a hash of the PNG bytes and a separate hash of the decoded RGB pixels and raster dimensions. The RGB hash detects identical images across splits even if their PNG encodings differ. On later uploads the existing chart metadata suffices for this check.
 
-A release has one final decision per chart in `reviews/reviews.jsonl`. Load it with `require_reviewed=True` to check completeness. `Dataset.approved_charts` exposes the independently approved image samples, including approved negatives. The original source groups and splits stay in the release. All review entries retain the reviewed chart ID, image hash and candidate revision. Fully invisible injections stay in generation provenance and are omitted from new annotation proposals.
+GitHub stores the shared scientific labels in `reviews/reviews.jsonl` alongside code, configurations, documentation and small non-sensitive test fixtures. Keep raw logs, datasets, credentials, weights and generated artifacts outside Git. Only publish data authorized for the destination.
 
-`publish_candidate` requires an initialized private repository and the expected parent SHA. `publish_reviews` validates against the exact candidate and commits only the shared review file. For a later release, pass the initial candidate as `--base-revision` and the current release as `--expected-parent`. The publisher checks that charts, splits and images still match the candidate. Keep the returned release SHA for reproducibility. Use `review_base_revision` when loading a published commit against a known basis.
-
-GitHub stores source code, configurations, documentation, shared review files and small test fixtures. Keep large datasets, credentials, model weights and generated training artifacts outside Git. Only publish data authorized for the destination.
-
-Historical artifacts have not been inventoried from an authorized collection. Their availability, including files held on other machines, is unverified. Keep originals and uncertain annotations in their existing archive. Historical uncertainty stays outside new training releases until a separate, authorized review resolves it.
+Existing development datasets and review artifacts remain in their current locations. Generate new batches for the scientific dataset.
 
 ## Model Approaches
 
@@ -270,15 +254,21 @@ Historical artifacts have not been inventoried from an authorized collection. Th
 
 DINOv3 features are computed at runtime; caching is introduced only when justified by measured performance. Qwen experiments include zero-shot, few-shot, fine-tuned and matched adapter-off control conditions. The preferred fine-tuning stack is Transformers, PEFT and TRL, with bitsandbytes for the CUDA NF4 baseline. Unsloth remains an optional alternative.
 
-Both approaches use the same reviewed dataset and return predictions in original PNG pixel coordinates, with the origin at the top left and boxes represented as `[x_min, y_min, x_max, y_max]`. Qwen grounding coordinates on the 0–1000 scale are converted back to original pixels using the effective image transformation.
+Both approaches use the same confirmed samples and return predictions in original PNG pixel coordinates, with the origin at the top left and boxes represented as `[x_min, y_min, x_max, y_max]`. Qwen grounding coordinates on the 0–1000 scale are converted back to original pixels using the effective image transformation.
 
 ### Shared Samples and Predictions
 
-Pass a validated release to `derive_samples(dataset, split="validation")` from `dotted_charts.data.samples`. Load a local release with `load_dataset(..., require_reviewed=True)`. For Hugging Face, pass the published release commit SHA as `revision` to `download_dataset(..., revision=release_sha, require_reviewed=True)`. A materialized Hugging Face release can be reopened offline with `load_dataset(..., revision=release_sha, require_reviewed=True)`. Sample derivation uses the existing release records without opening the images. Call `load_sample_image(sample)` to decode a single RGB image. `sample.positive_annotations` includes visible and partly visible patterns. The full `sample.annotations` tuple also retains hard negatives.
+Use `load_data_references(path)` from `dotted_charts.data.samples` to read the experiment's JSON configuration. Its `data` object maps each used split (`train`, `validation` or `test`) to an object containing `hf_commit` and `review_commit` with full commit SHAs. The HF repository comes from the shared configuration or the explicit `repo_id` override. The split references can evolve independently. Fix the validation references before systematic model optimization and the test references before final comparisons.
+
+Call `load_experiment_split(reference, split=..., checkout=Path("."))` for each selected split. It reads metadata from the pinned HF commit and `reviews/reviews.jsonl` from the pinned Git commit. Current data references reject unknown review IDs. To use an older population with a newer label commit, set `"historical": true` on that split reference. The loader logs how many review IDs were absent from the population and skips them. An image hash mismatch for a known chart is always an error.
+
+Train can use confirmed samples while other charts are under review. Validation and test require a final decision for every chart in the split, including excluded charts. Samples include individual approved originals, modified charts and controls, including confirmed negatives. `sample.positive_annotations` includes visible and partly visible patterns. `sample.annotations` also retains hard negatives. Local workflow tests can use `derive_samples(dataset, reviews, split=...)` with `load_dataset` and `load_review_pool`.
+
+Before model use, call `prepare_samples(train, validation)` with the splits selected for the run. It checks cross-split leakage even when those splits come from different snapshots, verifies the selected PNGs and returns samples with local image paths. Only selected images are fetched, and those already in the native cache are reused. Pass `local_files_only=True` to `load_experiment_split` for fully cached data. Use `load_sample_image(sample)` to decode a prepared RGB image on demand.
 
 Build `ImageTransform` from the actual original, resized and padded input dimensions in `(width, height)` order and the top-left padding offset in `(left, top)` order. `to_input` and `to_original` convert XYXY boxes before clipping. Pass model records in original pixels to `validate_predictions` to clip valid boxes and record rejected instances. The resulting chart status is `valid` for fully usable responses, including empty ones, `partial` when some instances were rejected and `invalid` when an error leaves no usable predictions.
 
-Pass `expected_samples` for the split to `write_predictions` and `read_predictions`. Both check chart IDs and box bounds using the samples' original dimensions. Each chart has one JSONL entry, including failed inferences. Store `RunMetadata` separately in `run.json` alongside `predictions.jsonl`. Record the published HF release commit in `dataset_revision` for scientific runs. For local development and tests, use `None` and keep the exact reviewed release used for inference. A local `local:` reference identifies the candidate basis and can be shared by releases with different reviews.
+Pass `expected_samples` for the split to `write_predictions` and `read_predictions`. Both check chart IDs and box bounds using the samples' original dimensions. Each chart has one JSONL entry, including failed inferences. Store `RunMetadata` in `run.json` alongside `predictions.jsonl`. Record the references for each used split in `data_refs` and store the evaluated split, code commit, model ID and revision, effective configuration and evaluation protocol reference. For local development, use an empty `data_refs` mapping and retain the exact dataset and review file used for inference.
 
 ### Hardware and Training
 
@@ -301,28 +291,35 @@ Use the same approved samples and evaluation protocol for all model comparisons.
 - **Both levels** report precision, recall and F1 per class, plus macro and micro averages. A zero denominator yields `null`. Each macro average uses only the classes with a defined value for that metric. The report lists the classes with positive ground truth and the class count behind each macro average.
 - **Diagnostics** report the class-specific false-positive rates, the false-positive rate on fully negative charts, hard-negative region hit rates and the three technical output status rates. Partial responses keep their valid predictions. Invalid responses score as empty and can yield true negatives on negative charts. Read the status rates alongside the detection metrics.
 
-For stored predictions, pass a validated release and the directory containing `run.json` and `predictions.jsonl`. The evaluator checks the release revision and the expected chart IDs for the split in `run.json`.
+For stored predictions, reconstruct the reviewed split from the run's HF and Git references. The evaluator checks the references, split, expected sample IDs, original image bounds and evaluation protocol. Only the metadata and reviews are needed.
 
 ```python
 from pathlib import Path
 
-from dotted_charts.data.dataset import load_dataset
+from dotted_charts.data.samples import load_experiment_split
 from dotted_charts.evaluation import evaluate_run
+from dotted_charts.models.predictions import read_run_metadata
 
-release = load_dataset(Path("datasets/release"), require_reviewed=True)
-result = evaluate_run(release, Path("runs/example"))
+run_dir = Path("runs/example")
+run = read_run_metadata(run_dir / "run.json")
+data = load_experiment_split(
+    run.data_refs[run.split], split=run.split, checkout=Path("."), local_files_only=True
+)
+# Use the fixed reference to the experiment's evaluation protocol.
+protocol_ref = "<protocol Git commit>:experiments/protocol.yaml"
+result = evaluate_run(data, run_dir, protocol_ref=protocol_ref)
 macro_f1_at_50 = result.instance_level[0.50].macro.f1
 ```
 
-For a materialized Hugging Face release, supply the published release SHA as `revision` to `load_dataset`. The evaluator writes `matches.jsonl` and then publishes `metrics.json` as the completion marker. The metrics include the run's `protocol_ref` and the SHA-256 digest of the bytes in `matches.jsonl`.
+The evaluator writes `matches.jsonl` and then publishes `metrics.json` as the completion marker. The metrics include the run's `protocol_ref` and the SHA-256 digest of the bytes in `matches.jsonl`.
 
 Before using the pair, compute the digest with `shasum -a 256 matches.jsonl` and compare it with `matches_sha256` in `metrics.json`. If either file or the digest is missing, or the digests differ, run the evaluation again. Match details use zero-based indices into `Sample.annotations` and `ChartPrediction.predictions`. Use the original prediction record for error messages and raw output.
 
-For in-memory scoring, call `evaluate(samples, predictions, split=...)` with samples from `derive_samples` on a validated release. Call `evaluate_baselines(samples, split=...)` for the chart-level baselines. Future training modules use unrounded validation instance macro-F1 at IoU ≥ 0.50 for checkpoint selection. The earliest checkpoint wins a tie. Reserve the test split for final evaluation.
+For in-memory scoring, call `evaluate(samples, predictions, split=...)` with samples from the reviewed split. Call `evaluate_baselines(samples, split=...)` for the chart-level baselines. Future training modules use unrounded validation instance macro-F1 at IoU ≥ 0.50 for checkpoint selection. The earliest checkpoint wins a tie. Reserve the test split for final evaluation.
 
 ## Experiment Tracking
 
-Weights & Biases is the planned experiment tracking service. Training, inference and evaluation use separate, linked runs in a shared private project. Runs record dataset and model revisions, Git commit, effective configuration, metrics, hardware and selected artifacts.
+Weights & Biases is the planned experiment tracking service. Training, inference and evaluation use separate, linked runs in a shared private project. Runs will record per-split HF and Git review references, model revisions, the code Git commit, effective configuration, metrics, hardware and selected artifacts.
 
 Tracking supports online, offline and disabled modes. Selected heads, adapters, predictions and evaluation artifacts can be logged; full base-model weights and duplicate datasets are not uploaded by default. Local checkpoints, predictions and evaluation results remain available independently of W&B.
 
@@ -336,13 +333,15 @@ vlm-for-dotted-charts/
 │       │   ├── event_logs.py
 │       │   ├── patterns.py
 │       │   ├── generate.py
-│       │   └── dataset.py
+│       │   ├── dataset.py
+│       │   └── samples.py
 │       ├── rendering/
 │       │   ├── charts.py
 │       │   └── annotations.py
 │       ├── review/
 │       │   ├── app.py
-│       │   └── annotations.py
+│       │   ├── annotations.py
+│       │   └── store.py
 │       ├── models/
 │       │   ├── dino.py
 │       │   ├── qwen.py
@@ -350,6 +349,13 @@ vlm-for-dotted-charts/
 │       │   └── predictions.py
 │       ├── evaluation.py
 │       └── tracking.py
+├── configs/
+│   └── huggingface.json
+├── reviews/
+│   └── reviews.jsonl
+├── scripts/
+│   ├── generate_dataset.py
+│   └── upload_dataset.py
 ├── experiments/
 │   ├── dino/
 │   ├── qwen/

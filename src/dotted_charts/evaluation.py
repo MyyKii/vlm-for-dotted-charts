@@ -12,9 +12,9 @@ from typing import Literal, get_args
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from dotted_charts.data.dataset import Dataset, Split
+from dotted_charts.data.dataset import HFRevision, Split
 from dotted_charts.data.patterns import PATTERN_KINDS, PatternKind
-from dotted_charts.data.samples import Sample, derive_samples, index_samples
+from dotted_charts.data.samples import ReviewedSplit, Sample, index_samples
 from dotted_charts.models.image_space import XYXY
 from dotted_charts.models.predictions import (
     ChartPrediction,
@@ -316,7 +316,7 @@ def _evaluate(
 def evaluate(
     samples: Sequence[Sample], predictions: Sequence[ChartPrediction], *, split: Split
 ) -> EvaluationResult:
-    """Score only approved samples derived from a validated, unchanged release."""
+    """Score approved samples in original pixel coordinates."""
     _check_split(samples, split)
     validate_sample_predictions(predictions, samples)
     return _evaluate(samples, predictions, split)
@@ -338,20 +338,20 @@ def evaluate_baselines(samples: Sequence[Sample], *, split: Split) -> dict[str, 
     }
 
 
-def evaluate_run(dataset: Dataset, run_dir: Path) -> EvaluationResult:
-    """Evaluate stored predictions against a validated release and write run artifacts."""
-    if dataset.review_base_revision is None or len(dataset.reviews) != sum(
-        len(group.charts) for group in dataset.groups
-    ):
-        raise ValueError("Evaluation requires a finalized dataset with complete reviews")
+def evaluate_run(data: ReviewedSplit, run_dir: Path, *, protocol_ref: str) -> EvaluationResult:
+    """Evaluate stored predictions against the exact data and protocol of the run."""
     run = read_run_metadata(run_dir / "run.json")
-    revision = dataset.revision
-    release_sha = revision if revision and not revision.startswith("local:") else None
-    if run.dataset_revision != release_sha:
-        raise ValueError(
-            f"Run dataset revision {run.dataset_revision!r} does not match release {release_sha!r}"
-        )
-    samples = derive_samples(dataset, split=run.split)
+    if run.split != data.split:
+        raise ValueError(f"Run split {run.split!r} does not match {data.split!r}")
+    if run.data_refs.get(run.split) != data.reference:
+        raise ValueError("Run HF and Git review references do not match the reviewed split")
+    if isinstance(data.dataset.source, HFRevision) and (
+        data.reference is None or data.reference.hf != data.dataset.source
+    ):
+        raise ValueError("Hugging Face evaluation requires matching HF and Git review references")
+    if run.protocol_ref != protocol_ref:
+        raise ValueError("Run protocol reference does not match the expected protocol")
+    samples = data.samples
     predictions = read_predictions(run_dir / "predictions.jsonl", expected_samples=samples)
     result = _evaluate(samples, predictions, run.split)
 

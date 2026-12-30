@@ -1,13 +1,9 @@
-"""Local dataset records, integrity checks, and revision-bound publication."""
+"""Chart manifests, local PNGs, and immutable Hugging Face dataset commits."""
 
 import json
-import os
 import re
-import shutil
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timedelta
-from fcntl import LOCK_EX, LOCK_NB, flock
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 from io import BytesIO
 from math import isfinite
@@ -17,11 +13,11 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
-from huggingface_hub import CommitOperationAdd, HfApi, RepoFile
+from huggingface_hub import CommitOperationAdd, HfApi
 from matplotlib.colors import is_color_like
 from PIL import Image
 
-from dotted_charts.data.patterns import PATTERN_KINDS, PatternKind
+from dotted_charts.data.patterns import PATTERN_KINDS
 from dotted_charts.rendering.annotations import _MIN_CLUSTER_POINTS, AnnotationProposal, Box
 
 Split = Literal["train", "validation", "test"]
@@ -36,11 +32,9 @@ _STANDARD_COLUMNS = {
     "time:timestamp",
     "identity:id",
 }
-_DATA_FILES = ("charts.jsonl", "splits.json", "README.md")
-_LOCAL_REF = "local:"
-_REVIEW_FILE = "reviews.jsonl"
-_REVIEW_PATH = f"reviews/{_REVIEW_FILE}"
-ReviewDecision = Literal["approved", "excluded"]
+_MANIFESTS = {"charts.jsonl", "splits.json"}
+_DATASET_CARD = "# Dotted charts\n\nClean PNGs, chart proposals and fixed source-group splits.\n"
+_REPO_CONFIG = Path(__file__).resolve().parents[3] / "configs/huggingface.json"
 
 
 @dataclass(frozen=True)
@@ -71,6 +65,7 @@ class Chart:
     height: int
     sha256: str
     proposals: tuple[AnnotationProposal, ...]
+    rgb_sha256: str
 
 
 @dataclass(frozen=True)
@@ -82,42 +77,35 @@ class ChartGroup:
 
 
 @dataclass(frozen=True)
-class PatternAnnotation:
-    kind: PatternKind
-    type: Literal["positive", "hard_negative"]
-    bbox: Box
-    visibility: Literal["visible", "partial"] | None = None
+class HFRevision:
+    repo_id: str
+    commit: str
 
-
-@dataclass(frozen=True)
-class Review:
-    chart_id: str
-    image_sha256: str
-    reviewed_revision: str
-    decision: ReviewDecision
-    annotations: tuple[PatternAnnotation, ...]
-    reviewer: str
-    reviewed_at: str
+    def __post_init__(self) -> None:
+        _check_hash(self.commit, 40, "HF commit")
+        if not isinstance(self.repo_id, str) or not self.repo_id.strip():
+            raise ValueError("An HF dataset repository ID is required")
 
 
 @dataclass(frozen=True)
 class Dataset:
-    root: Path
     groups: tuple[ChartGroup, ...]
     splits: dict[str, Split]
-    reviews: dict[str, Review]
-    revision: str | None = None
-    review_base_revision: str | None = None
+    source: Path | HFRevision
+    local_files_only: bool = False
 
-    @property
-    def approved_charts(self) -> tuple[Chart, ...]:
-        """Return the independently approved image samples in manifest order."""
-        return tuple(
-            chart
-            for group in self.groups
-            for chart in group.charts
-            if chart.id in self.reviews and self.reviews[chart.id].decision == "approved"
+
+def dataset_repo_id(override: str | None = None) -> str:
+    repo_id = (
+        override
+        if override is not None
+        else _read_json(_read_file(_REPO_CONFIG), _REPO_CONFIG.name).get("repo_id")
+    )
+    if not isinstance(repo_id, str) or not repo_id.strip():
+        raise ValueError(
+            "Set repo_id in configs/huggingface.json or pass an explicit repository ID"
         )
+    return repo_id
 
 
 def write_dataset(
@@ -126,426 +114,318 @@ def write_dataset(
     *,
     splits: Mapping[str, Split],
 ) -> None:
-    """Write and validate a new local review candidate without replacing data."""
-    root = Path(root)
-    _require_new_path(root)
+    """Write generated charts to a new local directory."""
+    if root.exists() or root.is_symlink():
+        raise FileExistsError(root)
     with TemporaryDirectory(dir=root.parent) as scratch:
         stage = Path(scratch) / "dataset"
         (stage / "images").mkdir(parents=True)
-        (stage / "reviews").mkdir()
         groups = []
         with (stage / "charts.jsonl").open("w", encoding="utf-8") as records:
             for group, images in generated:
                 for chart, png in zip(group.charts, images, strict=True):
-                    if any(proposal.bbox is None for proposal in chart.proposals):
-                        raise ValueError(f"proposal without a box for chart {chart.id}")
+                    _check_image_hash(chart, png)
                     with (stage / _image_path(chart)).open("xb") as stream:
                         stream.write(png)
-                records.write(_json_line(_group_record(group)))
+                records.write(_json_line(asdict(group)))
                 groups.append(group)
-        _write_json(stage / "splits.json", dict(splits))
-        (stage / "README.md").write_text(
-            "# Dotted charts\n\nClean PNGs and separate proposals. "
-            "Only final approved reviews provide targets.\n",
-            encoding="utf-8",
-        )
-        _validate_charts(Dataset(stage, tuple(groups), dict(splits), {}), _read_file)
-        _require_new_path(root)
+        (stage / "splits.json").write_text(_json_line(dict(splits)), encoding="utf-8")
+        (stage / "README.md").write_text(_DATASET_CARD, encoding="utf-8")
+        _validate_manifest(Dataset(tuple(groups), dict(splits), root))
+        if root.exists() or root.is_symlink():
+            raise FileExistsError(root)
         stage.rename(root)
 
 
-def load_dataset(
-    root: Path,
-    *,
-    revision: str | None = None,
-    review_base_revision: str | None = None,
-    require_reviewed: bool = False,
+def load_dataset(root: Path) -> Dataset:
+    """Read and validate local chart metadata without opening images."""
+    if (root / "images").is_symlink():
+        raise ValueError("image directory must not be a symlink")
+    return _parse_manifest(
+        root, _read_file(root / "charts.jsonl"), _read_file(root / "splits.json")
+    )
+
+
+def _private_head(api: HfApi, repo_id: str) -> HFRevision:
+    info = api.repo_info(repo_id, repo_type="dataset")
+    if info.private is not True:
+        raise ValueError("A private Hugging Face dataset repository is required")
+    return HFRevision(repo_id, info.sha)
+
+
+def _cached_file(api: HfApi, source: HFRevision, name: str, *, local_files_only: bool) -> Path:
+    return Path(
+        api.hf_hub_download(
+            source.repo_id,
+            name,
+            repo_type="dataset",
+            revision=source.commit,
+            local_files_only=local_files_only,
+        )
+    )
+
+
+def load_hf_dataset(
+    repo_id: str, *, revision: str | None = None, local_files_only: bool = False
 ) -> Dataset:
-    """Validate a dataset and derive its review basis when no Hub SHA is supplied."""
-    root = Path(root)
-    dataset = _bind_revision(_read_dataset(root, _read_file), revision)
-    reviewed = _load_reviews(dataset, root / "reviews", review_base_revision, require_reviewed)
-    base = reviewed.review_base_revision
-    if base is not None and base.startswith(_LOCAL_REF):
-        if base != dataset.revision:
-            raise ValueError("local review basis does not match the dataset")
-    elif base is not None and dataset.revision.startswith(_LOCAL_REF):
-        if revision is not None:
-            raise ValueError("a local reference cannot identify a Hugging Face release")
-        # A local copy of a Hub release can carry its review basis without its release SHA.
-        return replace(reviewed, revision=None)
-    return reviewed
+    """Pin one HF commit and load only the two manifests through the SDK cache."""
+    if local_files_only and revision is None:
+        raise ValueError("Offline access requires an explicit Hugging Face commit")
+    api = HfApi()
+    source = _private_head(api, repo_id) if revision is None else HFRevision(repo_id, revision)
+    manifests = [
+        _cached_file(api, source, name, local_files_only=local_files_only).read_bytes()
+        for name in ("charts.jsonl", "splits.json")
+    ]
+    return _parse_manifest(source, *manifests, local_files_only=local_files_only)
 
 
-def _bind_revision(dataset: Dataset, revision: str | None) -> Dataset:
-    if revision is not None:
-        _check_review_reference(revision, "dataset revision")
-        if not revision.startswith(_LOCAL_REF):
-            return replace(dataset, revision=revision)
-    records = {
-        "charts": [_group_record(group) for group in dataset.groups],
-        "splits": dataset.splits,
-    }
-    local = _LOCAL_REF + sha256(_json_line(records).encode()).hexdigest()
-    if revision is not None and revision != local:
-        raise ValueError("local review basis does not match the dataset")
-    return replace(dataset, revision=local)
-
-
-def _read_dataset(root: Path, read: Callable[[Path], bytes]) -> Dataset:
-    groups = tuple(_parse_group(row) for row in _read_jsonl(root / "charts.jsonl", read))
-    dataset = Dataset(root, groups, _read_json(root / "splits.json", read), {})
-    read(root / "README.md")
-    _validate_charts(dataset, read)
+def _parse_manifest(
+    source: Path | HFRevision, charts: bytes, splits: bytes, *, local_files_only: bool = False
+) -> Dataset:
+    dataset = Dataset(
+        tuple(_parse_group(row) for row in _read_jsonl(charts, "charts.jsonl")),
+        _read_json(splits, "splits.json"),
+        source,
+        local_files_only,
+    )
+    _validate_manifest(dataset)
     return dataset
 
 
-def consolidate_reviews(dataset: Dataset, directory: Path, *, expected_revision: str) -> Dataset:
-    """Apply a complete shared review file to its candidate in memory."""
-    _check_review_reference(expected_revision, "review base revision")
-    if dataset.reviews or dataset.revision != expected_revision:
-        raise ValueError("consolidation requires the unreviewed dataset at the expected revision")
-    return _load_reviews(
-        dataset, _local_review_directory(dataset, directory), expected_revision, required=True
-    )
-
-
-def finalize_dataset(
-    root: Path, directory: Path, output: Path, *, base_revision: str | None = None
-) -> Dataset:
-    """Write a new local release from validated candidate bytes and resolved reviews."""
-    root, directory, output = Path(root), Path(directory), Path(output)
-    if any(output.resolve().is_relative_to(source.resolve()) for source in (root, directory)):
-        raise ValueError("release output must be outside the candidate and review directories")
-    _require_new_path(output)
-    if _has_review_files(root):
-        raise ValueError("finalization requires an unreviewed candidate")
-    with TemporaryDirectory(dir=output.parent) as scratch:
-        stage = Path(scratch) / "dataset"
-        (stage / "images").mkdir(parents=True)
-        (stage / "reviews").mkdir()
-
-        def copy_for_release(path: Path) -> bytes:
-            data = _read_file(path)
-            (stage / path.relative_to(root)).write_bytes(data)
-            return data
-
-        candidate = _bind_revision(_read_dataset(root, copy_for_release), base_revision)
-        reviewed = consolidate_reviews(candidate, directory, expected_revision=candidate.revision)
-        (stage / _REVIEW_PATH).write_bytes(_review_bytes(reviewed.reviews))
-        _require_new_path(output)
-        stage.rename(output)
-    # A local copy of an HF candidate still has its HF review basis, but no HF release SHA.
-    revision = reviewed.revision if reviewed.revision.startswith(_LOCAL_REF) else None
-    return replace(reviewed, root=output, revision=revision)
-
-
-def load_review_pool(dataset: Dataset, directory: Path) -> dict[str, Review]:
-    """Read the shared review file against the candidate revision."""
-    directory = _local_review_directory(dataset, directory)
-    return _load_reviews(dataset, directory, dataset.revision, required=False).reviews
-
-
-def save_group_reviews(
-    dataset: Dataset,
-    directory: Path,
-    group: ChartGroup,
-    reviews: Iterable[Review],
-    *,
-    previous: Mapping[str, Review],
-) -> dict[str, Review]:
-    """Validate and atomically replace all decisions of one pair or control."""
-    directory = _local_review_directory(dataset, directory)
-    records = tuple(reviews)
-    ids = {chart.id for chart in group.charts}
-    if (
-        group not in dataset.groups
-        or len(records) != len(ids)
-        or {review.chart_id for review in records} != ids
-    ):
-        raise ValueError("A save requires one final review for each chart in the group.")
-    charts = {chart.id: chart for chart in group.charts}
-    for review in records:
-        chart = _validate_bound_review(review, charts, dataset.revision)
-        read_chart_png(dataset, chart)
-
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / _REVIEW_FILE
-    lock_path = path.with_suffix(".lock")
-    # Keep a stable lock inode while the shared file itself is replaced.
-    lock = os.open(lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_RDONLY, 0o600)
-    try:
-        try:
-            flock(lock, LOCK_EX | LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError("The shared review file is being saved. Try again.") from error
-        pool = _load_reviews(dataset, directory, dataset.revision, required=False).reviews
-        if any(pool.get(chart_id) != previous.get(chart_id) for chart_id in ids):
-            raise ValueError("The chart group changed on disk. Reload before saving.")
-        updated = {**pool, **{review.chart_id: review for review in records}}
-        if updated != pool:
-            with TemporaryDirectory(dir=directory) as scratch:
-                staged = Path(scratch) / path.name
-                staged.write_bytes(_review_bytes(updated))
-                if (
-                    _load_reviews(dataset, directory, dataset.revision, required=False).reviews
-                    != pool
-                ):
-                    raise ValueError("The shared review file changed on disk. Try again.")
-                staged.replace(path)
-        return updated
-    finally:
-        os.close(lock)
-
-
 def read_chart_png(dataset: Dataset, chart: Chart) -> bytes:
-    """Read clean chart bytes and verify they still match the loaded dataset record."""
-    if (dataset.root / "images").is_symlink():
-        raise ValueError("image directory must not be a symlink")
-    data = _read_file(dataset.root / _image_path(chart))
-    _check_image_hash(chart, data)
+    """Read the selected PNG and verify its original-byte checksum and dimensions."""
+    _, data = _chart_file(dataset, chart)
+    _check_png_dimensions(chart, data)
     return data
 
 
-def _local_review_directory(dataset: Dataset, directory: Path) -> Path:
-    if dataset.reviews or dataset.revision is None:
-        raise ValueError("local reviews require an unreviewed candidate with a known revision")
-    _check_review_reference(dataset.revision, "review base revision")
-    directory = Path(directory)
-    if (
-        directory.resolve().is_relative_to(dataset.root.resolve())
-        or directory.is_symlink()
-        or (directory.exists() and not directory.is_dir())
-    ):
-        raise ValueError("local reviews need a regular directory outside the dataset")
-    return directory
-
-
-def download_dataset(
-    repo_id: str,
-    destination: Path,
-    *,
-    revision: str,
-    review_base_revision: str | None = None,
-    require_reviewed: bool = False,
-    api: HfApi | None = None,
-) -> Dataset:
-    """Materialize one exact Hub commit in a new directory and validate it."""
-    _check_hash(revision, 40, "dataset revision")
-    if review_base_revision is not None:
-        _check_hash(review_base_revision, 40, "Hugging Face review base revision")
-    destination = Path(destination)
-    _require_new_path(destination)
-    api = api if api is not None else HfApi()
-    snapshot = Path(
-        api.snapshot_download(
-            repo_id,
-            repo_type="dataset",
-            revision=revision,
-            allow_patterns=[*_DATA_FILES, "images/*.png", "reviews/*.jsonl"],
-        )
-    )
-    with TemporaryDirectory(dir=destination.parent) as scratch:
-        stage = Path(scratch) / "snapshot"
-        stage.mkdir()
-        # The SDK's cache can use symlinks to its blob store. Materialize only
-        # dataset files, then use the regular-file and integrity checks as usual.
-        for path in (
-            *(snapshot / name for name in _DATA_FILES),
-            *(snapshot / "images").glob("*.png"),
-            *(snapshot / "reviews").glob("*.jsonl"),
-        ):
-            target = stage / path.relative_to(snapshot)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
-        dataset = load_dataset(
-            stage,
-            revision=revision,
-            review_base_revision=review_base_revision,
-            require_reviewed=require_reviewed,
-        )
-        _require_new_path(destination)
-        stage.rename(destination)
-    return replace(dataset, root=destination)
-
-
-def publish_candidate(
-    root: Path, repo_id: str, *, expected_parent: str, api: HfApi | None = None
-) -> str:
-    """Publish an approved-for-sharing candidate into an initialized private repository."""
-    root = Path(root)
-    if _has_review_files(root):
-        raise ValueError("a review candidate must have no review files")
-
-    payloads: dict[str, bytes] = {}
-
-    def read_for_upload(path: Path) -> bytes:
+def _chart_file(dataset: Dataset, chart: Chart) -> tuple[Path, bytes]:
+    name = _image_path(chart)
+    if isinstance(dataset.source, Path):
+        if (dataset.source / "images").is_symlink():
+            raise ValueError("image directory must not be a symlink")
+        path = dataset.source / name
         data = _read_file(path)
-        payloads[path.relative_to(root).as_posix()] = data
-        return data
+    else:
+        path = _cached_file(
+            HfApi(), dataset.source, name, local_files_only=dataset.local_files_only
+        )
+        data = path.read_bytes()
+    _check_image_hash(chart, data)
+    return path, data
 
-    _read_dataset(root, read_for_upload)
-    api = api if api is not None else HfApi()
-    existing = _private_head_files(api, repo_id, expected_parent)
-    if any(
-        path in {"charts.jsonl", "splits.json", "images", "reviews"}
-        or path.startswith(("images/", "reviews/"))
-        for path in existing
-    ):
-        raise ValueError("candidate publication would replace an existing dataset")
+
+def prepare_chart_image(dataset: Dataset, chart: Chart) -> Path:
+    path, data = _chart_file(dataset, chart)
+    if isinstance(dataset.source, Path):
+        _check_rgb_hash(chart, data)
+    return path
+
+
+def _check_png_dimensions(chart: Chart, data: bytes) -> None:
+    try:
+        with Image.open(BytesIO(data), formats=("PNG",)) as image:
+            if image.size != (chart.width, chart.height):
+                raise ValueError(f"invalid PNG dimensions for chart {chart.id}")
+    except (OSError, Image.DecompressionBombError) as error:
+        raise ValueError(f"cannot open PNG chart {chart.id}") from error
+
+
+def upload_dataset(root: Path, repo_id: str) -> str:
+    """Append immutable chart groups to one private HF repository in one commit."""
+    incoming = load_dataset(root)
+    api = HfApi()
+    parent = _private_head(api, repo_id)
+    files = set(api.list_repo_files(repo_id, repo_type="dataset", revision=parent.commit))
+    unexpected = {
+        path
+        for path in files
+        if path not in _MANIFESTS | {"README.md", ".gitattributes"}
+        and not path.startswith("images/")
+    }
+    if unexpected:
+        raise ValueError("Unexpected files in the destination dataset")
+    images = {path for path in files if path.startswith("images/")}
+    if not (files & _MANIFESTS or images):
+        existing_groups = ()
+        splits = {}
+        original_records = b""
+    elif _MANIFESTS <= files:
+        # Keep published records byte-for-byte, including their original JSON formatting.
+        original_records = _cached_file(
+            api, parent, "charts.jsonl", local_files_only=False
+        ).read_bytes()
+        split_bytes = _cached_file(api, parent, "splits.json", local_files_only=False).read_bytes()
+        existing = _parse_manifest(parent, original_records, split_bytes)
+        existing_groups, splits = existing.groups, dict(existing.splits)
+        if images != {chart.path for group in existing_groups for chart in group.charts}:
+            raise ValueError("The destination image paths differ from its chart manifest")
+    else:
+        raise ValueError("The destination contains an incomplete dataset")
+
+    for group, split in incoming.splits.items():
+        if splits.setdefault(group, split) != split:
+            raise ValueError(f"Conflicting split assignment for source group {group!r}")
+    by_id = {chart.id: group for group in existing_groups for chart in group.charts}
+    pair_ids = {group.pair_id for group in existing_groups if group.pair_id is not None}
+    occupied_paths = {path.casefold() for path in images}
+    new_groups = []
+    payloads = {}
+    for group in incoming.groups:
+        previous = by_id.get(group.charts[0].id)
+        unchanged = previous is not None and _json_line(asdict(previous)) == _json_line(
+            asdict(group)
+        )
+        if not unchanged and (
+            group.pair_id in pair_ids
+            or any(
+                chart.id in by_id or chart.path.casefold() in occupied_paths
+                for chart in group.charts
+            )
+        ):
+            raise ValueError(f"Conflicting existing chart, path or pair: {group.charts[0].id}")
+        for chart in group.charts:
+            _, data = _chart_file(incoming, chart)
+            _check_rgb_hash(chart, data)
+            if not unchanged:
+                payloads[chart.path] = data
+        if not unchanged:
+            new_groups.append(group)
+
+    if not new_groups:
+        return parent.commit
+    check_split_leakage(
+        (group, chart, splits[group.source_group])
+        for group in (*existing_groups, *new_groups)
+        for chart in group.charts
+    )
+    if original_records and not original_records.endswith(b"\n"):
+        original_records += b"\n"
+    payloads["charts.jsonl"] = original_records + "".join(
+        _json_line(asdict(group)) for group in new_groups
+    ).encode("utf-8")
+    payloads["splits.json"] = _json_line(splits).encode("utf-8")
+    if "README.md" not in files:
+        payloads["README.md"] = _DATASET_CARD.encode("utf-8")
     return api.create_commit(
         repo_id=repo_id,
         repo_type="dataset",
-        parent_commit=expected_parent,
-        commit_message="Publish review candidate",
+        parent_commit=parent.commit,
+        commit_message="Append dotted charts",
         operations=[
             CommitOperationAdd(path_in_repo=path, path_or_fileobj=data)
             for path, data in payloads.items()
-            if path not in existing
         ],
     ).oid
 
 
-def publish_reviews(
-    repo_id: str,
-    directory: Path,
-    *,
-    expected_parent: str,
-    base_revision: str | None = None,
-    api: HfApi | None = None,
-) -> str:
-    """Publish a validated release by committing only the shared review file."""
-    base_revision = expected_parent if base_revision is None else base_revision
-    _check_hash(base_revision, 40, "Hugging Face review base revision")
-    api = api if api is not None else HfApi()
-    existing = _private_head_files(api, repo_id, expected_parent)
-    existing_reviews = {
-        path for path in existing if path == "reviews" or path.startswith("reviews/")
-    }
-    if expected_parent == base_revision:
-        if existing_reviews:
-            raise ValueError("the review basis already contains existing reviews")
-    else:
-        if existing_reviews != {_REVIEW_PATH}:
-            raise ValueError("the expected parent must be an existing shared-review release")
-        if _hub_chart_files(api, repo_id, expected_parent) != _hub_chart_files(
-            api, repo_id, base_revision
+def _validate_manifest(dataset: Dataset) -> None:
+    if not dataset.groups:
+        raise ValueError("dataset must contain charts")
+    for group in dataset.groups:
+        _check_id(group.source_group, "source group")
+    if dataset.splits.keys() != {group.source_group for group in dataset.groups} or any(
+        not isinstance(split, str) or split not in _SPLITS for split in dataset.splits.values()
+    ):
+        raise ValueError("splits must assign each source group to train, validation or test")
+    chart_ids, paths, pairs = set(), set(), set()
+    for group in dataset.groups:
+        _validate_provenance(group.provenance)
+        roles = [chart.role for chart in group.charts]
+        if (
+            group.pair_id is not None
+            and len(roles) == 2
+            and "modified" in roles
+            and "original" in roles
         ):
-            raise ValueError("Hugging Face chart or split files changed since the review basis")
+            _check_id(group.pair_id, "pair ID")
+            if group.pair_id in pairs:
+                raise ValueError(f"duplicate pair ID: {group.pair_id}")
+            pairs.add(group.pair_id)
+            first, second = group.charts
+            if (first.width, first.height) != (second.width, second.height):
+                raise ValueError(f"different image dimensions in pair {group.pair_id}")
+        elif group.pair_id is not None or roles != ["control"]:
+            raise ValueError("expected one control or an original/modified pair")
 
-    with TemporaryDirectory() as scratch:
-        candidate = download_dataset(
-            repo_id, Path(scratch) / "candidate", revision=base_revision, api=api
-        )
-        reviewed = consolidate_reviews(candidate, directory, expected_revision=base_revision)
-    return api.create_commit(
-        repo_id=repo_id,
-        repo_type="dataset",
-        parent_commit=expected_parent,
-        commit_message="Publish validated chart reviews",
-        operations=[
-            CommitOperationAdd(
-                path_in_repo=_REVIEW_PATH, path_or_fileobj=_review_bytes(reviewed.reviews)
-            )
-        ],
-    ).oid
+        for chart in group.charts:
+            path = _image_path(chart).casefold()
+            if chart.id in chart_ids or path in paths:
+                raise ValueError(f"duplicate chart ID or image path: {chart.id}")
+            chart_ids.add(chart.id)
+            paths.add(path)
+            if any(type(size) is not int or size <= 0 for size in (chart.width, chart.height)):
+                raise ValueError(f"invalid image dimensions for chart {chart.id}")
+            _check_hash(chart.sha256, 64, "PNG checksum")
+            _check_hash(chart.rgb_sha256, 64, "RGB checksum")
+            for proposal in chart.proposals:
+                if proposal.kind not in PATTERN_KINDS or proposal.origin not in (
+                    "injected",
+                    "natural",
+                ):
+                    raise ValueError(f"invalid proposal for chart {chart.id}")
+                if any(
+                    issue not in ("clipped", "out_of_view", "insufficient_context")
+                    for issue in proposal.issues
+                ):
+                    raise ValueError(f"invalid proposal issue for chart {chart.id}")
+                validate_box(proposal.bbox, chart)
 
-
-def _hub_chart_files(api: HfApi, repo_id: str, revision: str) -> dict[str, str]:
-    return {
-        item.path: item.blob_id
-        for item in api.list_repo_tree(
-            repo_id, repo_type="dataset", revision=revision, recursive=True
-        )
-        if isinstance(item, RepoFile)
-        and (item.path in {"charts.jsonl", "splits.json"} or item.path.startswith("images/"))
-    }
-
-
-def _review_bytes(reviews: Mapping[str, Review]) -> bytes:
-    return "".join(_json_line(asdict(reviews[key])) for key in sorted(reviews)).encode("utf-8")
-
-
-def _private_head_files(api: HfApi, repo_id: str, expected_parent: str) -> set[str]:
-    _check_hash(expected_parent, 40, "expected parent revision")
-    info = api.repo_info(repo_id, repo_type="dataset")
-    if info.private is not True:
-        raise ValueError("publication requires a private dataset repository")
-    if info.sha != expected_parent:
-        raise ValueError("Hugging Face dataset head changed from the expected revision")
-    return set(api.list_repo_files(repo_id, repo_type="dataset", revision=expected_parent))
-
-
-def _has_review_files(root: Path) -> bool:
-    directory = root / "reviews"
-    return directory.is_symlink() or (
-        directory.exists() and (not directory.is_dir() or any(directory.iterdir()))
+    check_split_leakage(
+        (group, chart, dataset.splits[group.source_group])
+        for group in dataset.groups
+        for chart in group.charts
     )
 
 
-def _require_new_path(path: Path) -> None:
-    if path.exists() or path.is_symlink():
-        raise FileExistsError(path)
-
-
-def _validate_charts(dataset: Dataset, read: Callable[[Path], bytes]) -> None:
-    if not dataset.groups:
-        raise ValueError("dataset must contain charts")
-    groups = {item.source_group for item in dataset.groups}
-    if dataset.splits.keys() != groups or any(
-        split not in _SPLITS for split in dataset.splits.values()
-    ):
-        raise ValueError("splits must assign each source group to train, validation or test")
-    chart_ids, pairs = set(), set()
-    source_groups: dict[tuple[str, str], str] = {}
-    rgb_splits: dict[bytes, tuple[Split, str]] = {}
-    if (dataset.root / "images").is_symlink():
-        raise ValueError("image directory must not be a symlink")
-    for group in dataset.groups:
-        _check_id(group.source_group, "source group")
-        _validate_provenance(group.provenance)
+def check_split_leakage(entries: Iterable[tuple[ChartGroup, Chart, Split]]) -> None:
+    group_splits = {}
+    pair_splits = {}
+    chart_splits = {}
+    source_groups = {}
+    image_splits = {}
+    for group, chart, split in entries:
+        if group_splits.setdefault(group.source_group, split) != split:
+            raise ValueError(f"source group {group.source_group!r} occurs across splits")
+        if group.pair_id is not None and pair_splits.setdefault(group.pair_id, split) != split:
+            raise ValueError(f"chart pair {group.pair_id!r} occurs across splits")
+        if chart_splits.setdefault(chart.id, split) != split:
+            raise ValueError(f"chart {chart.id!r} occurs across splits")
         for source in (
             ("hash", group.provenance.source_sha256),
             ("ref", group.provenance.source_ref),
         ):
             if source_groups.setdefault(source, group.source_group) != group.source_group:
                 raise ValueError("the same source is assigned to different source groups")
-        roles = sorted(chart.role for chart in group.charts)
-        if group.pair_id is not None and roles == ["modified", "original"]:
-            _check_id(group.pair_id, "pair ID")
-            if group.pair_id in pairs:
-                raise ValueError(f"duplicate pair ID: {group.pair_id}")
-            pairs.add(group.pair_id)
-            if len({(chart.width, chart.height) for chart in group.charts}) != 1:
-                raise ValueError(f"different image dimensions in pair {group.pair_id}")
-        elif group.pair_id is not None or roles != ["control"]:
-            raise ValueError("expected one control or an original/modified pair")
-
-        for chart in group.charts:
-            if chart.id in chart_ids:
-                raise ValueError(f"duplicate chart ID: {chart.id}")
-            chart_ids.add(chart.id)
-            split = dataset.splits[group.source_group]
-            rgb = _rgb_hash(chart, read(dataset.root / _image_path(chart)))
-            previous_split, previous_id = rgb_splits.setdefault(rgb, (split, chart.id))
+        for kind, digest in (("PNG", chart.sha256), ("RGB", chart.rgb_sha256)):
+            previous_split, previous_id = image_splits.setdefault((kind, digest), (split, chart.id))
             if previous_split != split:
                 raise ValueError(
-                    f"identical RGB images across splits: {previous_id} and {chart.id}"
+                    f"identical {kind} images across splits: {previous_id} and {chart.id}"
                 )
-            for proposal in chart.proposals:
-                if proposal.kind not in PATTERN_KINDS or proposal.origin not in {
-                    "injected",
-                    "natural",
-                }:
-                    raise ValueError(f"invalid proposal for chart {chart.id}")
-                if set(proposal.issues) - {"clipped", "out_of_view", "insufficient_context"}:
-                    raise ValueError(f"invalid proposal issue for chart {chart.id}")
-                if proposal.bbox is not None:
-                    validate_box(proposal.bbox, chart)
-                elif not proposal.issues:
-                    raise ValueError(
-                        f"proposal without a box requires a diagnosis for chart {chart.id}"
-                    )
+
+
+def rgb_hash(data: bytes, chart_id: str, width: int, height: int) -> str:
+    try:
+        with Image.open(BytesIO(data), formats=("PNG",)) as image:
+            if image.size != (width, height):
+                raise ValueError(f"invalid PNG dimensions for chart {chart_id}")
+            digest = sha256(f"{width}x{height}:".encode())
+            digest.update(image.convert("RGB").tobytes())
+            return digest.hexdigest()
+    except (OSError, Image.DecompressionBombError) as error:
+        raise ValueError(f"cannot decode PNG chart {chart_id}") from error
+
+
+def _check_rgb_hash(chart: Chart, data: bytes) -> None:
+    if rgb_hash(data, chart.id, chart.width, chart.height) != chart.rgb_sha256:
+        raise ValueError(f"RGB checksum mismatch for chart {chart.id}")
+
+
+def _check_image_hash(chart: Chart, data: bytes) -> None:
+    if sha256(data).hexdigest() != chart.sha256:
+        raise ValueError(f"image checksum mismatch for chart {chart.id}")
 
 
 def _validate_provenance(provenance: GenerationProvenance) -> None:
@@ -762,27 +642,7 @@ def _duration(value: object) -> pd.Timedelta:
     raise ValueError("invalid duration in generation provenance")
 
 
-def _rgb_hash(chart: Chart, data: bytes) -> bytes:
-    if any(type(size) is not int or size <= 0 for size in (chart.width, chart.height)):
-        raise ValueError(f"invalid image dimensions for chart {chart.id}")
-    _check_image_hash(chart, data)
-    try:
-        with Image.open(BytesIO(data)) as image:
-            if image.format != "PNG" or image.size != (chart.width, chart.height):
-                raise ValueError(f"invalid PNG format or dimensions for chart {chart.id}")
-            digest = sha256(f"{image.width}x{image.height}:".encode())
-            digest.update(image.convert("RGB").tobytes())
-            return digest.digest()
-    except OSError as error:
-        raise ValueError(f"cannot decode chart {chart.id}") from error
-
-
-def _check_image_hash(chart: Chart, data: bytes) -> None:
-    if sha256(data).hexdigest() != chart.sha256:
-        raise ValueError(f"image checksum mismatch for chart {chart.id}")
-
-
-def validate_box(box: Box, chart: Chart) -> None:
+def validate_box(box: Box | None, chart: Chart) -> None:
     if (
         isinstance(box, (tuple, list))
         and len(box) == 4
@@ -815,13 +675,6 @@ def _check_hash(value: str, length: int, field: str) -> None:
         raise ValueError(f"invalid {field}")
 
 
-def _check_review_reference(value: str, field: str) -> None:
-    if isinstance(value, str) and value.startswith(_LOCAL_REF):
-        _check_hash(value.removeprefix(_LOCAL_REF), 64, field)
-    else:
-        _check_hash(value, 40, field)
-
-
 def _read_file(path: Path) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"expected a regular dataset file: {path.name}")
@@ -832,19 +685,6 @@ def _json_line(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True) + "\n"
 
 
-def _group_record(group: ChartGroup) -> dict:
-    record = asdict(group)
-    # Keep the canonical record and content reference of existing datasets stable.
-    for field in ("case_start_window", "case_event_window"):
-        if record["provenance"][field] is None:
-            del record["provenance"][field]
-    return record
-
-
-def _write_json(path: Path, value: object) -> None:
-    path.write_text(_json_line(value), encoding="utf-8")
-
-
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -852,22 +692,22 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
-def _read_json(path: Path, read: Callable[[Path], bytes]) -> dict:
-    value = json.loads(read(path).decode("utf-8"), object_pairs_hook=_unique_keys)
+def _read_json(data: bytes, name: str) -> dict:
+    value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_keys)
     if not isinstance(value, dict):
-        raise ValueError(f"expected a JSON object in {path.name}")
+        raise ValueError(f"expected a JSON object in {name}")
     return value
 
 
-def _read_jsonl(path: Path, read: Callable[[Path], bytes] = _read_file) -> Iterable[dict]:
-    with BytesIO(read(path)) as stream:
+def _read_jsonl(data: bytes, name: str) -> Iterable[dict]:
+    with BytesIO(data) as stream:
         for number, line in enumerate(stream, start=1):
             try:
                 row = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_keys)
                 if not isinstance(row, dict):
                     raise ValueError("expected a JSON object")
             except ValueError as error:
-                raise ValueError(f"invalid {path.name} line {number}: {error}") from error
+                raise ValueError(f"invalid {name} line {number}: {error}") from error
             yield row
 
 
@@ -897,88 +737,3 @@ def _parse_group(row: dict) -> ChartGroup:
         )
     except (KeyError, TypeError) as error:
         raise ValueError("invalid chart group record") from error
-
-
-def _load_reviews(dataset: Dataset, directory: Path, base: str | None, required: bool) -> Dataset:
-    if base is not None:
-        _check_review_reference(base, "review base revision")
-    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
-        raise ValueError("reviews must be in a regular directory")
-    charts = _charts_by_id(dataset)
-    reviews: dict[str, Review] = {}
-    path = directory / _REVIEW_FILE
-    if directory.exists() and any(item.name != _REVIEW_FILE for item in directory.glob("*.jsonl")):
-        raise ValueError("expected one reviews.jsonl file; use a separate path for legacy reviews")
-    if path.exists() or path.is_symlink():
-        for record in _read_jsonl(path):
-            review = _parse_review(record)
-            if review.chart_id in reviews:
-                raise ValueError(f"duplicate review for chart {review.chart_id}")
-            _validate_bound_review(review, charts, base)
-            base = review.reviewed_revision
-            reviews[review.chart_id] = review
-    if required and reviews.keys() != charts.keys():
-        missing = ", ".join(sorted(charts.keys() - reviews.keys())[:5])
-        raise ValueError(f"missing reviews for chart(s): {missing}")
-    return replace(dataset, reviews=reviews, review_base_revision=base)
-
-
-def _validate_bound_review(review: Review, charts: Mapping[str, Chart], base: str | None) -> Chart:
-    if review.chart_id not in charts:
-        raise ValueError(f"unknown chart review: {review.chart_id}")
-    chart = charts[review.chart_id]
-    _check_review_reference(review.reviewed_revision, "review revision")
-    if (
-        base is not None and review.reviewed_revision != base
-    ) or review.image_sha256 != chart.sha256:
-        raise ValueError(f"stale revision or image checksum in review of chart {chart.id}")
-    validate_review(review, chart)
-    return chart
-
-
-def _charts_by_id(dataset: Dataset) -> dict[str, Chart]:
-    return {chart.id: chart for group in dataset.groups for chart in group.charts}
-
-
-def _parse_review(row: dict) -> Review:
-    try:
-        annotations = tuple(
-            PatternAnnotation(**{**item, "bbox": tuple(item["bbox"])})
-            for item in row["annotations"]
-        )
-        review = Review(**{**row, "annotations": annotations})
-    except (KeyError, TypeError) as error:
-        raise ValueError("invalid review record") from error
-    _check_id(review.chart_id, "review chart ID")
-    return review
-
-
-def validate_review(review: Review, chart: Chart) -> None:
-    if review.decision not in ("approved", "excluded"):
-        raise ValueError(f"review of chart {chart.id} requires an approved or excluded decision")
-    if not isinstance(review.reviewer, str) or not review.reviewer.strip():
-        raise ValueError(f"review of chart {chart.id} requires a reviewer name")
-    try:
-        stamp = datetime.fromisoformat(review.reviewed_at)
-        if stamp.utcoffset() != timedelta(0):
-            raise ValueError("timezone must be UTC")
-    except (TypeError, ValueError) as error:
-        raise ValueError(f"invalid UTC review timestamp for chart {chart.id}") from error
-    if review.decision == "excluded" and review.annotations:
-        raise ValueError(f"excluded chart {chart.id} cannot carry confirmed annotations")
-    seen = set()
-    for annotation in review.annotations:
-        if annotation.kind not in PATTERN_KINDS:
-            raise ValueError(f"invalid annotation class for chart {chart.id}")
-        if not (
-            annotation.type == "positive"
-            and annotation.visibility in ("visible", "partial")
-            or annotation.type == "hard_negative"
-            and annotation.visibility is None
-        ):
-            raise ValueError(f"unresolved or invalid annotation for chart {chart.id}")
-        validate_box(annotation.bbox, chart)
-        key = (annotation.kind, annotation.bbox)
-        if key in seen:
-            raise ValueError(f"duplicate or contradictory annotation for chart {chart.id}")
-        seen.add(key)

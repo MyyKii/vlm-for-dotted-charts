@@ -9,8 +9,9 @@ import pytest
 from gradio.state_holder import SessionState
 from PIL import Image
 
-from dotted_charts.data.dataset import Chart, ChartGroup, Dataset, load_review_pool
+from dotted_charts.data.dataset import Chart, ChartGroup, Dataset, rgb_hash
 from dotted_charts.review.app import create_app, reviewer_name
+from dotted_charts.review.store import load_review_pool
 
 
 @pytest.fixture
@@ -24,10 +25,11 @@ def workspace(tmp_path):
     def chart(name, role):
         path = f"images/{name}.png"
         (root / path).write_bytes(png)
-        return Chart(name, role, path, 300, 180, sha256(png).hexdigest(), ())
+        return Chart(
+            name, role, path, 300, 180, sha256(png).hexdigest(), (), rgb_hash(png, name, 300, 180)
+        )
 
     dataset = Dataset(
-        root,
         (
             ChartGroup(
                 "pair",
@@ -38,10 +40,9 @@ def workspace(tmp_path):
             ChartGroup(None, "group", None, (chart("control", "control"),)),
         ),
         {"group": "train"},
-        {},
-        "b" * 40,
+        root,
     )
-    return dataset, tmp_path / "reviews"
+    return dataset, root / "reviews.jsonl"
 
 
 def driver(app):
@@ -156,11 +157,65 @@ def test_changed_png_prevents_saving_both_charts(workspace):
     async def review():
         await send()
         group = dataset.groups[0]
-        (dataset.root / group.charts[0].path).write_bytes(b"changed externally")
+        (dataset.source / group.charts[0].path).write_bytes(b"changed externally")
         result = await send(
             "save", drafts=[draft("source", "approved"), draft("changed", "excluded")]
         )
         assert "checksum" in result["error"]
         assert load_review_pool(dataset, directory) == {}
+
+    asyncio.run(review())
+
+
+def test_failed_navigation_preserves_conflict_baseline(workspace):
+    dataset, path = workspace
+    (control,) = dataset.groups[1].charts
+    send = driver(create_app(dataset, path, "First Reviewer"))
+
+    async def review():
+        opened = await send()
+        assert [chart["decision"] for chart in opened["charts"]] == ["", ""]
+        other = driver(create_app(dataset, path, "Second Reviewer"))
+        await other()
+        await other("save", drafts=[draft("source", "excluded"), draft("changed", "approved")])
+        external = load_review_pool(dataset, path)
+        assert set(external) == {"source", "changed"}
+
+        image = dataset.source / control.path
+        png = image.read_bytes()
+        image.unlink()
+        assert "error" in await send("next")
+        image.write_bytes(png)
+        stale = await send(
+            "save", drafts=[draft("source", "approved"), draft("changed", "excluded")]
+        )
+        assert "changed on disk" in stale.get("error", "")
+        assert load_review_pool(dataset, path) == external
+
+    asyncio.run(review())
+
+
+def test_failed_advance_returns_the_saved_pair_and_reports_navigation_error(workspace):
+    dataset, path = workspace
+    (control,) = dataset.groups[1].charts
+    send = driver(create_app(dataset, path, "Reviewer"))
+
+    async def review():
+        await send()
+        image = dataset.source / control.path
+        png = image.read_bytes()
+        image.unlink()
+        saved = await send(
+            "save", drafts=[draft("source", "approved"), draft("changed", "excluded")]
+        )
+        assert set(load_review_pool(dataset, path)) == {"source", "changed"}
+        assert "error" not in saved
+        assert saved["navigation_error"]
+        assert saved["index"] == 0
+        assert saved["completed"] == 2
+        assert [chart["decision"] for chart in saved["charts"]] == ["approved", "excluded"]
+
+        image.write_bytes(png)
+        assert (await send("next"))["index"] == 1
 
     asyncio.run(review())

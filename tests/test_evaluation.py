@@ -11,16 +11,16 @@ from dotted_charts.data.dataset import (
     ChartGroup,
     Dataset,
     GenerationProvenance,
-    PatternAnnotation,
-    Review,
+    HFRevision,
 )
-from dotted_charts.data.samples import Sample, derive_samples
+from dotted_charts.data.samples import DataReference, Sample, derive_samples
 from dotted_charts.models.predictions import (
     ChartPrediction,
     Prediction,
     RunMetadata,
     write_predictions,
 )
+from dotted_charts.review.store import PatternAnnotation, Review
 
 BOX = (3, 0, 13, 10)
 
@@ -297,7 +297,6 @@ def test_baselines_reject_duplicate_sample_ids():
 
 @pytest.fixture
 def saved_run(tmp_path):
-    dataset_root = tmp_path / "dataset"
     revision = "a" * 40
     basis = "b" * 40
     annotations = {"pos": (_positive(),), "neg": (), "excluded": (), "test": ()}
@@ -321,19 +320,32 @@ def saved_run(tmp_path):
             window=None,
             render={},
         )
-        chart = Chart(chart_id, "control", f"images/{chart_id}.png", 100, 100, "f" * 64, ())
+        chart = Chart(
+            chart_id, "control", f"images/{chart_id}.png", 100, 100, "f" * 64, (), "9" * 64
+        )
         groups.append(ChartGroup(None, source, provenance, (chart,)))
         reviews[chart_id] = Review(
             chart_id,
             chart.sha256,
-            basis,
             "excluded" if chart_id == "excluded" else "approved",
             targets,
             "Reviewer",
             "2026-01-01T10:00:00+00:00",
         )
-    release = Dataset(dataset_root, tuple(groups), splits, reviews, revision, basis)
-    run = RunMetadata("run-1", "model", "model-revision", revision, "validation", "protocol")
+    source = HFRevision("team/charts", revision)
+    reference = DataReference(source, basis)
+    dataset = Dataset(tuple(groups), splits, source)
+    run = RunMetadata(
+        "run-1",
+        "model",
+        "model-revision",
+        "c" * 40,
+        {"seed": 1},
+        "validation",
+        "protocol",
+        {"validation": reference, "test": reference},
+    )
+    data = replace(derive_samples(dataset, reviews, split=run.split), reference=reference)
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (run_dir / "run.json").write_text(json.dumps(asdict(run)), encoding="utf-8")
@@ -341,17 +353,17 @@ def saved_run(tmp_path):
         ChartPrediction("neg", errors=("could not parse",)),
         ChartPrediction("pos", (_prediction(), _prediction())),
     )
-    samples = derive_samples(release, split=run.split)
+    samples = data.samples
     write_predictions(run_dir / "predictions.jsonl", predictions, expected_samples=samples)
-    return release, run, run_dir, samples, predictions
+    return data, run, run_dir, samples, predictions
 
 
 def test_saved_run_uses_the_same_evaluation_and_writes_repeatable_artifacts(saved_run):
-    release, run, run_dir, samples, predictions = saved_run
-    assert not release.root.exists()
+    data, run, run_dir, samples, predictions = saved_run
+    assert all(sample.image_path is None for sample in samples)
     inputs = {path.name: path.read_bytes() for path in run_dir.iterdir()}
     direct = evaluation.evaluate(samples, predictions, split=run.split)
-    assert evaluation.evaluate_run(release, run_dir) == direct
+    assert evaluation.evaluate_run(data, run_dir, protocol_ref="protocol") == direct
     aggregate = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
     assert aggregate["run_id"] == run.run_id
     assert aggregate["split"] == run.split
@@ -376,21 +388,21 @@ def test_saved_run_uses_the_same_evaluation_and_writes_repeatable_artifacts(save
     assert all(first[name] == value for name, value in inputs.items())
     assert b"NaN" not in first["metrics.json"] and b"Infinity" not in first["metrics.json"]
     assert b"NaN" not in first["matches.jsonl"] and b"Infinity" not in first["matches.jsonl"]
-    evaluation.evaluate_run(release, run_dir)
+    evaluation.evaluate_run(data, run_dir, protocol_ref="protocol")
     assert {path.name: path.read_bytes() for path in run_dir.iterdir()} == first
 
 
 def test_saved_run_copies_the_protocol_reference(saved_run):
-    release, run, run_dir, _, _ = saved_run
-    evaluation.evaluate_run(release, run_dir)
+    data, run, run_dir, _, _ = saved_run
+    evaluation.evaluate_run(data, run_dir, protocol_ref="protocol")
     aggregate = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
     assert aggregate.get("protocol_ref") == run.protocol_ref
 
 
 def test_saved_run_exposes_mismatched_artifacts_if_second_replace_fails(saved_run, monkeypatch):
-    release, _, run_dir, samples, predictions = saved_run
+    data, _, run_dir, samples, predictions = saved_run
     metrics_path, matches_path = run_dir / "metrics.json", run_dir / "matches.jsonl"
-    evaluation.evaluate_run(release, run_dir)
+    evaluation.evaluate_run(data, run_dir, protocol_ref="protocol")
     original_metrics = metrics_path.read_bytes()
     original_matches = matches_path.read_bytes()
     write_predictions(
@@ -409,7 +421,7 @@ def test_saved_run_exposes_mismatched_artifacts_if_second_replace_fails(saved_ru
     with monkeypatch.context() as patch:
         patch.setattr(Path, "replace", fail_metrics_replace)
         with pytest.raises(OSError, match="second replace failed"):
-            evaluation.evaluate_run(release, run_dir)
+            evaluation.evaluate_run(data, run_dir, protocol_ref="protocol")
     interrupted_matches = matches_path.read_bytes()
     assert metrics_path.read_bytes() == original_metrics
     assert interrupted_matches != original_matches
@@ -417,7 +429,7 @@ def test_saved_run_exposes_mismatched_artifacts_if_second_replace_fails(saved_ru
     assert committed_digest == sha256(original_matches).hexdigest()
     assert committed_digest != sha256(interrupted_matches).hexdigest()
 
-    evaluation.evaluate_run(release, run_dir)
+    evaluation.evaluate_run(data, run_dir, protocol_ref="protocol")
     assert (
         json.loads(metrics_path.read_bytes())["matches_sha256"]
         == sha256(interrupted_matches).hexdigest()
@@ -425,30 +437,48 @@ def test_saved_run_exposes_mismatched_artifacts_if_second_replace_fails(saved_ru
 
 
 @pytest.mark.parametrize(
-    ("change", "reason"),
+    ("field", "value", "reason"),
     [
-        ({"dataset_revision": "f" * 40}, "revision"),
-        ({"dataset_revision": None}, "revision"),
-        ({"split": "test"}, "missing: test"),
+        (("data_refs", "validation", "hf", "commit"), "f" * 40, "HF and Git"),
+        (("data_refs", "validation", "hf", "repo_id"), "another/charts", "HF and Git"),
+        (("data_refs", "validation", "review_commit"), "f" * 40, "HF and Git"),
+        (("data_refs",), {}, "HF and Git"),
+        (("split",), "test", "Run split"),
+        (("protocol_ref",), "another-protocol", "protocol reference"),
     ],
 )
-def test_saved_run_rejects_mismatched_metadata(saved_run, change, reason):
-    release, run, run_dir, _, _ = saved_run
-    (run_dir / "run.json").write_text(json.dumps(asdict(replace(run, **change))), encoding="utf-8")
+def test_saved_run_rejects_mismatched_metadata(saved_run, field, value, reason):
+    data, run, run_dir, _, _ = saved_run
+    payload = asdict(run)
+    record = payload
+    for key in field[:-1]:
+        record = record[key]
+    record[field[-1]] = value
+    (run_dir / "run.json").write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match=reason):
-        evaluation.evaluate_run(release, run_dir)
+        evaluation.evaluate_run(data, run_dir, protocol_ref=run.protocol_ref)
     assert not (run_dir / "metrics.json").exists()
     assert not (run_dir / "matches.jsonl").exists()
 
 
-def test_saved_run_requires_a_resolved_release_and_supports_local_runs(saved_run):
-    release, run, run_dir, _, _ = saved_run
-    with pytest.raises(ValueError, match="finalized"):
-        evaluation.evaluate_run(replace(release, reviews={}), run_dir)
-    local = replace(release, revision="local:" + "a" * 64)
-    with pytest.raises(ValueError, match="revision"):
-        evaluation.evaluate_run(local, run_dir)
+def test_saved_run_verifies_sample_coverage_and_dimensions(saved_run):
+    data, run, run_dir, _, _ = saved_run
+    path = run_dir / "predictions.jsonl"
+    original = path.read_text().splitlines()
+    path.write_text(original[0] + "\n")
+    with pytest.raises(ValueError, match="missing: pos"):
+        evaluation.evaluate_run(data, run_dir, protocol_ref=run.protocol_ref)
+    wrong = json.loads(original[1])
+    wrong["predictions"][0]["bbox"][2] = 101
+    path.write_text(original[0] + "\n" + json.dumps(wrong) + "\n")
+    with pytest.raises(ValueError, match="outside the original"):
+        evaluation.evaluate_run(data, run_dir, protocol_ref=run.protocol_ref)
+
+
+def test_saved_run_supports_local_runs(saved_run, tmp_path):
+    data, run, run_dir, _, _ = saved_run
+    local = replace(data, dataset=replace(data.dataset, source=tmp_path), reference=None)
     (run_dir / "run.json").write_text(
-        json.dumps(asdict(replace(run, dataset_revision=None))), encoding="utf-8"
+        json.dumps(asdict(replace(run, data_refs={}))), encoding="utf-8"
     )
-    assert len(evaluation.evaluate_run(local, run_dir).charts) == 2
+    assert len(evaluation.evaluate_run(local, run_dir, protocol_ref=run.protocol_ref).charts) == 2

@@ -1,236 +1,78 @@
+import asyncio
 import json
-from dataclasses import replace
+import subprocess
+from dataclasses import asdict, replace
 from hashlib import sha256
 from io import BytesIO
 from multiprocessing import get_context
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
-from huggingface_hub import HfApi, RepoFile
+from huggingface_hub import constants
 from PIL import Image, PngImagePlugin
+from test_review_workflow import draft, driver
 
+import dotted_charts.data.dataset as storage
 from dotted_charts.data.dataset import (
     Chart,
     ChartGroup,
     GenerationProvenance,
-    Review,
-    consolidate_reviews,
-    download_dataset,
-    finalize_dataset,
+    HFRevision,
     load_dataset,
-    load_review_pool,
-    publish_candidate,
-    publish_reviews,
-    save_group_reviews,
+    load_hf_dataset,
+    read_chart_png,
+    upload_dataset,
     write_dataset,
 )
-from dotted_charts.data.samples import derive_samples, load_sample_image
+from dotted_charts.data.samples import (
+    DataReference,
+    derive_samples,
+    load_data_references,
+    load_experiment_split,
+    load_sample_image,
+    prepare_samples,
+)
+from dotted_charts.evaluation import evaluate, evaluate_run
 from dotted_charts.models.image_space import ImageTransform
 from dotted_charts.models.predictions import (
     ChartPrediction,
+    RunMetadata,
     read_predictions,
-    validate_completeness,
     validate_predictions,
     write_predictions,
 )
+from dotted_charts.review.app import create_app
+from dotted_charts.review.store import (
+    REVIEW_PATH,
+    PatternAnnotation,
+    Review,
+    load_review_pool,
+    save_group_reviews,
+)
 
-_BASE = "a" * 40
-_RELEASE = "b" * 40
+_REPO = "team/charts"
 _TIME = "2026-01-01T10:00:00+00:00"
 
 
-def test_pair_save_is_atomic_and_rejects_stale_edits(tmp_path, monkeypatch):
-    dataset = load_dataset(_candidate(tmp_path), revision=_BASE)
-    directory = tmp_path / "reviews"
-    group = dataset.groups[0]
-    pair = tuple(
-        Review(
-            chart.id,
-            chart.sha256,
-            _BASE,
-            decision,
-            (),
-            "First Reviewer",
-            "2026-01-01T10:00:00+00:00",
-        )
-        for chart, decision in zip(group.charts, ("approved", "excluded"), strict=True)
-    )
-    saved = save_group_reviews(dataset, directory, group, pair, previous={})
-    path = directory / "reviews.jsonl"
-    original = path.read_bytes()
-    assert [row["chart_id"] for row in map(json.loads, original.splitlines())] == sorted(saved)
-    assert load_review_pool(dataset, directory) == saved
-    revised = (
-        replace(pair[0], decision="excluded", reviewer="Second Reviewer"),
-        pair[1],
-    )
-    with pytest.raises(ValueError):
-        save_group_reviews(dataset, directory, group, revised, previous={})
-    with monkeypatch.context() as change:
-        change.setattr(Path, "replace", Mock(side_effect=OSError("test write failure")))
-        with pytest.raises(OSError):
-            save_group_reviews(dataset, directory, group, revised, previous=saved)
-    assert path.read_bytes() == original
-    updated = save_group_reviews(dataset, directory, group, revised, previous=saved)
-    assert updated[pair[0].chart_id].reviewer == "Second Reviewer"
-    assert updated[pair[1].chart_id] == saved[pair[1].chart_id]
-
-
-def test_local_review_basis_is_content_bound_and_survives_review_files(tmp_path):
-    root = _candidate(tmp_path)
-    candidate = load_dataset(root)
-    assert candidate.revision.startswith("local:")
-    review_rows = _reviews(root)
-    for rows in review_rows.values():
-        for row in rows:
-            row["reviewed_revision"] = candidate.revision
-    _write_reviews(root / "reviews", review_rows)
-    assert load_dataset(root, require_reviewed=True).review_base_revision == candidate.revision
-    with pytest.raises(ValueError):
-        load_dataset(root, revision=_RELEASE)
-    (root / "splits.json").write_text('{"orders":"validation","billing":"test"}')
-    with pytest.raises(ValueError):
-        load_dataset(root, require_reviewed=True)
-
-
-def test_finalize_local_dataset_requires_complete_bound_reviews(tmp_path):
-    root = _candidate(tmp_path)
-    candidate = load_dataset(root)
-    work, release = tmp_path / "submissions", tmp_path / "release"
-    rows_by_reviewer = _reviews(root)
-    for rows in rows_by_reviewer.values():
-        for row in rows:
-            row["reviewed_revision"] = candidate.revision
-    with pytest.raises(ValueError, match="missing reviews"):
-        finalize_dataset(root, work, release)
-    assert not release.exists()
-    _write_reviews(work, rows_by_reviewer)
-    (work / "reviews.lock").touch()
-    finalize_dataset(root, work, release)
-    reviewed = load_dataset(release, require_reviewed=True)
-    assert reviewed.revision == reviewed.review_base_revision == candidate.revision
-    assert len(reviewed.reviews) == 3
-    assert not reviewed.reviews["p1-original"].annotations
-    assert [a.type for a in reviewed.reviews["p1-modified"].annotations] == [
-        "positive",
-        "hard_negative",
-    ]
-    assert reviewed.reviews["c1"].decision == "excluded"
-    assert not list((root / "reviews").iterdir())
-    with pytest.raises(FileExistsError):
-        finalize_dataset(root, work, release)
-
-
-def test_finalize_uses_independent_approvals_and_retains_source_splits(tmp_path):
-    root = _candidate(tmp_path)
-    candidate = load_dataset(root, revision=_BASE)
-    rows = _reviews(root)
-    original = next(row for row in rows["r1"] if row["chart_id"] == "p1-original")
-    original["decision"] = "excluded"
-    work = tmp_path / "submissions"
-    _write_reviews(work, rows)
-
-    release = finalize_dataset(root, work, tmp_path / "release", base_revision=_BASE)
-    assert tuple(chart.id for chart in release.approved_charts) == ("p1-modified",)
-    assert release.groups == candidate.groups
-    assert release.splits == candidate.splits
-
-
-def _pause_review_before_replace(root, work, reviews, at_replace, release):
-    original_replace = Path.replace
-
-    def paused_replace(path, target):
-        at_replace.set()
-        if not release.wait(10):
-            raise TimeoutError("Timed out waiting for the competing save")
-        return original_replace(path, target)
-
-    with patch.object(Path, "replace", paused_replace):
-        dataset = load_dataset(root, revision=_BASE)
-        save_group_reviews(dataset, work, dataset.groups[0], reviews, previous={})
-
-
-def test_concurrent_local_saves_cannot_overwrite_first_writer(tmp_path):
-    root = _candidate(tmp_path)
-    dataset = load_dataset(root, revision=_BASE)
-    work = tmp_path / "submissions"
-    group = dataset.groups[0]
-    first = tuple(
-        Review(chart.id, chart.sha256, _BASE, "approved", (), "First Reviewer", _TIME)
-        for chart in group.charts
-    )
-    second = tuple(replace(review, reviewer="Other Reviewer") for review in first)
-    context = get_context("spawn")
-    at_replace, release = context.Event(), context.Event()
-    writer = context.Process(
-        target=_pause_review_before_replace, args=(root, work, first, at_replace, release)
-    )
-    writer.start()
-    try:
-        assert at_replace.wait(10)
-        with pytest.raises(ValueError, match="being saved"):
-            save_group_reviews(dataset, work, group, second, previous={})
-    finally:
-        release.set()
-        writer.join(10)
-        if writer.is_alive():
-            writer.terminate()
-            writer.join()
-
-    assert writer.exitcode == 0
-    with pytest.raises(ValueError, match="changed"):
-        save_group_reviews(dataset, work, group, second, previous={})
-    assert load_review_pool(dataset, work) == {review.chart_id: review for review in first}
-
-
-@pytest.mark.parametrize("problem", ["revision", "hash", "release", "dataset-root", "partial"])
-def test_local_review_rejects_writes_outside_its_candidate_contract(tmp_path, problem):
-    root = _candidate(tmp_path)
-    dataset = load_dataset(root, revision=_BASE)
-    work = tmp_path / "submissions"
-    group = dataset.groups[0]
-    reviews = tuple(
-        Review(chart.id, chart.sha256, _BASE, "approved", (), "A Reviewer", _TIME)
-        for chart in group.charts
-    )
-    match problem:
-        case "revision":
-            reviews = reviews[:1] + (replace(reviews[1], reviewed_revision=_RELEASE),)
-        case "hash":
-            reviews = reviews[:1] + (replace(reviews[1], image_sha256="1" * 64),)
-        case "release":
-            _write_reviews(root / "reviews", _reviews(root))
-            dataset = load_dataset(root, revision=_RELEASE, require_reviewed=True)
-        case "dataset-root":
-            work = root / "reviews"
-        case "partial":
-            reviews = reviews[:1]
-    with pytest.raises(ValueError):
-        save_group_reviews(dataset, work, group, reviews, previous={})
-    assert not work.exists() or not list(work.iterdir())
-
-
-def test_identical_duplicate_reviews_are_rejected(tmp_path):
-    root = _candidate(tmp_path)
-    work = tmp_path / "submissions"
-    records = _reviews(root)
-    records["r2"].append(records["r1"][0])
-    _write_reviews(work, records)
-
-    with pytest.raises(ValueError, match=r"duplicate.*p1-original"):
-        consolidate_reviews(load_dataset(root, revision=_BASE), work, expected_revision=_BASE)
-
-
-def _png(color, *, description=None):
+def _png(color, *, description=None, size=(12, 8)):
     output = BytesIO()
     metadata = None
     if description:
         metadata = PngImagePlugin.PngInfo()
         metadata.add_text("Description", description)
-    Image.new("RGB", (12, 8), color).save(output, format="PNG", pnginfo=metadata)
+    Image.new("RGB", size, color).save(output, format="PNG", pnginfo=metadata)
     return output.getvalue()
+
+
+def _chart(chart_id, role, png):
+    with Image.open(BytesIO(png)) as image:
+        width, height = image.size
+        rgb = sha256(f"{width}x{height}:".encode() + image.tobytes()).hexdigest()
+    return Chart(
+        chart_id, role, f"images/{chart_id}.png", width, height, sha256(png).hexdigest(), (), rgb
+    )
 
 
 def _group(name, source_group, image_bytes, *, pair=False):
@@ -257,13 +99,13 @@ def _group(name, source_group, image_bytes, *, pair=False):
     roles = ("original", "modified") if pair else ("control",)
     names = (f"{name}-original", f"{name}-modified") if pair else (name,)
     charts = tuple(
-        Chart(chart_id, role, f"images/{chart_id}.png", 12, 8, sha256(png).hexdigest(), ())
+        _chart(chart_id, role, png)
         for chart_id, role, png in zip(names, roles, image_bytes, strict=True)
     )
     return ChartGroup(name if pair else None, source_group, provenance, charts), image_bytes
 
 
-def _candidate(tmp_path):
+def _local(tmp_path):
     root = tmp_path / "dataset"
     write_dataset(
         root,
@@ -276,32 +118,36 @@ def _candidate(tmp_path):
     return root
 
 
-def _reviews(root):
-    by_id = {}
-    for group in load_dataset(root).groups:
-        for chart in group.charts:
-            by_id[chart.id] = dict(
-                chart_id=chart.id,
-                image_sha256=chart.sha256,
-                reviewed_revision=_BASE,
-                decision="approved",
-                reviewer="A Reviewer",
-                reviewed_at=_TIME,
-                annotations=[],
-            )
-    by_id["p1-modified"]["annotations"] = [
-        {"kind": "temporal_gap", "type": "positive", "visibility": "partial", "bbox": [0, 0, 5, 8]},
-        {"kind": "batching", "type": "hard_negative", "bbox": [6, 1, 12, 8]},
-    ]
-    by_id["c1"]["decision"] = "excluded"
-    return {"r1": [by_id["p1-original"], by_id["p1-modified"]], "r2": [by_id["c1"]]}
+def _review(chart, decision="approved", annotations=()):
+    return Review(chart.id, chart.sha256, decision, annotations, "A Reviewer", _TIME)
 
 
-def _write_reviews(directory, by_reviewer):
-    directory.mkdir(exist_ok=True)
-    (directory / "reviews.jsonl").write_text(
-        "".join(json.dumps(row) + "\n" for rows in by_reviewer.values() for row in rows)
+def _write_reviews(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(asdict(row)) + "\n" for row in rows))
+
+
+def _write_control(root, name, source, split, color, **png_options):
+    write_dataset(
+        root, [_group(name, source, (_png(color, **png_options),))], splits={source: split}
     )
+    return root
+
+
+def _change_chart(root, change):
+    path = root / "charts.jsonl"
+    groups = [json.loads(line) for line in path.read_text().splitlines()]
+    change(groups[0]["charts"][0])
+    path.write_text("".join(json.dumps(row) + "\n" for row in groups))
+
+
+def test_manifest_records_dimension_aware_rgb_hash(tmp_path):
+    root = _local(tmp_path)
+    first = json.loads((root / "charts.jsonl").read_text().splitlines()[0])["charts"][0]
+    assert first["rgb_sha256"] == sha256(b"12x8:" + bytes((255, 0, 0)) * 96).hexdigest()
+    different_shape = _write_control(tmp_path / "wide", "wide", "wide", "test", "red", size=(24, 4))
+    (group,) = load_dataset(different_shape).groups
+    assert group.charts[0].rgb_sha256 != first["rgb_sha256"]
 
 
 def test_rgb_leakage_across_splits_detects_different_png_encodings(tmp_path):
@@ -317,409 +163,668 @@ def test_rgb_leakage_across_splits_detects_different_png_encodings(tmp_path):
     assert not root.exists()
 
 
-@pytest.mark.parametrize("corruption", ["path", "dimensions", "hash", "duplicate", "split"])
-def test_local_loader_rejects_inconsistent_dataset_records(tmp_path, corruption):
-    root = _candidate(tmp_path)
+@pytest.mark.parametrize(
+    "corruption", ["path", "dimensions", "hash", "duplicate", "split", "box", "missing_box"]
+)
+def test_local_loader_rejects_inconsistent_metadata(tmp_path, corruption):
+    root = _local(tmp_path)
     if corruption == "split":
-        path = root / "splits.json"
-        document = json.loads(path.read_text())
-        del document["billing"]
-        path.write_text(json.dumps(document))
-    else:
+        (root / "splits.json").write_text('{"orders":"train"}')
+    elif corruption == "duplicate":
         path = root / "charts.jsonl"
-        rows = [json.loads(line) for line in path.read_text().splitlines()]
-        chart = rows[0]["charts"][0]
-        if corruption == "duplicate":
-            rows.append(rows[1])
-        else:
-            field, value = {
-                "path": ("path", "../private.png"),
-                "dimensions": ("width", 80),
-                "hash": ("sha256", "0" * 64),
-            }[corruption]
-            chart[field] = value
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        path.write_bytes(path.read_bytes() * 2)
+    else:
+        field, value = {
+            "path": ("path", "../private.png"),
+            "dimensions": ("width", 80),
+            "hash": ("sha256", "invalid"),
+            "box": (
+                "proposals",
+                [{"kind": "cluster", "origin": "natural", "bbox": [0, 0, 13, 8], "issues": []}],
+            ),
+            "missing_box": (
+                "proposals",
+                [{"kind": "cluster", "origin": "natural", "bbox": None, "issues": ["out_of_view"]}],
+            ),
+        }[corruption]
+        _change_chart(root, lambda chart: chart.update({field: value}))
     with pytest.raises(ValueError):
         load_dataset(root)
 
 
-def test_release_revision_is_distinct_from_the_review_base(tmp_path):
-    root = _candidate(tmp_path)
-    candidate = load_dataset(root, revision=_BASE)
-    assert candidate.reviews == {}
-    with pytest.raises(ValueError, match="reviews"):
-        load_dataset(root, require_reviewed=True)
-    rows = _reviews(root)
-    _write_reviews(root / "reviews", rows)
+def test_local_image_symlinks_are_rejected(tmp_path):
+    root = _local(tmp_path)
+    dataset = load_dataset(root)
+    chart = dataset.groups[0].charts[0]
+    image = root / chart.path
+    elsewhere = tmp_path / "outside.png"
+    image.rename(elsewhere)
+    image.symlink_to(elsewhere)
+    with pytest.raises(ValueError, match="regular"):
+        read_chart_png(dataset, chart)
+    directory = root / "images"
+    target = tmp_path / "outside-images"
+    directory.rename(target)
+    directory.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        load_dataset(root)
 
-    release = load_dataset(
-        root, revision=_RELEASE, review_base_revision=_BASE, require_reviewed=True
+
+def test_pair_save_is_atomic_and_rejects_stale_edits(tmp_path, monkeypatch):
+    root = _local(tmp_path)
+    dataset = load_dataset(root)
+    path = root / "reviews.jsonl"
+    group = dataset.groups[0]
+    records = (_review(group.charts[0]), _review(group.charts[1], "excluded"))
+    saved = save_group_reviews(dataset, path, group, records, previous={})
+    original = path.read_bytes()
+    assert [row["chart_id"] for row in map(json.loads, original.splitlines())] == sorted(saved)
+    assert load_review_pool(dataset, path) == saved
+    revised = (replace(records[0], decision="excluded", reviewer="Second Reviewer"), records[1])
+    with pytest.raises(ValueError, match="changed"):
+        save_group_reviews(dataset, path, group, revised, previous={})
+    with monkeypatch.context() as monkey:
+
+        def fail_replace(source, target):
+            raise OSError("replacement failed")
+
+        monkey.setattr(Path, "replace", fail_replace)
+        with pytest.raises(OSError, match="replacement failed"):
+            save_group_reviews(dataset, path, group, revised, previous=saved)
+    assert path.read_bytes() == original
+    updated = save_group_reviews(dataset, path, group, revised, previous=saved)
+    assert updated[records[0].chart_id].reviewer == "Second Reviewer"
+    assert updated[records[1].chart_id] == saved[records[1].chart_id]
+
+
+def _pause_review_before_replace(root, path, reviews, at_replace, release):
+    original_replace = Path.replace
+
+    def paused_replace(source, target):
+        at_replace.set()
+        if not release.wait(10):
+            raise TimeoutError("Timed out waiting for the competing save")
+        return original_replace(source, target)
+
+    with patch.object(Path, "replace", paused_replace):
+        dataset = load_dataset(root)
+        save_group_reviews(dataset, path, dataset.groups[0], reviews, previous={})
+
+
+def test_concurrent_local_saves_cannot_overwrite_first_writer(tmp_path):
+    root = _local(tmp_path)
+    dataset = load_dataset(root)
+    path = root / "reviews.jsonl"
+    group = dataset.groups[0]
+    first = tuple(_review(chart) for chart in group.charts)
+    second = tuple(replace(review, reviewer="Other Reviewer") for review in first)
+    context = get_context("spawn")
+    at_replace, release = context.Event(), context.Event()
+    writer = context.Process(
+        target=_pause_review_before_replace, args=(root, path, first, at_replace, release)
     )
+    writer.start()
+    try:
+        assert at_replace.wait(10)
+        with pytest.raises(ValueError, match="being saved"):
+            save_group_reviews(dataset, path, group, second, previous={})
+    finally:
+        release.set()
+        writer.join(10)
+        if writer.is_alive():
+            writer.terminate()
+            writer.join()
 
-    assert (release.revision, release.review_base_revision) == (_RELEASE, _BASE)
-    assert release.reviews["p1-original"].decision == "approved"
-    assert release.reviews["p1-original"].annotations == ()
-    positive, hard_negative = release.reviews["p1-modified"].annotations
-    assert (positive.type, positive.visibility) == ("positive", "partial")
-    assert hard_negative.type == "hard_negative"
-    assert release.reviews["c1"].decision == "excluded"
+    assert writer.exitcode == 0
+    with pytest.raises(ValueError, match="changed"):
+        save_group_reviews(dataset, path, group, second, previous={})
+    assert load_review_pool(dataset, path) == {review.chart_id: review for review in first}
 
 
 @pytest.mark.parametrize(
-    "problem",
-    [
-        "missing",
-        "duplicate",
-        "stale",
-        "changed_image",
-        "invalid_box",
-        "corrected_status",
-    ],
+    "problem", ["hash", "id", "partial", "bbox", "class", "classification", "decision"]
 )
-def test_consolidation_rejects_incomplete_or_inconsistent_reviews(tmp_path, problem):
-    root = _candidate(tmp_path)
-    rows = _reviews(root)
-    article = rows["r1"][1]
-    if problem == "missing":
-        rows["r1"].pop()
-    elif problem == "duplicate":
-        rows["r1"].append(article)
-    elif problem == "stale":
-        article["reviewed_revision"] = _RELEASE
-    elif problem == "changed_image":
-        article["image_sha256"] = "1" * 64
-    elif problem == "invalid_box":
-        article["annotations"][0]["bbox"] = [0, 0, 13, 8]
-    else:
-        article["decision"] = "corrected"
-    directory = tmp_path / "review-submissions"
-    _write_reviews(directory, rows)
-
+def test_review_integrity_is_checked_before_saving(tmp_path, problem):
+    root = _local(tmp_path)
+    dataset = load_dataset(root)
+    path = root / "reviews.jsonl"
+    group = dataset.groups[0]
+    first, second = (_review(chart) for chart in group.charts)
+    match problem:
+        case "hash":
+            second = replace(second, image_sha256="1" * 64)
+        case "id":
+            second = replace(second, chart_id="unknown")
+        case "bbox":
+            second = replace(
+                second,
+                annotations=(PatternAnnotation("cluster", "positive", (0, 0, 13, 8), "partial"),),
+            )
+        case "class":
+            second = replace(
+                second, annotations=(PatternAnnotation("other", "hard_negative", (0, 0, 4, 8)),)
+            )
+        case "classification":
+            second = replace(
+                second, annotations=(PatternAnnotation("cluster", "positive", (0, 0, 4, 8)),)
+            )
+        case "decision":
+            second = replace(second, decision="open")
     with pytest.raises(ValueError):
-        consolidate_reviews(load_dataset(root, revision=_BASE), directory, expected_revision=_BASE)
+        save_group_reviews(
+            dataset, path, group, (first,) if problem == "partial" else (first, second), previous={}
+        )
+    assert not path.exists()
 
 
-def _hf_api(*, private=True, head=_BASE, existing=()):
-    api = Mock()
-    api.repo_info.return_value = SimpleNamespace(sha=head, private=private)
-    api.list_repo_files.return_value = list(existing)
-    api.create_commit.return_value = SimpleNamespace(oid=_RELEASE)
-    return api
+def test_identical_duplicate_reviews_are_rejected(tmp_path):
+    root = _local(tmp_path)
+    dataset = load_dataset(root)
+    path = root / "reviews.jsonl"
+    row = _review(dataset.groups[0].charts[0])
+    _write_reviews(path, [row, row])
+    with pytest.raises(ValueError, match="duplicate review"):
+        load_review_pool(dataset, path)
 
 
-def _mock_snapshot(monkeypatch, root):
-    def download(repo_id, **kwargs):
-        return str(root)
+@pytest.mark.parametrize("annotations", [[], "", {}, None])
+def test_review_annotations_must_be_a_json_list(tmp_path, annotations):
+    dataset = load_dataset(_local(tmp_path))
+    path = dataset.source / "reviews.jsonl"
+    review = _review(dataset.groups[0].charts[0])
+    path.write_text(json.dumps({**asdict(review), "annotations": annotations}) + "\n")
+    if isinstance(annotations, list):
+        assert load_review_pool(dataset, path) == {review.chart_id: review}
+    else:
+        with pytest.raises(ValueError):
+            load_review_pool(dataset, path)
 
-    snapshot = Mock(side_effect=download)
-    monkeypatch.setattr("huggingface_hub._snapshot_download.snapshot_download", snapshot)
-    return snapshot
+
+class MockHub:
+    """An initialized dataset repo with immutable SDK snapshots."""
+
+    def __init__(self, cache):
+        self.cache = cache
+        self.private = True
+        self.head = "0" * 40
+        self.commits = {self.head: {".gitattributes": b"", "README.md": b"Dataset card\n"}}
+        self.downloads = []
+        self.transfers = []
+        self.head_reads = 0
+        self.writes = []
+        self.fail_commit = False
+
+    def repo_info(self, repo_id, *, repo_type):
+        assert repo_id == _REPO and repo_type == "dataset"
+        self.head_reads += 1
+        return SimpleNamespace(private=self.private, sha=self.head)
+
+    def list_repo_files(self, repo_id, *, repo_type, revision):
+        assert repo_id == _REPO and repo_type == "dataset"
+        return list(self.commits[revision])
+
+    def hf_hub_download(self, repo_id, name, *, repo_type, revision, local_files_only):
+        assert repo_id == _REPO and repo_type == "dataset"
+        self.downloads.append((revision, name))
+        snapshot = self.cache / "snapshots" / revision / name
+        if not snapshot.exists():
+            if local_files_only:
+                raise FileNotFoundError(name)
+            content = self.commits[revision][name]
+            blob = self.cache / "blobs" / sha256(content).hexdigest()
+            blob.parent.mkdir(parents=True, exist_ok=True)
+            if not blob.exists():
+                self.transfers.append((revision, name))
+                blob.write_bytes(content)
+            snapshot.parent.mkdir(parents=True, exist_ok=True)
+            snapshot.symlink_to(blob)
+        return str(snapshot)
+
+    def create_commit(self, *, repo_id, repo_type, parent_commit, commit_message, operations):
+        assert repo_id == _REPO and repo_type == "dataset"
+        updates = {op.path_in_repo: op.path_or_fileobj for op in operations}
+        self.writes.append((parent_commit, updates))
+        if self.fail_commit:
+            raise OSError("parent conflict on the Hub")
+        assert parent_commit == self.head and commit_message
+        self.head = f"{len(self.commits):040x}"
+        self.commits[self.head] = {**self.commits[parent_commit], **updates}
+        return SimpleNamespace(oid=self.head)
 
 
-def test_candidate_publication_only_uploads_validated_dataset_paths(tmp_path):
-    root = _candidate(tmp_path)
+@pytest.fixture
+def hub(tmp_path, monkeypatch):
+    mock = MockHub(tmp_path / "hf-cache")
+    monkeypatch.setattr(storage, "HfApi", lambda: mock)
+    return mock
+
+
+def test_initial_and_incremental_upload_are_atomic_and_idempotent(tmp_path, hub):
+    root = _local(tmp_path)
     (root / "raw.csv").write_text("private")
-    api = _hf_api(existing=(".gitattributes", "README.md"))
-
-    assert publish_candidate(root, "team/charts", expected_parent=_BASE, api=api) == _RELEASE
-
-    args = api.create_commit.call_args.kwargs
-    assert args["repo_type"] == "dataset"
-    assert args["parent_commit"] == _BASE
-    assert {op.path_in_repo for op in args["operations"]} == {
+    dataset = load_dataset(root)
+    pair = dataset.groups[0]
+    path = root / "reviews.jsonl"
+    row = (_review(pair.charts[0]), _review(pair.charts[1], "excluded"))
+    saved = save_group_reviews(dataset, path, pair, row, previous={})
+    initial = upload_dataset(root, _REPO)
+    first = hub.commits[initial]
+    assert set(first) == {
+        ".gitattributes",
+        "README.md",
         "charts.jsonl",
         "splits.json",
         "images/p1-original.png",
         "images/p1-modified.png",
         "images/c1.png",
     }
+    assert len(hub.writes) == 1
+    assert first["README.md"] == b"Dataset card\n"
+    assert all(first[chart.path] == (root / chart.path).read_bytes() for chart in pair.charts)
+    assert upload_dataset(root, _REPO) == initial
+    assert len(hub.writes) == 1
+
+    batch = tmp_path / "append"
+    added = _group("c2", "shipping", (_png("purple"),))
+    repeated = [(group, tuple(first[c.path] for c in group.charts)) for group in dataset.groups]
+    write_dataset(batch, [*repeated, added], splits={**dataset.splits, "shipping": "validation"})
+    hub.downloads.clear()
+    new = upload_dataset(batch, _REPO)
+    parent, updates = hub.writes[-1]
+    assert parent == initial
+    assert set(updates) == {"images/c2.png", "charts.jsonl", "splits.json"}
+    assert updates["charts.jsonl"].startswith(first["charts.jsonl"])
+    assert json.loads(updates["splits.json"]) == {**dataset.splits, "shipping": "validation"}
+    assert {name for _, name in hub.downloads} == {"charts.jsonl", "splits.json"}
+    assert load_review_pool(load_hf_dataset(_REPO, revision=new), path) == saved
 
 
-def test_candidate_sdk_receives_the_validated_bytes_if_local_files_change(tmp_path):
-    root = _candidate(tmp_path)
-    paths = ("charts.jsonl", "images/p1-original.png")
-    validated = {name: (root / name).read_bytes() for name in paths}
-    api = _hf_api()
+def test_hf_dashboard_keeps_its_session_pinned_and_downloads_only_the_open_group(tmp_path, hub):
+    root = _local(tmp_path)
+    initial = upload_dataset(root, _REPO)
+    review_path = tmp_path / REVIEW_PATH
+    hub.downloads.clear()
+    dataset = load_hf_dataset(_REPO)
+    send = driver(create_app(dataset, review_path, "Reviewer"))
+    assert [name for _, name in hub.downloads] == ["charts.jsonl", "splits.json"]
+    assert isinstance(dataset.source, HFRevision) and dataset.source.commit == initial
 
-    def consume(*, operations, **kwargs):
-        for name in paths:
-            (root / name).write_bytes(b"changed after validation")
-        received = {}
-        for operation in operations:
-            if operation.path_in_repo in paths:
-                payload = operation.path_or_fileobj
-                received[operation.path_in_repo] = (
-                    payload if isinstance(payload, bytes) else Path(payload).read_bytes()
-                )
-        assert received == validated
-        return SimpleNamespace(oid=_RELEASE)
+    async def review():
+        opened = await send()
+        assert [chart["id"] for chart in opened["charts"]] == ["p1-original", "p1-modified"]
+        assert [name for _, name in hub.downloads if name.startswith("images/")] == [
+            "images/p1-original.png",
+            "images/p1-modified.png",
+        ]
+        added = _write_control(tmp_path / "added", "future", "orders", "train", "orange")
+        upload_dataset(added, _REPO)
+        next_group = await send(
+            "save", drafts=[draft("p1-original", "approved"), draft("p1-modified", "excluded")]
+        )
+        assert next_group["groups"] == 2
+        assert [chart["id"] for chart in next_group["charts"]] == ["c1"]
+        assert [name for _, name in hub.transfers if name.startswith("images/")] == [
+            "images/p1-original.png",
+            "images/p1-modified.png",
+            "images/c1.png",
+        ]
+        assert all(
+            commit == initial for commit, name in hub.downloads if name.startswith("images/")
+        )
+        assert [
+            row["decision"] for row in map(json.loads, review_path.read_text().splitlines())
+        ] == [
+            "excluded",
+            "approved",
+        ]
 
-    api.create_commit.side_effect = consume
-    assert publish_candidate(root, "team/charts", expected_parent=_BASE, api=api) == _RELEASE
+    asyncio.run(review())
 
 
-def test_candidate_rejects_unexpected_generation_metadata_before_upload(tmp_path):
-    root = _candidate(tmp_path)
-    manifest = root / "charts.jsonl"
-    rows = [json.loads(line) for line in manifest.read_text().splitlines()]
-    rows[0]["provenance"]["render"]["private_field"] = "private data"
-    manifest.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    api = _hf_api()
+@pytest.mark.parametrize(
+    "problem", ["id", "path", "split", "rgb", "source", "metadata", "pair", "changed_png"]
+)
+def test_upload_rejects_combined_dataset_conflicts(tmp_path, hub, problem):
+    local = _local(tmp_path)
+    upload_dataset(local, _REPO)
+    group = _group("new", "shipping", (_png("purple"),))
+    split = "validation"
+    match problem:
+        case "id":
+            group = _group("c1", "shipping", (_png("purple"),))
+        case "path":
+            group = _group("C1", "shipping", (_png("purple"),))
+        case "split":
+            group = _group("new", "orders", (_png("purple"),))
+        case "rgb":
+            group = _group("new", "shipping", (_png("red", description="Different encoding"),))
+        case "source":
+            chart_group, pngs = group
+            source = load_dataset(local).groups[0].provenance
+            group = replace(chart_group, provenance=source), pngs
+        case "changed_png":
+            group = _group("c1", "billing", (_png("purple"),))
+            split = "test"
+        case "metadata":
+            prior = load_dataset(local).groups[1]
+            group = replace(prior, provenance=replace(prior.provenance, seed=9)), (_png("blue"),)
+            split = "test"
+        case "pair":
+            fresh, pngs = _group(
+                "other-pair", "shipping", (_png("white"), _png("black")), pair=True
+            )
+            group = replace(fresh, pair_id="p1"), pngs
+    batch = tmp_path / "append"
+    write_dataset(batch, [group], splits={group[0].source_group: split})
+    with pytest.raises(ValueError, match="Conflicting|across splits|same source"):
+        upload_dataset(batch, _REPO)
+    assert len(hub.writes) == 1
 
-    with pytest.raises(ValueError, match="render"):
-        publish_candidate(root, "team/charts", expected_parent=_BASE, api=api)
 
-    api.create_commit.assert_not_called()
-
-
-@pytest.mark.parametrize("problem", ["public", "stale", "existing"])
-def test_candidate_publication_cannot_overwrite_or_publish_to_public_repo(tmp_path, problem):
-    root = _candidate(tmp_path)
-    api = _hf_api(
-        private=problem != "public",
-        head=_RELEASE if problem == "stale" else _BASE,
-        existing=("charts.jsonl",) if problem == "existing" else (),
-    )
-
+@pytest.mark.parametrize(
+    "problem", ["PNG", "rgb", "dimensions", "missing", "provenance", "public", "partial"]
+)
+def test_upload_rejects_invalid_input_before_commit(tmp_path, hub, problem):
+    root = _write_control(tmp_path / "local", "c1", "source", "train", "orange")
+    match problem:
+        case "PNG":
+            bad = b"not a PNG"
+            (root / "images/c1.png").write_bytes(bad)
+            _change_chart(root, lambda chart: chart.update(sha256=sha256(bad).hexdigest()))
+        case "rgb":
+            _change_chart(root, lambda chart: chart.update(rgb_sha256="0" * 64))
+        case "dimensions":
+            _change_chart(root, lambda chart: chart.update(width=10))
+        case "missing":
+            (root / "images/c1.png").unlink()
+        case "provenance":
+            manifest = root / "charts.jsonl"
+            document = json.loads(manifest.read_text())
+            document["provenance"]["seed"] = -1
+            manifest.write_text(json.dumps(document) + "\n")
+        case "public":
+            hub.private = False
+        case "partial":
+            hub.commits[hub.head]["splits.json"] = b"{}"
     with pytest.raises(ValueError):
-        publish_candidate(root, "team/charts", expected_parent=_BASE, api=api)
-
-    api.create_commit.assert_not_called()
-
-
-def test_review_publication_uploads_only_reviews_against_the_basis(tmp_path, monkeypatch):
-    root = _candidate(tmp_path)
-    local_reviews = tmp_path / "submissions"
-    _write_reviews(local_reviews, _reviews(root))
-    snapshot = _mock_snapshot(monkeypatch, root)
-    api = _hf_api()
-    api.snapshot_download = snapshot
-
-    assert publish_reviews("team/charts", local_reviews, expected_parent=_BASE, api=api) == _RELEASE
-
-    assert snapshot.call_args.kwargs["revision"] == _BASE
-    args = api.create_commit.call_args.kwargs
-    assert args["parent_commit"] == _BASE
-    assert {op.path_in_repo for op in args["operations"]} == {
-        "reviews/reviews.jsonl",
-    }
-    assert all(
-        json.loads(line)["reviewed_revision"] == _BASE
-        for op in args["operations"]
-        for line in op.path_or_fileobj.splitlines()
-    )
-    assert not list((root / "reviews").iterdir())
+        upload_dataset(root, _REPO)
+    assert hub.writes == []
 
 
-def test_later_release_checks_chart_blobs_and_keeps_the_review_basis(tmp_path, monkeypatch):
-    root = _candidate(tmp_path)
-    work = tmp_path / "submissions"
-    _write_reviews(work, _reviews(root))
-    api = _hf_api(head=_RELEASE, existing=("charts.jsonl", "reviews/reviews.jsonl"))
-    api.snapshot_download = _mock_snapshot(monkeypatch, root)
-    files = [
-        RepoFile(path=path, size=1, oid=path)
-        for path in ("charts.jsonl", "splits.json", "images/p1-original.png")
-    ]
-    api.list_repo_tree.return_value = files
-    publish_reviews("team/charts", work, expected_parent=_RELEASE, base_revision=_BASE, api=api)
-    assert api.snapshot_download.call_args.kwargs["revision"] == _BASE
-    args = api.create_commit.call_args.kwargs
-    assert args["parent_commit"] == _RELEASE
-    assert [op.path_in_repo for op in args["operations"]] == ["reviews/reviews.jsonl"]
+def test_upload_sends_validated_bytes_and_does_not_retry_parent_conflict(
+    tmp_path, hub, monkeypatch
+):
+    root = _local(tmp_path)
+    old = (root / "images/c1.png").read_bytes()
+    create_commit = hub.create_commit
 
-    api.create_commit.reset_mock()
-    api.list_repo_tree.side_effect = [
-        [*files[:-1], RepoFile(path=files[-1].path, size=1, oid="changed")],
-        files,
-    ]
-    with pytest.raises(ValueError, match="chart or split files changed"):
-        publish_reviews("team/charts", work, expected_parent=_RELEASE, base_revision=_BASE, api=api)
-    api.create_commit.assert_not_called()
+    def change_file_then_commit(**kwargs):
+        (root / "images/c1.png").write_bytes(b"changed")
+        return create_commit(**kwargs)
+
+    monkeypatch.setattr(hub, "create_commit", change_file_then_commit)
+    hub.fail_commit = True
+    with pytest.raises(OSError, match="parent conflict"):
+        upload_dataset(root, _REPO)
+    assert len(hub.writes) == 1
+    parent, updates = hub.writes[0]
+    assert parent == hub.head
+    assert updates["images/c1.png"] == old
+    assert len(hub.commits) == 1
 
 
-def test_local_review_references_do_not_cross_the_hub_boundary(tmp_path, monkeypatch):
-    root = _candidate(tmp_path)
-    local_ref = load_dataset(root).revision
-    work = tmp_path / "submissions"
-    records = _reviews(root)
-    for rows in records.values():
-        for row in rows:
-            row["reviewed_revision"] = local_ref
-    _write_reviews(work, records)
-    api = _hf_api()
-    api.snapshot_download = _mock_snapshot(monkeypatch, root)
-    with pytest.raises(ValueError):
-        download_dataset("team/charts", tmp_path / "download", revision=local_ref, api=api)
-    with pytest.raises(ValueError):
-        publish_reviews("team/charts", work, expected_parent=local_ref, api=api)
-    api.repo_info.assert_not_called()
-    api.snapshot_download.assert_not_called()
-
-    with pytest.raises(ValueError, match="stale revision"):
-        publish_reviews("team/charts", work, expected_parent=_BASE, api=api)
-    api.create_commit.assert_not_called()
-
-
-def test_review_basis_download_inherits_the_publication_client_configuration(tmp_path, monkeypatch):
-    root = _candidate(tmp_path)
-    submissions = tmp_path / "submissions"
-    _write_reviews(submissions, _reviews(root))
-    snapshot = _mock_snapshot(monkeypatch, root)
-    api = HfApi(endpoint="https://hf.example.test", token=False, headers={"X-Test": "private"})
-    stub = _hf_api()
-    monkeypatch.setattr(api, "repo_info", stub.repo_info)
-    monkeypatch.setattr(api, "list_repo_files", stub.list_repo_files)
-    monkeypatch.setattr(api, "create_commit", stub.create_commit)
-
-    assert publish_reviews("team/charts", submissions, expected_parent=_BASE, api=api) == _RELEASE
-
-    download = snapshot.call_args.kwargs
-    assert download["endpoint"] == api.endpoint
-    assert download["token"] is False
-    assert download["headers"] == api.headers
+def test_native_sdk_cache_offline_reads_pinned_snapshot_symlinks(tmp_path, monkeypatch):
+    root = _local(tmp_path)
+    sha = "a" * 40
+    cache = tmp_path / "native-cache"
+    cache_repo = cache / "datasets--team--charts"
+    snapshot = cache_repo / "snapshots" / sha
+    blobs = cache_repo / "blobs"
+    blobs.mkdir(parents=True)
+    for name in ("charts.jsonl", "splits.json", "images/p1-original.png"):
+        content = (root / name).read_bytes()
+        blob = blobs / sha256(content).hexdigest()
+        blob.write_bytes(content)
+        pointer = snapshot / name
+        pointer.parent.mkdir(parents=True, exist_ok=True)
+        pointer.symlink_to(blob)
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    ds = load_hf_dataset(_REPO, revision=sha, local_files_only=True)
+    original, modified = ds.groups[0].charts
+    assert read_chart_png(ds, original) == (root / original.path).read_bytes()
+    with pytest.raises(FileNotFoundError):
+        read_chart_png(ds, modified)
+    with pytest.raises(ValueError, match="explicit"):
+        load_hf_dataset(_REPO, local_files_only=True)
 
 
-def test_review_publication_protects_files_already_on_the_hub(tmp_path):
-    api = _hf_api(existing=("reviews/r1.jsonl",))
-
-    with pytest.raises(ValueError, match="existing reviews"):
-        publish_reviews("team/charts", tmp_path, expected_parent=_BASE, api=api)
-
-    api.create_commit.assert_not_called()
-
-
-def test_server_side_head_conflict_is_reported_without_retry(tmp_path):
-    root = _candidate(tmp_path)
-    api = _hf_api()
-    api.create_commit.side_effect = RuntimeError("head changed")
-
-    with pytest.raises(RuntimeError, match="head changed"):
-        publish_candidate(root, "team/charts", expected_parent=_BASE, api=api)
-
-    api.create_commit.assert_called_once()
-
-
-def test_downloaded_release_can_be_reopened_offline_with_the_original_basis(tmp_path, monkeypatch):
-    root = _candidate(tmp_path)
-    _write_reviews(root / "reviews", _reviews(root))
-    snapshot = _mock_snapshot(monkeypatch, root)
-    target = tmp_path / "download"
-
-    dataset = download_dataset("team/charts", target, revision=_RELEASE, require_reviewed=True)
-
-    assert dataset.root == target
-    assert (dataset.revision, dataset.review_base_revision) == (_RELEASE, _BASE)
-    offline = load_dataset(
-        target, revision=_RELEASE, review_base_revision=_BASE, require_reviewed=True
-    )
-    assert offline == dataset
-    samples = derive_samples(offline, split="train")
-    assert [sample.chart_id for sample in samples] == ["p1-original", "p1-modified"]
-    assert samples[0].positive_annotations == ()
-    (target_annotation,) = samples[1].positive_annotations
-    assert (target_annotation.kind, target_annotation.visibility, target_annotation.bbox) == (
-        "temporal_gap",
-        "partial",
-        (0, 0, 5, 8),
-    )
-    assert snapshot.call_args.kwargs["revision"] == _RELEASE
-    assert snapshot.call_args.kwargs.get("local_dir") is None
-    snapshot.assert_called_once()
+@pytest.mark.parametrize("split", ["train", "validation", "test"])
+def test_open_charts_are_only_allowed_in_train(tmp_path, split):
+    root = _local(tmp_path)
+    ds = load_dataset(root)
+    ds = replace(ds, splits={**ds.splits, "orders": split})
+    if split == "test":
+        ds = replace(ds, splits={**ds.splits, "billing": "train"})
+    original, modified = ds.groups[0].charts
+    reviews = {original.id: _review(original)}
+    if split != "train":
+        with pytest.raises(ValueError, match=f"Missing reviews for {split}"):
+            derive_samples(ds, reviews, split=split)
+    else:
+        assert [s.chart_id for s in derive_samples(ds, reviews, split=split).samples] == [
+            original.id
+        ]
+    reviews[modified.id] = _review(modified, "excluded")
+    assert [s.chart_id for s in derive_samples(ds, reviews, split=split).samples] == [original.id]
 
 
-@pytest.mark.parametrize("excluded_partner", [None, "p1-original", "p1-modified"])
-def test_samples_use_reviewed_targets_and_keep_independent_charts(tmp_path, excluded_partner):
-    root = _candidate(tmp_path)
-    rows = _reviews(root)
-    original, modified = rows["r1"]
-    control = rows["r2"][0]
-    original["annotations"] = [
-        {"kind": "outlier", "type": "positive", "visibility": "visible", "bbox": [1, 2, 3, 4]}
-    ]
-    control.update(decision="approved", annotations=[modified["annotations"][1]])
-    for row in rows["r1"]:
-        if row["chart_id"] == excluded_partner:
-            row.update(decision="excluded", annotations=[])
-    work = tmp_path / "reviews"
-    _write_reviews(work, rows)
-    release = finalize_dataset(root, work, tmp_path / "release", base_revision=_BASE)
-
-    samples = derive_samples(release)
-    assert [sample.chart_id for sample in samples] == [
-        chart_id
-        for chart_id in ("p1-original", "p1-modified", "c1")
-        if chart_id != excluded_partner
-    ]
-    for sample in samples:
-        assert sample.image_path == release.root / "images" / f"{sample.chart_id}.png"
-        assert (sample.width, sample.height) == (12, 8)
-        assert sample.annotations == release.reviews[sample.chart_id].annotations
-        if sample.chart_id == "c1":
-            assert (sample.split, sample.source_group) == ("test", "billing")
-            assert len(sample.annotations) == 1
-            assert sample.positive_annotations == ()
-        else:
-            assert (sample.split, sample.source_group) == ("train", "orders")
-            expected = "visible" if sample.chart_id == "p1-original" else "partial"
-            assert [annotation.visibility for annotation in sample.positive_annotations] == [
-                expected
-            ]
-    assert derive_samples(release, split="test") == samples[-1:]
-    assert derive_samples(release, split="validation") == ()
-
-
-@pytest.mark.parametrize("image_state", ["intact", "missing", "damaged"])
-def test_approved_empty_sample_decodes_only_on_access(tmp_path, image_state):
-    root = _candidate(tmp_path)
-    work = tmp_path / "reviews"
-    _write_reviews(work, _reviews(root))
-    release = finalize_dataset(root, work, tmp_path / "release", base_revision=_BASE)
-    path = release.root / "images/p1-original.png"
-    if image_state == "missing":
-        path.unlink()
-    elif image_state == "damaged":
-        path.write_bytes(path.read_bytes()[:42])
-
-    sample = derive_samples(release, split="train")[0]
-    assert sample.chart_id == "p1-original"
-    assert sample.annotations == sample.positive_annotations == ()
-    if image_state == "intact":
+@pytest.mark.parametrize("state", ["intact", "missing", "damaged"])
+def test_selected_png_preparation_checks_integrity(tmp_path, state):
+    root = _local(tmp_path)
+    ds = load_dataset(root)
+    original, _ = ds.groups[0].charts
+    sample_set = derive_samples(ds, {original.id: _review(original)}, split="train")
+    with pytest.raises(ValueError, match="Prepare the image"):
+        load_sample_image(sample_set.samples[0])
+    chosen = root / original.path
+    (root / ds.groups[1].charts[0].path).unlink()
+    if state == "missing":
+        chosen.unlink()
+    elif state == "damaged":
+        chosen.write_bytes(b"changed")
+    if state == "intact":
+        (sample,) = prepare_samples(sample_set)["train"]
         with load_sample_image(sample) as image:
-            assert image.mode == "RGB"
-            assert image.size == (12, 8)
+            assert image.mode == "RGB" and image.size == (12, 8)
             assert image.getpixel((0, 0)) == (255, 0, 0)
     else:
-        with pytest.raises(OSError, match=r"p1-original.*png"):
-            load_sample_image(sample)
+        with pytest.raises(ValueError, match="checksum|regular"):
+            prepare_samples(sample_set)
 
 
-def test_reviewed_release_to_reloaded_predictions(tmp_path):
-    root = _candidate(tmp_path)
-    work = tmp_path / "reviews"
-    _write_reviews(work, _reviews(root))
-    release = finalize_dataset(root, work, tmp_path / "release", base_revision=_BASE)
-    samples = derive_samples(release, split="train")
-    negative, positive = samples
-
-    with load_sample_image(positive) as image:
-        transform = ImageTransform(image.size, (6, 4), (8, 8), (1, 3))
-    (target,) = positive.positive_annotations
-    x1, y1, x2, y2 = transform.to_input(target.bbox)
-    model_box = (x1 - 0.125, y1 + 0.125, x2, y2)
-    result = validate_predictions(
-        positive.chart_id,
-        [{"pattern_type": target.kind, "bbox": transform.to_original(model_box)}],
-        width=positive.width,
-        height=positive.height,
+@pytest.mark.parametrize("relationship", ["source group", "identical RGB", "identical PNG"])
+def test_prepare_detects_leakage_across_referenced_populations(tmp_path, relationship):
+    same_process = relationship == "source group"
+    roots = (
+        _write_control(tmp_path / "a", "a", "process", "train", "blue"),
+        _write_control(
+            tmp_path / "b",
+            "b",
+            "process" if same_process else "other",
+            "validation",
+            "green" if same_process else "blue",
+            description=None if relationship == "identical PNG" else "different encoding",
+        ),
     )
-    failure = ChartPrediction(negative.chart_id, errors=("Synthetic inference failure",))
-    path = tmp_path / "predictions.jsonl"
-    chart_ids = [sample.chart_id for sample in samples]
-    write_predictions(path, [failure, result], expected_samples=samples)
-    stored = read_predictions(path, expected_samples=samples)
+    if relationship == "identical PNG":
+        _change_chart(roots[1], lambda chart: chart.update(rgb_sha256="0" * 64))
+    parts = []
+    for root, split in zip(roots, ("train", "validation"), strict=True):
+        ds = load_dataset(root)
+        (group,) = ds.groups
+        (chart,) = group.charts
+        parts.append(derive_samples(ds, {chart.id: _review(chart)}, split=split))
+    with pytest.raises(ValueError, match=relationship):
+        prepare_samples(*parts)
 
-    validate_completeness(stored, chart_ids)
-    assert [entry.status for entry in stored] == ["invalid", "valid"]
-    assert stored[1].predictions[0].bbox == (0, 0.25, 5, 8)
-    assert stored[1].predictions[0].pattern_type == target.kind
+
+@pytest.mark.parametrize("problem", ["wrong_rgb", "truncated_png"])
+def test_local_sample_checks_decoded_rgb(tmp_path, problem):
+    root = _write_control(tmp_path / "data", "chart", "process", "train", "blue")
+    image = root / "images/chart.png"
+    if problem == "wrong_rgb":
+        _change_chart(root, lambda chart: chart.update(rgb_sha256="0" * 64))
+    else:
+        truncated = image.read_bytes()[:43]
+        with Image.open(BytesIO(truncated)) as header:
+            assert header.size == (12, 8)
+        image.write_bytes(truncated)
+        _change_chart(root, lambda chart: chart.update(sha256=sha256(truncated).hexdigest()))
+    dataset = load_dataset(root)
+    (chart,) = dataset.groups[0].charts
+    part = derive_samples(dataset, {chart.id: _review(chart)}, split="train")
+    with pytest.raises(ValueError, match="RGB checksum|decode PNG"):
+        prepare_samples(part)
+
+
+def _commit_reviews(checkout, rows):
+    _write_reviews(checkout / REVIEW_PATH, rows)
+    git = ["git", "-C", str(checkout)]
+    subprocess.run([*git, "add", REVIEW_PATH.as_posix()], check=True)
+    subprocess.run(
+        [
+            *git,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-qm",
+            "Reviews",
+        ],
+        check=True,
+    )
+    return subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    checkout = tmp_path / "git"
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    return checkout
+
+
+def test_experiment_uses_committed_reviews_selective_cache_and_historical_eval(
+    tmp_path, checkout, hub, caplog
+):
+    root = _local(tmp_path)
+    first = upload_dataset(root, _REPO)
+    local = load_dataset(root)
+    original, modified = local.groups[0].charts
+    negative_region = PatternAnnotation("batching", "hard_negative", (6, 1, 12, 8))
+    target = PatternAnnotation("temporal_gap", "positive", (0, 0, 5, 8), "partial")
+    rows = (
+        _review(original, annotations=(negative_region,)),
+        _review(modified, annotations=(target,)),
+    )
+    old_git = _commit_reviews(checkout, rows)
+
+    added = _write_control(tmp_path / "added", "future", "orders", "train", "orange")
+    second = upload_dataset(added, _REPO)
+    future = load_dataset(added).groups[0].charts[0]
+    current_git = _commit_reviews(checkout, (*rows, _review(future)))
+    _write_reviews(checkout / REVIEW_PATH, [replace(rows[0], decision="excluded", annotations=())])
+    path = tmp_path / "experiment.json"
+    path.write_text(
+        json.dumps(
+            {
+                "data": {
+                    "train": {"hf_commit": second, "review_commit": current_git},
+                    "validation": {"hf_commit": first, "review_commit": old_git},
+                    "test": {"hf_commit": first, "review_commit": current_git, "historical": True},
+                }
+            }
+        )
+    )
+    refs = load_data_references(path, repo_id=_REPO)
+    assert refs["validation"] == DataReference(HFRevision(_REPO, first), old_git)
+    assert refs["test"].historical
+    historical = refs["test"]
+    hub.downloads.clear()
+    head_reads = hub.head_reads
+    with pytest.raises(ValueError, match="unknown chart review: future"):
+        load_experiment_split(
+            replace(historical, historical=False), split="train", checkout=checkout
+        )
+    data = load_experiment_split(historical, split="train", checkout=checkout)
+    assert "Ignored 1 reviews" in caplog.text
+    assert hub.head_reads == head_reads
+    assert {name for _, name in hub.downloads} == {"charts.jsonl", "splits.json"}
+    assert [sample.chart_id for sample in data.samples] == [original.id, modified.id]
+    assert data.samples[0].annotations == (negative_region,)
+    assert data.samples[0].positive_annotations == ()
+    assert data.samples[1].positive_annotations == (target,)
+    (train,) = prepare_samples(data).values()
+    assert [name for _, name in hub.downloads if name.startswith("images/")] == [
+        original.path,
+        modified.path,
+    ]
+    assert all(sample.image_path.is_symlink() for sample in train)
+    transfers = list(hub.transfers)
+    offline = load_experiment_split(
+        historical, split="train", checkout=checkout, local_files_only=True
+    )
+    assert prepare_samples(offline)["train"] == train
+    assert hub.transfers == transfers
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    run = RunMetadata(
+        "synthetic",
+        "example",
+        "model-sha",
+        "d" * 40,
+        {"seed": 3},
+        "train",
+        "protocol",
+        {"train": historical},
+    )
+    (run_dir / "run.json").write_text(json.dumps(asdict(run)))
+    with load_sample_image(train[1]) as image:
+        transform = ImageTransform(image.size, (6, 4), (8, 8), (1, 3))
+    model_box = transform.to_input(target.bbox)
+    positive = validate_predictions(
+        modified.id,
+        [{"pattern_type": target.kind, "bbox": transform.to_original(model_box)}],
+        width=modified.width,
+        height=modified.height,
+    )
+    predictions = (ChartPrediction(original.id, errors=("Synthetic inference failure",)), positive)
+    write_predictions(run_dir / "predictions.jsonl", predictions, expected_samples=train)
+    assert read_predictions(run_dir / "predictions.jsonl", expected_samples=train) == predictions
+    hub.downloads.clear()
+    assert evaluate_run(data, run_dir, protocol_ref="protocol") == evaluate(
+        train, predictions, split="train"
+    )
+    assert not hub.downloads
+
+
+def test_historical_review_with_known_id_and_wrong_hash_is_an_error(tmp_path, checkout, hub):
+    root = _local(tmp_path)
+    version = upload_dataset(root, _REPO)
+    chart = load_dataset(root).groups[0].charts[0]
+    bad = replace(_review(chart), image_sha256="1" * 64)
+    commit = _commit_reviews(checkout, [bad])
+    with pytest.raises(ValueError, match="image checksum"):
+        load_experiment_split(
+            DataReference(HFRevision(_REPO, version), commit, historical=True),
+            split="train",
+            checkout=checkout,
+        )

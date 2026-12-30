@@ -56,7 +56,8 @@ def test_natural_outlier_in_control_survives_round_trip_as_unconfirmed_proposal(
     assert "scipy" in group.provenance.software
     assert (chart.role, proposal.kind, proposal.origin) == ("control", "outlier", "natural")
     assert draft["bbox"] == proposal.bbox and draft["bbox"] is not None
-    assert draft["classification"] == "visible" and not loaded.reviews
+    assert draft["classification"] == "visible"
+    assert not (root / "reviews.jsonl").exists()
 
 
 @pytest.mark.parametrize(
@@ -107,7 +108,12 @@ def test_generated_pair_round_trip_keeps_clean_bytes_and_effective_provenance(
     assert len(metadata.splitlines()) == 1
     for private in ("private-case", "private-value", "private-source.csv"):
         assert private not in metadata
-    assert loaded.reviews == {}
+    assert {path.name for path in root.iterdir()} == {
+        "charts.jsonl",
+        "splits.json",
+        "images",
+        "README.md",
+    }
     provenance = group.provenance
     step = provenance.recipe[0]
     original_cases = sorted(log.events["case_id"].unique())

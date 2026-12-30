@@ -533,8 +533,11 @@ function receive() {
     if (!props.value) return;
     const incoming = JSON.parse(props.value);
     busy = false;
-    message = incoming.error || "";
+    message = incoming.error || incoming.navigation_error || "";
     if (!incoming.error) {
+        incoming.charts.forEach((chart, index) => {
+            chart.image ??= state.charts[index].image;
+        });
         editors.forEach(item => item.destroy());
         state = incoming;
         editors = state.charts.map(chart => editor(chart, state.colors, refresh, (panel, view) => {

@@ -1,8 +1,9 @@
 import pytest
 
-from dotted_charts.data.dataset import Chart, PatternAnnotation
+from dotted_charts.data.dataset import Chart
 from dotted_charts.rendering.annotations import AnnotationProposal
 from dotted_charts.review.annotations import make_review, open_annotations
+from dotted_charts.review.store import PatternAnnotation
 
 _CHART = Chart(
     "chart",
@@ -15,10 +16,11 @@ _CHART = Chart(
         AnnotationProposal("temporal_gap", "natural", (30, 20, 200, 150)),
         AnnotationProposal("outlier", "injected", None, ("out_of_view",)),
     ),
+    "b" * 64,
 )
 
 
-def test_opening_a_candidate_only_shows_proposals_with_boxes():
+def test_opening_an_unreviewed_chart_only_shows_proposals_with_boxes():
     assert open_annotations(_CHART, None) == [
         {"kind": "temporal_gap", "bbox": (30, 20, 200, 150), "classification": "visible"}
     ]
@@ -32,7 +34,6 @@ def test_a_chart_review_round_trips_the_three_classifications():
     ]
     review = make_review(
         _CHART,
-        "b" * 40,
         "First Reviewer",
         {"id": _CHART.id, "decision": "approved", "annotations": entries},
     )
@@ -51,7 +52,6 @@ def test_removed_classifications_are_rejected(classification):
     with pytest.raises(ValueError):
         make_review(
             _CHART,
-            "b" * 40,
             "First Reviewer",
             {
                 "id": _CHART.id,

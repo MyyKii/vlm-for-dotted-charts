@@ -1,14 +1,17 @@
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 
-from dotted_charts.data.samples import Sample
+from dotted_charts.data.dataset import HFRevision
+from dotted_charts.data.samples import DataReference, Sample
 from dotted_charts.models.predictions import (
     ChartPrediction,
     Prediction,
     RunMetadata,
     read_predictions,
+    read_run_metadata,
     validate_completeness,
     validate_predictions,
     write_predictions,
@@ -206,31 +209,43 @@ def test_reader_rejects_duplicate_json_keys_with_line_number(tmp_path, payload, 
         read_predictions(path, expected_samples=_samples("a"))
 
 
-def test_run_metadata_distinguishes_hf_release_from_local_development():
-    run = RunMetadata("run", "model", "model-revision", "a" * 40, "test", "protocol-ref")
-    assert run.dataset_revision == "a" * 40
-    smoke_test = RunMetadata("run", "model", "model-revision", None, "validation", "protocol-ref")
-    assert smoke_test.dataset_revision is None
-    with pytest.raises(ValueError, match="HF release"):
-        RunMetadata("run", "model", "model-revision", "local:" + "a" * 64, "test", "protocol-ref")
+_RUN_FIELDS = {
+    "run_id": "run",
+    "model_id": "model",
+    "model_revision": "model-revision",
+    "code_commit": "c" * 40,
+    "effective_config": {"seed": 7},
+    "data_refs": {},
+    "split": "train",
+    "protocol_ref": "protocol",
+}
+
+
+def test_read_run_metadata_preserves_both_data_revisions(tmp_path):
+    reference = DataReference(HFRevision("team/charts", "a" * 40), "b" * 40, historical=True)
+    metadata = RunMetadata(
+        **{
+            **_RUN_FIELDS,
+            "data_refs": {"train": reference, "validation": DataReference(reference.hf, "d" * 40)},
+        }
+    )
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(asdict(metadata)))
+    assert read_run_metadata(path) == metadata
+    with pytest.raises(ValueError, match="HF commit"):
+        HFRevision("team/charts", "main")
+    with pytest.raises(ValueError, match="Git review commit"):
+        DataReference(reference.hf, "HEAD")
 
 
 @pytest.mark.parametrize("field", ["run_id", "model_id", "model_revision", "protocol_ref"])
 @pytest.mark.parametrize("value", ["", " \t"])
 def test_run_metadata_requires_nonblank_references(field, value):
-    fields = {
-        "run_id": "run",
-        "model_id": "model",
-        "model_revision": "model-revision",
-        "dataset_revision": None,
-        "split": "train",
-        "protocol_ref": "protocol",
-    }
     with pytest.raises(ValueError, match=field):
-        RunMetadata(**{**fields, field: value})
+        RunMetadata(**{**_RUN_FIELDS, field: value})
 
 
 @pytest.mark.parametrize("split", ["", "dev"])
 def test_run_metadata_rejects_unknown_splits(split):
     with pytest.raises(ValueError, match="split"):
-        RunMetadata("run", "model", "model-revision", None, split, "protocol")
+        RunMetadata(**{**_RUN_FIELDS, "split": split})

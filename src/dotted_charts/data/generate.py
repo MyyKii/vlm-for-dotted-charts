@@ -16,6 +16,7 @@ from dotted_charts.data.dataset import (
     ChartGroup,
     GenerationProvenance,
     _read_json,
+    rgb_hash,
     write_dataset,
 )
 from dotted_charts.data.event_logs import EventLog, load_event_log
@@ -204,6 +205,7 @@ def generate_charts(
                 style.height,
                 sha256(rendered.png).hexdigest(),
                 tuple(proposal for proposal in rendered.proposals if proposal.bbox is not None),
+                rgb_hash(rendered.png, chart_id, style.width, style.height),
             )
         )
         pngs.append(rendered.png)
@@ -214,7 +216,7 @@ def generate_charts(
 
 def generate_dataset(config_path: Path, output: Path, *, git_commit: str, git_dirty: bool) -> None:
     """Translate a JSON configuration to the existing generation and storage interfaces."""
-    config = _read_json(config_path, Path.read_bytes)
+    config = _read_json(config_path.read_bytes(), config_path.name)
     if config.keys() != {"sources", "jobs", "splits"}:
         raise ValueError("config must contain exactly sources, jobs and splits")
     if not isinstance(config["sources"], dict) or not isinstance(config["jobs"], list):

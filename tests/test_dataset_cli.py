@@ -8,23 +8,25 @@ from unittest.mock import Mock
 import pytest
 
 from dotted_charts.data import dataset
-from dotted_charts.data.dataset import load_dataset, save_group_reviews
+from dotted_charts.data.dataset import load_dataset
 from dotted_charts.review import app as dashboard
 from dotted_charts.review.annotations import make_review, open_annotations
+from dotted_charts.review.store import load_review_pool, save_group_reviews
 
 _REPO = Path(__file__).resolve().parents[1]
 _HF = "a" * 40
 
 
-def test_git_exposes_only_dataset_scoped_jsonl_submissions():
+def test_git_exposes_only_the_shared_review_file():
     paths = [
+        "reviews/reviews.jsonl",
         "reviews/dataset-v1/reviews.jsonl",
         "reviews/dataset-v1/markus.jsonl",
         "reviews/markus.jsonl",
-        "reviews/dataset-v1/reviews.lock",
+        "reviews/reviews.jsonl.lock",
         "reviews/dataset-v1/images/large.png",
         "reviews/dataset-v1/notes.txt",
-        "datasets/candidate/images/chart.png",
+        "datasets/local/images/chart.png",
         "data/raw/source.xes.gz",
     ]
     result = subprocess.run(
@@ -37,10 +39,9 @@ def test_git_exposes_only_dataset_scoped_jsonl_submissions():
     assert result.stdout.splitlines() == paths[1:]
 
 
-def _review(dataset, chart, entries):
+def _review(chart, entries):
     return make_review(
         chart,
-        dataset.revision,
         "Team Reviewer",
         {
             "id": chart.id,
@@ -108,16 +109,15 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
         "splits": {"orders": "train", "support": "test"},
     }
     config.write_text(json.dumps(settings))
-    candidate, replay, work, release = (
-        tmp_path / name for name in ("candidate", "replay", "reviews", "release")
-    )
+    local, replay = (tmp_path / name for name in ("local", "replay"))
+    work = local / "reviews.jsonl"
     args = ("--config", config, "--output")
-    for target in (candidate, replay):
+    for target in (local, replay):
         run = _run("generate_dataset.py", *args, target)
         assert run.returncode == 0, run.stderr
 
-    loaded = load_dataset(candidate)
-    assert loaded.revision == load_dataset(replay).revision
+    loaded = load_dataset(local)
+    assert (local / "charts.jsonl").read_bytes() == (replay / "charts.jsonl").read_bytes()
     assert [c.role for g in loaded.groups for c in g.charts] == ["original", "modified", "control"]
     assert [s["kind"] for s in loaded.groups[0].provenance.recipe] == ["temporal_gap", "batching"]
     record = loaded.groups[0].provenance
@@ -148,58 +148,32 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(
         sys,
         "argv",
-        ["dotted_charts.review.app", "--dataset", str(candidate), "--reviews-dir", str(work)],
+        ["dotted_charts.review.app", "--dataset", str(local)],
     )
     dashboard.main()
     assert dashboard.create_app.call_args.args == (loaded, work, "Team Reviewer")
     launch.launch.assert_called_once()
 
-    args = ("--dataset", candidate, "--reviews-dir", work, "--output", release)
-    failure = _run("finalize_dataset.py", *args)
-    assert failure.returncode != 0 and "missing reviews" in failure.stderr and not release.exists()
+    assert not work.exists()
     saved = {}
     for group in loaded.groups:
-        records = [_review(loaded, chart, []) for chart in group.charts]
+        records = [_review(chart, []) for chart in group.charts]
         saved = save_group_reviews(loaded, work, group, records, previous=saved)
-    run = _run("finalize_dataset.py", *args)
-    assert run.returncode == 0, run.stderr
-    released = load_dataset(release, require_reviewed=True)
-    assert released.review_base_revision == loaded.revision
-    assert len(released.reviews) == 3
-    assert not list((candidate / "reviews").iterdir())
+    assert load_review_pool(loaded, work) == saved
+    assert len(saved) == 3
 
 
-@pytest.mark.parametrize(
-    ("script", "function", "arguments", "call"),
-    [
-        (
-            "generate_dataset.py",
-            "publish_candidate",
-            ["--dataset", "candidate", "--expected-parent", _HF],
-            (Path("candidate"), "team/charts"),
-        ),
-        (
-            "finalize_dataset.py",
-            "publish_reviews",
-            ["--reviews-dir", "submissions", "--base-revision", _HF],
-            ("team/charts", Path("submissions")),
-        ),
-    ],
-)
-def test_explicit_hf_modes_delegate_to_existing_publishers(
-    monkeypatch, capsys, script, function, arguments, call
-):
-    publish = Mock(return_value=_HF)
-    monkeypatch.setattr(dataset, function, publish)
-    path = _REPO / "scripts" / script
-    monkeypatch.setattr(sys, "argv", [str(path), *arguments, "--publish-repo", "team/charts"])
+def test_upload_cli_accepts_repository_override(monkeypatch, capsys):
+    upload = Mock(return_value=_HF)
+    monkeypatch.setattr(dataset, "upload_dataset", upload)
+    path = _REPO / "scripts" / "upload_dataset.py"
+    monkeypatch.setattr(sys, "argv", [str(path), "--dataset", "local", "--repo", "team/charts"])
     run_path(str(path), run_name="__main__")
-    options = {"base_revision": _HF} if function == "publish_reviews" else {}
-    publish.assert_called_once_with(*call, expected_parent=_HF, **options)
+    upload.assert_called_once_with(Path("local"), "team/charts")
     assert _HF in capsys.readouterr().out
 
 
-def test_injection_recipe_and_manual_cluster_round_trip_through_cli_review_and_release(tmp_path):
+def test_injection_recipe_and_manual_cluster_round_trip_through_cli_review(tmp_path):
     rows = ["case_id,activity,timestamp"]
     for case, minutes in (
         ("z", (0, 5, 19, 26)),
@@ -259,15 +233,14 @@ def test_injection_recipe_and_manual_cluster_round_trip_through_cli_review_and_r
             }
         )
     )
-    candidate, replay, work, release = (
-        tmp_path / name for name in ("candidate", "replay", "reviews", "release")
-    )
-    for output in (candidate, replay):
+    local, replay = (tmp_path / name for name in ("local", "replay"))
+    work = local / "reviews.jsonl"
+    for output in (local, replay):
         run = _run("generate_dataset.py", "--config", config, "--output", output)
         assert run.returncode == 0, run.stderr
 
-    loaded = load_dataset(candidate)
-    assert loaded.revision == load_dataset(replay).revision
+    loaded = load_dataset(local)
+    assert (local / "charts.jsonl").read_bytes() == (replay / "charts.jsonl").read_bytes()
     (group,) = loaded.groups
     gap, outlier, batch = group.provenance.recipe
     assert batch["kind"] == "batching"
@@ -288,21 +261,14 @@ def test_injection_recipe_and_manual_cluster_round_trip_through_cli_review_and_r
         loaded,
         work,
         group,
-        [_review(loaded, original, []), _review(loaded, modified, modified_entries)],
+        [_review(original, []), _review(modified, modified_entries)],
         previous={},
     )
 
-    run = _run(
-        "finalize_dataset.py", "--dataset", candidate, "--reviews-dir", work, "--output", release
-    )
-    assert run.returncode == 0, run.stderr
-    released = load_dataset(release, require_reviewed=True)
-    assert {a.kind for a in released.reviews[modified.id].annotations} == injected_kinds | {
-        "cluster"
-    }
-    negative = released.reviews[original.id]
+    reviews = load_review_pool(loaded, work)
+    assert {a.kind for a in reviews[modified.id].annotations} == injected_kinds | {"cluster"}
+    negative = reviews[original.id]
     assert negative.decision == "approved" and not negative.annotations
-    assert released.review_base_revision == loaded.revision
 
 
 def test_injected_cluster_round_trips_from_recipe_to_review(tmp_path):
@@ -332,10 +298,10 @@ def test_injected_cluster_round_trips_from_recipe_to_review(tmp_path):
             }
         )
     )
-    candidate = tmp_path / "candidate"
-    run = _run("generate_dataset.py", "--config", config, "--output", candidate)
+    local = tmp_path / "local"
+    run = _run("generate_dataset.py", "--config", config, "--output", local)
     assert run.returncode == 0, run.stderr
-    loaded = load_dataset(candidate)
+    loaded = load_dataset(local)
     (group,) = loaded.groups
     (step,) = group.provenance.recipe
     assert step["kind"] == "cluster"
@@ -357,24 +323,24 @@ def test_injected_cluster_round_trips_from_recipe_to_review(tmp_path):
     entries = [{"kind": "cluster", "classification": "visible", "bbox": adjusted}]
     saved = save_group_reviews(
         loaded,
-        tmp_path / "reviews",
+        local / "reviews.jsonl",
         group,
-        [_review(loaded, original, []), _review(loaded, modified, entries)],
+        [_review(original, []), _review(modified, entries)],
         previous={},
     )
     assert saved[modified.id].annotations[0].bbox == adjusted
 
-    manifest = candidate / "charts.jsonl"
+    manifest = local / "charts.jsonl"
     record = json.loads(manifest.read_text())
     stored_step = record["provenance"]["recipe"][0]
     stored_step["min_cases"] = stored_step["moved_count"] + 1
     manifest.write_text(json.dumps(record) + "\n")
     with pytest.raises(ValueError, match="cluster min_cases"):
-        load_dataset(candidate)
+        load_dataset(local)
 
     stored_step["min_cases"] = 8
     moves = stored_step["moves"]
     moves[1]["event_row"] = moves[0]["event_row"]
     manifest.write_text(json.dumps(record) + "\n")
     with pytest.raises(ValueError, match="duplicate cluster event row"):
-        load_dataset(candidate)
+        load_dataset(local)

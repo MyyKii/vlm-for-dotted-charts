@@ -37,8 +37,7 @@ htmlcov/
 /data/
 /datasets/
 /reviews/**
-!/reviews/*/
-!/reviews/*/reviews.jsonl
+!/reviews/reviews.jsonl
 
 # Model weights and checkpoints
 /models/

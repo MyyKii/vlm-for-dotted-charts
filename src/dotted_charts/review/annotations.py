@@ -2,7 +2,8 @@
 
 from datetime import UTC, datetime
 
-from dotted_charts.data.dataset import Chart, PatternAnnotation, Review
+from dotted_charts.data.dataset import Chart
+from dotted_charts.review.store import PatternAnnotation, Review
 
 
 def open_annotations(chart: Chart, saved: Review | None) -> list[dict]:
@@ -22,9 +23,7 @@ def open_annotations(chart: Chart, saved: Review | None) -> list[dict]:
     ]
 
 
-def make_review(
-    chart: Chart, revision: str, reviewer: str, draft: object, saved: Review | None = None
-) -> Review:
+def make_review(chart: Chart, reviewer: str, draft: object, saved: Review | None = None) -> Review:
     if not isinstance(draft, dict) or draft.get("id") != chart.id:
         raise ValueError(f"Der Entwurf passt nicht zu Chart {chart.id}.")
     decision = draft.get("decision")
@@ -64,7 +63,6 @@ def make_review(
     return Review(
         chart.id,
         chart.sha256,
-        revision,
         decision,
         confirmed,
         reviewer,

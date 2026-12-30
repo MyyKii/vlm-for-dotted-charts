@@ -29,6 +29,7 @@ Die Reihenfolge darf bei begründetem fachlichem Bedarf nach Freigabe angepasst 
 - [x] Nachtrag zu 4 und 5 (CR, DS, RV). Unabhängige Editoren und gemeinsame Review-Datei implementiert. Lokaler WebKit-Durchlauf mit synthetischen Pointer-Ereignissen bis zur Speicherung und zum erneuten Laden geprüft. Persönlich abgenommen.
 - [x] 6. Gemeinsame Bild- und Vorhersageschnittstellen (MT-01 bis MT-03)
 - [x] 7. Evaluation und Baselines (EV)
+- [ ] Gemeinsamer Nachtrag zu 4 bis 7 (DS, RV, MT, EV, EX). Lokale Generierung und inkrementeller Upload, bedarfsgerechtes HF-Review mit Git-Persistierung, splitweise Daten- und Review-Referenzen, gemeinsame Sample-Vorbereitung und bildfreie erneute Evaluation. Bestehende Entwicklungsartefakte bleiben erhalten. Unabhängiges Review und praktischer End-to-End-Test mit einem separaten privaten HF-Testrepository folgen separat. Die persönliche Abnahme bleibt bis zum erfolgreichen praktischen Test offen.
 - [ ] 8. DINOv3 (DI, MT, HW)
 - [ ] 9. Qwen und Fine-Tuning (QW, MT, HW)
 - [ ] 10. Weights & Biases und Experimentkonfiguration (EX)
