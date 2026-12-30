@@ -213,73 +213,6 @@
     },
     {
       "source_ref": "bpic2012",
-      "generation_id": "cluster-case-start",
-      "seed": 42,
-      "case_start_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T12:00:00Z"
-      ],
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T14:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T14:00:00Z"
-      ],
-      "style": {
-        "marker_diameter_pt": 2
-      },
-      "recipe": [
-        {
-          "kind": "cluster",
-          "size": 3,
-          "duration": "35min",
-          "max_duration_ratio": 0.5,
-          "max_shift": "10h",
-          "injection_window": [
-            "2011-10-17T08:00:00Z",
-            "2011-10-17T11:00:00Z"
-          ]
-        }
-      ]
-    },
-    {
-      "source_ref": "bpic2012",
-      "generation_id": "cluster-later",
-      "seed": 42,
-      "case_count": 48,
-      "case_start_window": [
-        "2011-10-14T00:00:00Z",
-        "2011-10-17T10:30:00Z"
-      ],
-      "case_event_window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T18:00:00Z"
-      ],
-      "window": [
-        "2011-10-17T08:00:00Z",
-        "2011-10-17T18:00:00Z"
-      ],
-      "style": {
-        "marker_diameter_pt": 2
-      },
-      "recipe": [
-        {
-          "kind": "cluster",
-          "size": 3,
-          "duration": "40min",
-          "max_duration_ratio": 0.5,
-          "max_shift": "10h",
-          "injection_window": [
-            "2011-10-17T10:30:00Z",
-            "2011-10-17T15:30:00Z"
-          ]
-        }
-      ]
-    },
-    {
-      "source_ref": "bpic2012",
       "generation_id": "outlier",
       "seed": 42,
       "case_count": 150,
@@ -365,17 +298,6 @@
         "marker_diameter_pt": 2
       },
       "recipe": [
-        {
-          "kind": "cluster",
-          "size": 3,
-          "duration": "35min",
-          "max_duration_ratio": 0.5,
-          "max_shift": "10h",
-          "injection_window": [
-            "2011-10-17T08:00:00Z",
-            "2011-10-17T11:00:00Z"
-          ]
-        },
         {
           "kind": "temporal_gap",
           "duration": "30min",

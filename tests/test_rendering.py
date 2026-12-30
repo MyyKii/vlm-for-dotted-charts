@@ -333,31 +333,6 @@ def test_injected_gap_without_a_box_does_not_suppress_a_visible_natural_gap():
     assert natural.bbox is not None
 
 
-def test_cluster_box_uses_only_visible_sequence_members_and_requires_three_cases():
-    events = _events(
-        *(
-            (case, f"{case}{i}", start + minute, activity)
-            for start, case in enumerate(("a", "b", "c"))
-            for i, (minute, activity) in enumerate(((0, "A"), (10, "B"), (11, "B"), (12, "B")))
-        )
-    )
-    members = tuple(events.event_id[events.activity == "B"])
-    region = PatternRegion("cluster", _at(10), _at(14), members, (1,))
-    _, full = render_chart_pair(events, events, regions=[region], style=_STYLE)
-    assert full.proposals[0].bbox == pytest.approx(_ink_box(full.png, "blue"), abs=1)
-
-    _, partial = render_chart_pair(
-        events, events, regions=[region], style=_STYLE, window=(_at(11), _at(15))
-    )
-    assert partial.proposals[0].issues == ("clipped",)
-    assert partial.proposals[0].bbox == pytest.approx(_ink_box(partial.png, "blue"), abs=1)
-    _, sparse = render_chart_pair(
-        events, events, regions=[region], style=_STYLE, window=(_at(12), _at(15))
-    )
-    assert sparse.proposals[0].bbox is None
-    assert "insufficient_context" in sparse.proposals[0].issues
-
-
 def test_outlier_box_is_enlarged_and_clipped_at_the_plot_edge():
     events = _events(
         ("a", "a0", 0, "A"),

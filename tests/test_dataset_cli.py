@@ -183,18 +183,23 @@ def test_explicit_hf_modes_delegate_to_existing_publishers(
     assert _HF in capsys.readouterr().out
 
 
-def test_four_pattern_recipe_round_trips_through_cli_review_and_release(tmp_path):
+def test_injection_recipe_and_manual_cluster_round_trip_through_cli_review_and_release(tmp_path):
     from dotted_charts.review.annotations import edit_annotation, make_review, open_annotations
 
     rows = ["case_id,activity,timestamp"]
     for case, minutes in (
-        ("z", (0, 5, 20, 45)),
-        ("a", (1, 6, 21, 46)),
-        ("m", (2, 7, 22, 47)),
+        ("z", (0, 5, 19, 26)),
+        ("a", (1, 6, 21, 28)),
+        ("m", (2, 7, 22, 29)),
         ("x", (23, 32)),
+        ("batch", (24, 45, 47, 48)),
+        ("batch2", (25, 45, 47, 48)),
+        # Coincident background pairs keep the outlier reference distances local.
+        ("background", tuple(minute for minute in range(60, 481, 60) for _ in range(2))),
     ):
         for index, minute in enumerate(minutes):
-            rows.append(f"{case},activity-{index},2025-01-01T00:{minute:02}:00Z")
+            hour, minute = divmod(minute, 60)
+            rows.append(f"{case},activity-{index},2025-01-01T{hour:02}:{minute:02}:00Z")
     (tmp_path / "source.csv").write_text("\n".join(rows))
     config = tmp_path / "input.json"
     config.write_text(
@@ -204,16 +209,10 @@ def test_four_pattern_recipe_round_trips_through_cli_review_and_release(tmp_path
                 "jobs": [
                     {
                         "source_ref": "demo",
-                        "generation_id": "four-patterns",
+                        "generation_id": "mixed-patterns",
                         "seed": 12,
-                        "style": {"width": 640, "height": 320},
+                        "style": {"width": 1600, "height": 320},
                         "recipe": [
-                            {
-                                "kind": "cluster",
-                                "size": 3,
-                                "duration": "4min",
-                                "max_duration_ratio": 0.5,
-                            },
                             {
                                 "kind": "temporal_gap",
                                 "duration": "2min",
@@ -256,22 +255,24 @@ def test_four_pattern_recipe_round_trips_through_cli_review_and_release(tmp_path
     loaded = load_dataset(candidate)
     assert loaded.revision == load_dataset(replay).revision
     (group,) = loaded.groups
-    cluster, gap, outlier, _ = group.provenance.recipe
+    gap, outlier, batch = group.provenance.recipe
+    assert batch["kind"] == "batching"
     assert gap["cutoff"] == "2025-01-01T00:30:00+00:00"
-    assert cluster["sequence_bounds"] == [[0, 2], [4, 6], [8, 10]]
-    assert cluster["timestamp_unit"] == "ns" and cluster["approximated_timestamps"] == 0
     assert outlier["event_row"] == 13
     assert outlier["placement"] == "internal"
-    assert outlier["target_unit"] == "ns"
+    assert outlier["target_unit"] == "us"
     assert "scipy" in group.provenance.software
     original, modified = group.charts
-    kinds = {"temporal_gap", "batching", "cluster", "outlier"}
-    assert {p.kind for p in modified.proposals if p.bbox} == kinds
+    injected_kinds = {"temporal_gap", "batching", "outlier"}
+    assert {p.kind for p in modified.proposals if p.bbox} == injected_kinds
+    assert all(proposal.kind != "cluster" for proposal in modified.proposals)
     reviews = {}
     for chart in (original, modified):
         draft = open_annotations(chart, None)
         for index, item in enumerate(draft):
             draft = edit_annotation(draft, index, chart, item.kind, "visible", item.bbox)
+        if chart == modified:
+            draft = edit_annotation(draft, None, chart, "cluster", "visible", (110, 30, 180, 90))
         review = make_review(chart, loaded.revision, "approved", "Checked all four classes", draft)
         reviews = save_reviewer_review(loaded, work, "markus", review, previous=reviews)
 
@@ -280,7 +281,73 @@ def test_four_pattern_recipe_round_trips_through_cli_review_and_release(tmp_path
     )
     assert run.returncode == 0, run.stderr
     released = load_dataset(release, require_reviewed=True)
-    assert {a.kind for a in released.reviews[modified.id][1].annotations} == kinds
+    assert {a.kind for a in released.reviews[modified.id][1].annotations} == injected_kinds | {
+        "cluster"
+    }
     negative = released.reviews[original.id][1]
     assert negative.decision == "approved" and not negative.annotations
     assert released.review_base_revision == loaded.revision
+
+
+def test_injected_cluster_round_trips_from_recipe_to_review(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from dotted_charts.review.annotations import edit_annotation, make_review, open_annotations
+
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    rows = ["case_id,activity,timestamp"]
+    for case in range(32):
+        for second in (case, 2400 + case, 2500 + case):
+            rows.append(f"{case},work,{(start + timedelta(seconds=second)).isoformat()}")
+    (tmp_path / "source.csv").write_text("\n".join(rows))
+    config = tmp_path / "cluster.json"
+    config.write_text(
+        json.dumps(
+            {
+                "sources": {"demo": {"source": "source.csv", "source_group": "demo"}},
+                "jobs": [
+                    {
+                        "source_ref": "demo",
+                        "generation_id": "cluster",
+                        "seed": 42,
+                        "window": [start.isoformat(), (start + timedelta(minutes=30)).isoformat()],
+                        "recipe": [{"kind": "cluster"}],
+                    }
+                ],
+                "splits": {"demo": "train"},
+            }
+        )
+    )
+    candidate = tmp_path / "candidate"
+    run = _run("generate_dataset.py", "--config", config, "--output", candidate)
+    assert run.returncode == 0, run.stderr
+    loaded = load_dataset(candidate)
+    (group,) = loaded.groups
+    (step,) = group.provenance.recipe
+    assert step["kind"] == "cluster"
+    assert step["moved_count"] == len(step["moves"]) >= 7
+    assert len({move["event_row"] for move in step["moves"]}) == len(step["moves"])
+    assert all(
+        start < datetime.fromisoformat(move["target"]) < start + timedelta(minutes=30)
+        for move in step["moves"]
+    )
+    original, modified = group.charts
+    assert original.proposals == ()
+    (proposal,) = modified.proposals
+    assert proposal.kind == "cluster"
+    left, top, right, bottom = proposal.bbox
+    assert 0 < left < right < modified.width and 0 < top < bottom < modified.height
+    draft = open_annotations(modified, None)
+    adjusted = (left - 1, top - 1, right + 1, bottom + 1)
+    draft = edit_annotation(draft, 0, modified, "cluster", "visible", adjusted)
+    review = make_review(modified, loaded.revision, "approved", "Expanded the box", draft)
+    saved = save_reviewer_review(loaded, tmp_path / "reviews", "markus", review, previous={})
+    assert saved[modified.id][1].annotations[0].bbox == adjusted
+
+    manifest = candidate / "charts.jsonl"
+    record = json.loads(manifest.read_text())
+    moves = record["provenance"]["recipe"][0]["moves"]
+    moves[1]["event_row"] = moves[0]["event_row"]
+    manifest.write_text(json.dumps(record) + "\n")
+    with pytest.raises(ValueError, match="duplicate cluster event row"):
+        load_dataset(candidate)

@@ -108,12 +108,11 @@ def generate_charts(
         elif isinstance(step, Cluster):
             record = {
                 "kind": "cluster",
-                "size": int(step.size),
-                "duration": step.duration.isoformat(),
-                "max_duration_ratio": step.max_duration_ratio,
-                "sequence_bounds": [list(bounds) for bounds in applied.sequence_bounds],
-                "timestamp_unit": "ns",
-                "approximated_timestamps": applied.approximated_timestamps,
+                "target_unit": applied.cluster_moves[0][1].unit,
+                "moves": [
+                    {"event_row": row, "target": target.isoformat()}
+                    for row, target in applied.cluster_moves
+                ],
             }
         else:
             record = {
@@ -125,9 +124,9 @@ def generate_charts(
                 "target_unit": applied.target.unit,
                 "placement": applied.placement,
             }
-        if isinstance(step, (Batching, Cluster)) and step.max_shift is not None:
+        if isinstance(step, Batching) and step.max_shift is not None:
             record["max_shift"] = step.max_shift.isoformat()
-        if step.injection_window is not None:
+        if not isinstance(step, Cluster) and step.injection_window is not None:
             record["injection_window"] = [
                 endpoint.isoformat() for endpoint in step.injection_window
             ]
@@ -153,7 +152,7 @@ def generate_charts(
             **(
                 {"scipy": version("scipy")}
                 if natural_outlier_min_distance_ratio is not None
-                or any(isinstance(step, Outlier) for step in recipe)
+                or any(isinstance(step, (Cluster, Outlier)) for step in recipe)
                 else {}
             ),
         },

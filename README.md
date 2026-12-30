@@ -8,11 +8,11 @@ This project investigates how reliably vision-language models (VLMs) and visual 
 
 Event logs record activities, timestamps, and case identifiers. A Dotted Chart visualizes these events as colored points, with time on the horizontal axis and cases on the vertical axis.
 
-The pipeline supports four pattern classes:
+Review and evaluation cover four pattern classes:
 
 - **Temporal Gap:** An unusually empty time interval between visible events.
 - **Batching:** A concentration of events from multiple cases around the same time.
-- **Cluster:** Several neighboring cases contain contiguous event sequences compressed into a shared time range.
+- **Cluster:** A compact, connected two-dimensional concentration of visible events is denser than the surrounding and overall plot. Injected clusters have provisional boxes. Reviewers add annotations for naturally occurring clusters.
 - **Outlier:** A delayed final event is unusually isolated from the visible point distribution in chart pixels.
 
 We compare Qwen-based vision-language models with a DINOv3-based object detector. The immediate objective is visual pattern detection and bounding-box localization. Natural-language explanations and causal process analysis are outside the current implementation scope.
@@ -120,7 +120,9 @@ original_chart, modified_chart = render_chart_pair(
 
 Each result contains clean PNG bytes in `.png` and unconfirmed annotations in `.proposals`. With a timezone-aware rendering `window=(start, end)`, both charts use the same compact case rows. A row is included if a marker is visible in either chart, including a marker clipped at the plot edge. Rows are numbered consecutively and ordered from the earliest original case start at the bottom to the latest at the top. Use `ChartStyle` to set the pixel dimensions, marker diameter in points, alpha, or activity palette. The default color scale is shared within the pair and can reuse colors for large activity sets.
 
-Proposal boxes use original PNG pixels with the top-left origin and exclusive right and bottom edges. A gap with only one visible flank can retain a flagged box. A batch needs visible contributing markers from at least two cases. A cluster needs three contributing cases with two visible sequence markers each. Every outlier box is centered on its marker and spans two marker diameters in both dimensions before clipping to the plot. Outlier placement and annotation use Agg to test clipped markers for raster coverage. Proposals without enough visible evidence can carry a reason and no box. Coincident markers are considered geometrically visible. `draw_overlay(png, proposals)` in `dotted_charts.rendering.annotations` returns a separate image for inspection.
+Proposal boxes use original PNG pixels with the top-left origin and exclusive right and bottom edges. A gap with only one visible flank can retain a flagged box. A batch needs visible contributing markers from at least two cases. Every outlier box is centered on its marker and spans two marker diameters in both dimensions before clipping to the plot. Outlier placement and annotation use Agg to test clipped markers for raster coverage. Proposals without enough visible evidence can carry a reason and no box. Coincident markers are considered geometrically visible. `draw_overlay(png, proposals)` in `dotted_charts.rendering.annotations` returns a separate image for inspection.
+
+A cluster proposal encloses the radii of the visible injected markers that still form the cluster after all recipe steps. Reviewers can extend the box to include nearby natural points that visually belong to the same cluster.
 
 Natural proposals are off by default. Enable gaps with `natural_gaps` and use `natural_gap_min` to override the 30-minute threshold. An overlapping injected gap suppresses a natural proposal only if the injected proposal has a box.
 
@@ -197,16 +199,17 @@ Save a JSON configuration for your dataset. The generator records the current ch
 - Sources accept `columns`, `source_timezone` and `download_to` as in `load_event_log()`. Relative source and download paths are resolved from the JSON directory.
 - Jobs accept `case_ids` or `case_count`, optional `case_start_window` and `case_event_window` for selection, a separate `window` for rendering, and `style` fields `width`, `height`, `marker_diameter_pt`, `alpha` and `palette`. Use `load_config_ref` with custom source-column mappings. Use two timezone-aware ISO 8601 strings for each time window. Omit `window` to render the full chart.
 - The recipe is applied in order. A gap accepts `duration`, optional `cutoff` and optional half-open `injection_window`; batching accepts `size`, `min_size`, optional `jitter`, `center`, `max_shift` and `injection_window`. An empty or omitted recipe produces one control. Choose case counts and pattern parameters that the source log can support.
-- A cluster accepts `size` (at least three adjacent cases), `duration`, `max_duration_ratio`, optional `max_shift` and optional `injection_window`. Each sequence has at least three events. Its start stays fixed, and its final timestamp is exactly one target duration later at injection time. The selector uses the shortest sequence per start that meets the duration and order constraints. Fractional nanoseconds are rounded to the nearest nanosecond with ties rounded up, and the recipe records the number of approximated timestamps.
+- A cluster accepts only `{"kind": "cluster"}`. The seed determines which nearby case rows contribute and where their events move in the chart. The step preserves each current case start and the event order, and can move events into view from either side of the window. Cluster size and shape vary with the plot geometry, marker size and background density. A separate density-based minimum increases the required number of distinguishable points in denser plots, with a floor of seven. A step that cannot construct a valid candidate raises an error. If a later injection breaks the cluster, the final chart has no valid proposal for it.
+- The effective cluster step records the zero-based source event position and UTC target for each move, with a shared timestamp unit. Replay uses the existing source checksum, selection settings, seed, chart window and style.
 - An outlier accepts `min_distance_ratio` (finite and greater than 1), a positive `offset`, and an optional half-open `injection_window` for the source and destination. The search moves one visible last event forward on its case row, maximizing its distance to the nearest other visible event over the pixel-spaced targets. The reference for each candidate is the 95th percentile of nearest-neighbor distances among the other visible events, with a floor of one marker diameter. Internal placement, fallback and final validation all use this same score in their respective chart geometry. If the internal search fails, the target is the last visible timestamp plus `offset`. The fallback must meet the isolation threshold and stay inside any explicit chart window. Automatic chart bounds grow together for both images. Final regions are checked in the final chart.
-- The effective recipe stores cluster sequence endpoints and the outlier event as zero-based positions in the source event order. For an outlier it also records the target UTC timestamp and unit and whether the step used internal placement or the fallback. Replay uses the source checksum, selection settings, seed, chart window and style. Generate new recipes with the current outlier fields.
+- For outliers, the effective recipe records the zero-based source event position, target UTC timestamp, timestamp unit and placement method. Replay uses the source checksum, selection settings, seed, chart window and style. Generate new recipes with the current outlier fields.
 
-Additional recipe entries:
+The [cluster validation recipe](configs/datasets/cluster_test.json) uses the local BPIC2012 log and its train split. It generates four seeds for each of the 6 h, 24 h and 72 h views.
+
+Outlier recipe entry:
 
 ```json
 [
-  {"kind": "cluster", "size": 6, "duration": "30min", "max_duration_ratio": 0.5,
-   "max_shift": "4h", "injection_window": ["2025-01-03T09:00:00Z", "2025-01-03T14:00:00Z"]},
   {"kind": "outlier", "min_distance_ratio": 1.5, "offset": "2h",
    "injection_window": ["2025-01-03T09:00:00Z", "2025-01-03T17:00:00Z"]}
 ]

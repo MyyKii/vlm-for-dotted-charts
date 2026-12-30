@@ -1,18 +1,18 @@
 """Inject ordered time patterns into the normalized event table."""
 
-from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from fractions import Fraction
 from itertools import pairwise
 from math import ceil, isfinite
 from typing import Literal, get_args
 
 import numpy as np
 import pandas as pd
+from matplotlib.transforms import Bbox
 from scipy.spatial import cKDTree
 
 from dotted_charts.data.event_logs import case_starts
+from dotted_charts.rendering.annotations import _cluster_members, _cluster_minimum
 from dotted_charts.rendering.charts import (
     ChartStyle,
     _display_points,
@@ -47,19 +47,15 @@ class Batching:
 
 
 @dataclass(frozen=True)
-class Cluster:
-    size: int
-    duration: str | pd.Timedelta
-    max_duration_ratio: float
-    max_shift: str | pd.Timedelta | None = None
-    injection_window: TimeWindow | None = None
-
-
-@dataclass(frozen=True)
 class Outlier:
     min_distance_ratio: float
     offset: str | pd.Timedelta
     injection_window: TimeWindow | None = None
+
+
+@dataclass(frozen=True)
+class Cluster:
+    """Construct a compact point cloud in the visible chart."""
 
 
 InjectionStep = TemporalGap | Batching | Cluster | Outlier
@@ -69,11 +65,10 @@ InjectionStep = TemporalGap | Batching | Cluster | Outlier
 class AppliedInjection:
     parameters: InjectionStep
     moved_count: int
-    sequence_bounds: tuple[tuple[int, int], ...] = ()
     event_row: int | None = None
-    approximated_timestamps: int = 0
     target: pd.Timestamp | None = None
     placement: Literal["internal", "fallback"] | None = None
+    cluster_moves: tuple[tuple[int, pd.Timestamp], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -117,17 +112,16 @@ class _Batch:
     jitter: int
 
 
-@dataclass(frozen=True)
-class _Cluster:
-    sequences: tuple[slice, ...]
-    duration: int
-
-
 @dataclass
 class _Outlier:
     row: int
     before: int
     min_distance_ratio: float
+
+
+@dataclass(frozen=True)
+class _Cluster:
+    rows: np.ndarray
 
 
 def inject_patterns(
@@ -157,11 +151,8 @@ def inject_patterns(
         )
 
     steps, unit = _prepare_recipe(recipe, original["timestamp"].dt.unit)
-    chart_window = (
-        _utc_window(window, "Chart window")
-        if any(isinstance(step, Outlier) for step in steps)
-        else None
-    )
+    needs_geometry = any(isinstance(step, (Cluster, Outlier)) for step in steps)
+    chart_window = _utc_window(window, "Chart window") if needs_geometry else None
     try:
         times = original["timestamp"].dt.as_unit(unit).array.asi8.copy()
     except (ValueError, OverflowError) as error:
@@ -170,7 +161,7 @@ def inject_patterns(
     cases = original["case_id"].to_numpy()
     source_rows = original["source_row"].to_numpy()
     traces = ()
-    if len(cases) and any(isinstance(step, (Cluster, Outlier)) for step in steps):
+    if len(cases) and needs_geometry:
         starts = np.r_[0, np.flatnonzero(cases[1:] != cases[:-1]) + 1, len(cases)]
         by_case = {cases[first]: slice(int(first), int(stop)) for first, stop in pairwise(starts)}
         traces = tuple(by_case[case] for case in case_starts(original).index)
@@ -197,16 +188,20 @@ def inject_patterns(
                     )
                 )
             elif isinstance(step, Cluster):
-                cluster, moved, approximated = _inject_cluster(
-                    times, source_rows, traces, step, unit, step_rng
+                rows, targets = _inject_cluster(
+                    original, times, traces, unit, chart_window, style, step_rng
                 )
-                pending.append(cluster)
-                bounds = tuple(
-                    (int(source_rows[rows.start]), int(source_rows[rows.stop - 1]))
-                    for rows in cluster.sequences
-                )
+                times[rows] = targets
+                pending.append(_Cluster(rows))
                 applied.append(
-                    AppliedInjection(step, moved, bounds, approximated_timestamps=approximated)
+                    AppliedInjection(
+                        step,
+                        len(rows),
+                        cluster_moves=tuple(
+                            (int(source_rows[row]), _timestamp(int(target), unit))
+                            for row, target in zip(rows, targets, strict=True)
+                        ),
+                    )
                 )
             else:
                 row, target, placement = _outlier_target(
@@ -227,14 +222,26 @@ def inject_patterns(
             raise ValueError(f"Injection step {step_number}: {error}") from error
 
     modified["timestamp"] = pd.DatetimeIndex(times.view(f"datetime64[{unit}]"), tz="UTC").array
+    final_isolation = {}
     outliers = [pattern for pattern in pending if isinstance(pattern, _Outlier)]
-    final_isolation = (
-        _final_outlier_isolation(original, modified, outliers, chart_window, style)
-        if outliers
-        else {}
-    )
+    clusters = {
+        step: pattern
+        for step, pattern in enumerate(pending, start=1)
+        if isinstance(pattern, _Cluster)
+    }
+    final_clusters = {}
+    if outliers or clusters:
+        points, visible, radius, plot = _visible_plot_points(
+            original, modified, chart_window, style
+        )
+        if outliers:
+            final_isolation = _final_outlier_isolation(outliers, points, visible, 2 * radius)
+        final_clusters = {
+            step: _cluster_members(points, visible, pattern.rows, plot, radius)
+            for step, pattern in clusters.items()
+        }
     regions, invalidated = _final_regions(
-        times, original["event_id"].to_numpy(), pending, unit, final_isolation
+        times, original["event_id"].to_numpy(), pending, unit, final_isolation, final_clusters
     )
     return InjectionResult(
         original,
@@ -298,21 +305,24 @@ def _prepare_recipe(
     steps = []
     for step_number, step in enumerate(recipe, start=1):
         try:
-            if not isinstance(step, (TemporalGap, Batching, Cluster, Outlier)):
+            if isinstance(step, Cluster):
+                steps.append(step)
+                continue
+            if not isinstance(step, (TemporalGap, Batching, Outlier)):
                 raise ValueError("expected TemporalGap, Batching, Cluster or Outlier")
             window = _utc_window(step.injection_window, "injection_window")
             position = None
-            max_shift = (
-                _positive_duration(step.max_shift, "max_shift")
-                if isinstance(step, (Batching, Cluster)) and step.max_shift is not None
-                else None
-            )
             if isinstance(step, TemporalGap):
                 duration = _positive_duration(step.duration, "gap duration")
                 position = _utc_parameter(step.cutoff)
                 steps.append(TemporalGap(duration, position, window))
                 durations = (duration,)
             elif isinstance(step, Batching):
+                max_shift = (
+                    _positive_duration(step.max_shift, "max_shift")
+                    if step.max_shift is not None
+                    else None
+                )
                 jitter = pd.Timedelta(step.jitter)
                 if pd.isna(jitter) or jitter < pd.Timedelta(0):
                     raise ValueError("jitter must be non-negative")
@@ -333,18 +343,6 @@ def _prepare_recipe(
                     )
                 )
                 durations = (jitter, max_shift)
-            elif isinstance(step, Cluster):
-                if not isinstance(step.size, (int, np.integer)) or step.size < 3:
-                    raise ValueError("cluster size must be an integer of at least 3")
-                ratio = step.max_duration_ratio
-                if type(ratio) not in (int, float) or not isfinite(ratio) or not 0 < ratio <= 1:
-                    raise ValueError("max_duration_ratio must be in (0, 1]")
-                duration = _positive_duration(step.duration, "cluster duration")
-                steps.append(
-                    replace(step, duration=duration, max_shift=max_shift, injection_window=window)
-                )
-                durations = (duration, max_shift)
-                unit = "ns"
             else:
                 ratio = step.min_distance_ratio
                 if type(ratio) not in (int, float) or not isfinite(ratio) or ratio <= 1:
@@ -601,89 +599,6 @@ def _choose_center(
     raise AssertionError("batch center offset exceeds the optimal intervals")
 
 
-def _round_offset(numerator: int, span: int) -> int:
-    return (2 * numerator + span) // (2 * span)
-
-
-def _compress(trace: np.ndarray, duration: int) -> tuple[list[int], int]:
-    start = int(trace[0])
-    span = int(trace[-1]) - start
-    targets = []
-    approximated = 0
-    for time in trace:
-        numerator = (int(time) - start) * duration
-        targets.append(start + _round_offset(numerator, span))
-        approximated += bool(numerator % span)
-    return targets, approximated
-
-
-def _inject_cluster(
-    times: np.ndarray,
-    source_rows: np.ndarray,
-    traces: tuple[slice, ...],
-    step: Cluster,
-    unit: str,
-    rng: np.random.Generator,
-) -> tuple[_Cluster, int, int]:
-    duration = _ticks(step.duration, unit)
-    ratio = Fraction(str(step.max_duration_ratio))
-    min_span = max(duration + 1, -(-duration * ratio.denominator // ratio.numerator))
-    max_shift = _ticks(step.max_shift, unit) if step.max_shift is not None else None
-    low, high = _tick_window(step.injection_window, unit)
-    # Only source-row descents can turn a newly tied time pair into an order inversion.
-    descents = np.flatnonzero(source_rows[:-1] > source_rows[1:])
-    candidates: list[list[tuple[int, slice]]] = []
-    for trace in traces:
-        options = []
-        for first in range(trace.start, trace.stop - 2):
-            start = int(times[first])
-            if start < low or start + duration >= high:
-                continue
-            if start + min_span > _MAX_TICK:
-                continue
-            earliest = bisect_left(times, start + min_span, first + 2, trace.stop)
-            first_descent = bisect_left(descents, first)
-            for last in range(earliest, trace.stop):
-                span = int(times[last]) - start
-                if max_shift is not None and span - duration > max_shift:
-                    break
-                last_descent = bisect_left(descents, last, first_descent)
-                if any(
-                    _round_offset((int(times[row]) - start) * duration, span)
-                    == _round_offset((int(times[row + 1]) - start) * duration, span)
-                    for row in descents[first_descent:last_descent]
-                ):
-                    continue
-                options.append((start, slice(first, last + 1)))
-                break
-        candidates.append(options)
-
-    # Slice the complete ordering so a case without candidates still breaks adjacency.
-    for index in rng.permutation(max(0, len(traces) - step.size + 1)):
-        block = candidates[index : index + step.size]
-        if not all(block):
-            continue
-        choices = [iter(options) for options in block]
-        current = [next(options) for options in choices]
-        while True:
-            earliest = min(range(len(current)), key=lambda i: current[i][0])
-            if max(start for start, _ in current) - current[earliest][0] <= duration:
-                sequences = tuple(rows for _, rows in current)
-                moved = approximated = 0
-                for rows in sequences:
-                    targets, rounded = _compress(times[rows], duration)
-                    moved += int(np.count_nonzero(times[rows] != targets))
-                    approximated += rounded
-                    times[rows] = targets
-                return _Cluster(sequences, duration), moved, approximated
-            # The earliest start must advance before this block can fit a common interval.
-            following = next(choices[earliest], None)
-            if following is None:
-                break
-            current[earliest] = following
-    raise ValueError(f"no cluster of {step.size} adjacent cases fits the configured limits")
-
-
 def _outlier_distances(
     background: np.ndarray, destinations: np.ndarray, diameter: float
 ) -> tuple[np.ndarray, float]:
@@ -825,18 +740,139 @@ def _outlier_target(
     return best_row, target, "fallback"
 
 
-def _final_outlier_isolation(
+def _inject_cluster(
     original: pd.DataFrame,
-    modified: pd.DataFrame,
-    outliers: list[_Outlier],
+    times: np.ndarray,
+    traces: tuple[slice, ...],
+    unit: str,
     window: TimeWindow | None,
     style: ChartStyle,
-) -> dict[int, float]:
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray]:
+    if not traces:
+        raise ValueError("cluster requires cases with movable events")
+    current = original.assign(
+        timestamp=pd.DatetimeIndex(times.view(f"datetime64[{unit}]"), tz="UTC")
+    )
+    ax, origin, case_rows, marker_radius = _setup_pair_axes(original, current, window, style)
+    x = _elapsed(pd.DatetimeIndex(current["timestamp"]), origin)
+    y = current["case_id"].map(case_rows).to_numpy(dtype=float)
+    points = _display_points(ax, x, y)
+    visible = _visible_markers(points, ax.bbox, marker_radius, style.alpha)
+    plot = ax.bbox
+    minimum = _cluster_minimum(int(visible.sum()), plot)
+    capacity = np.array([trace.stop - trace.start - 1 for trace in traces])
+    if (capacity > 0).sum() < 3 or capacity.sum() < minimum:
+        raise ValueError("cluster has too few movable events across neighboring cases")
+
+    # Give offscreen cases a provisional height between their visible neighbors.
+    # A trial's actual row compaction is checked before accepting it.
+    indices = np.arange(len(traces))
+    first_rows = [trace.start for trace in traces]
+    levels = points[first_rows, 1]
+    shown = np.isfinite(levels)
+    if shown.sum() >= 3:
+        levels = np.interp(indices, indices[shown], levels[shown])
+        pitch = np.ptp(levels) / (shown.sum() - 1)
+    else:
+        pitch = plot.height / len(traces)
+        levels = plot.y0 + (indices + 0.5) * pitch
+
+    short_side = min(plot.width, plot.height)
+    rows_needed = minimum / max(1, np.median(capacity))
+    base_radius = min(
+        0.20 * short_side,
+        max(max(2.8, rows_needed) * pitch, 10 * marker_radius, 0.027 * short_side),
+    )
+    origin_floor = origin.floor(unit)
+    base_tick = _ticks(origin_floor, unit)
+    ticks_per_second = _ticks(pd.Timedelta(seconds=1), unit)
+    origin_offset = (origin - origin_floor) / pd.Timedelta(seconds=1)
+    seconds_low, seconds_high = ax.get_xlim()
+    ticks_per_pixel = (seconds_high - seconds_low) * ticks_per_second / plot.width
+    starts = times[first_rows]
+
+    for _ in range(24):
+        y_radius = min(0.22 * short_side, base_radius * rng.uniform(0.85, 1.30))
+        x_radius = y_radius * rng.uniform(0.75, 1.30)
+        center_x = rng.uniform(plot.x0 + x_radius, plot.x1 - x_radius)
+        center_y = rng.choice(levels[capacity > 0])
+        chords = x_radius * np.sqrt(np.maximum(0, 1 - ((levels - center_y) / y_radius) ** 2))
+        center_tick = base_tick + round(
+            (seconds_low + origin_offset) * ticks_per_second
+            + (center_x - plot.x0) * ticks_per_pixel
+        )
+        widths = np.rint(chords * ticks_per_pixel)
+        slots = np.minimum(capacity, np.floor(chords / max(1, marker_radius)).astype(int))
+        slots[(starts > center_tick) & ((starts - center_tick) >= widths)] = 0
+        if slots.sum() < minimum:
+            continue
+        pool = np.repeat(indices, slots)
+        weights = np.repeat(chords / np.maximum(1, slots), slots)
+        count = min(len(pool), ceil(minimum * rng.uniform(1.25, 1.85)))
+        picked = rng.choice(len(pool), size=count, replace=False, p=weights / weights.sum())
+        per_case = np.bincount(pool[picked], minlength=len(traces))
+        moves = {}
+        for index in np.flatnonzero(per_case):
+            trace = traces[index]
+            stamps = times[trace]
+            count = per_case[index]
+            # Take the block around the insertion position, allowing earlier or
+            # later events to supply it. The two unchanged neighbors bound it.
+            first = int(
+                np.clip(stamps.searchsorted(center_tick) - count // 2, 1, len(stamps) - count)
+            )
+            low = max(center_tick - int(widths[index]), int(stamps[first - 1]) + 1)
+            high = center_tick + int(widths[index])
+            if first + count < len(stamps):
+                high = min(high, int(stamps[first + count]) - 1)
+            if high - low + 1 < count:
+                continue
+            targets = np.sort(rng.integers(0, high - low - count + 2, size=count))
+            targets += low + np.arange(count)
+            moves.update(
+                (trace.start + offset, int(target))
+                for offset, target in enumerate(targets, first)
+                if target != stamps[offset]
+            )
+        if len(moves) < minimum:
+            continue
+        rows = np.array(list(moves))
+        targets = np.array(list(moves.values()), dtype=times.dtype)
+        trial = times.copy()
+        trial[rows] = targets
+        candidate = original.assign(
+            timestamp=pd.DatetimeIndex(trial.view(f"datetime64[{unit}]"), tz="UTC")
+        )
+        trial_points, trial_visible, radius, trial_plot = _visible_plot_points(
+            original, candidate, window, style
+        )
+        if len(_cluster_members(trial_points, trial_visible, rows, trial_plot, radius)) == len(
+            rows
+        ):
+            return rows, targets
+    raise ValueError(
+        "cluster could not place a compact visible group with sufficient density contrast"
+    )
+
+
+def _visible_plot_points(
+    original: pd.DataFrame,
+    modified: pd.DataFrame,
+    window: TimeWindow | None,
+    style: ChartStyle,
+) -> tuple[np.ndarray, np.ndarray, float, Bbox]:
     ax, origin, case_rows, radius = _setup_pair_axes(original, modified, window, style)
     x = _elapsed(pd.DatetimeIndex(modified["timestamp"]), origin)
     y = modified["case_id"].map(case_rows).to_numpy(dtype=float)
     points = _display_points(ax, x, y)
     visible = _visible_markers(points, ax.bbox, radius, style.alpha)
+    return points, visible, radius, ax.bbox
+
+
+def _final_outlier_isolation(
+    outliers: list[_Outlier], points: np.ndarray, visible: np.ndarray, diameter: float
+) -> dict[int, float]:
     if visible.sum() < 2:
         return {}
     visible_rows = np.flatnonzero(visible)
@@ -844,7 +880,7 @@ def _final_outlier_isolation(
     isolation = {}
     for row in {pattern.row for pattern in outliers if visible[pattern.row]}:
         nearest, reference = _outlier_distances(
-            neighbors[visible_rows != row], points[[row]], 2 * radius
+            neighbors[visible_rows != row], points[[row]], diameter
         )
         isolation[row] = nearest[0] / reference
     return isolation
@@ -897,6 +933,7 @@ def _final_regions(
     pending: list[_Gap | _Batch | _Cluster | _Outlier],
     unit: str,
     final_isolation: dict[int, float],
+    final_clusters: dict[int, np.ndarray],
 ) -> tuple[tuple[PatternRegion, ...], tuple[InvalidatedPattern, ...]]:
     ordered = None
     valid_gaps = []
@@ -909,21 +946,18 @@ def _final_regions(
                 region = _batch_region(times, event_ids, pattern, step, unit)
                 reason = "too few moved events remain in the batch window"
             elif isinstance(pattern, _Cluster):
-                starts = [int(times[rows.start]) for rows in pattern.sequences]
-                ends = [int(times[rows.stop - 1]) for rows in pattern.sequences]
-                # The target duration already met the original ratio for every sequence.
-                if max(starts) - min(starts) <= pattern.duration and all(
-                    0 < end - start <= pattern.duration
-                    for start, end in zip(starts, ends, strict=True)
-                ):
+                rows = final_clusters[step]
+                if len(rows):
                     region = PatternRegion(
                         "cluster",
-                        _timestamp(min(starts), unit),
-                        _timestamp(max(ends), unit),
-                        tuple(event for rows in pattern.sequences for event in event_ids[rows]),
+                        _timestamp(int(times[rows].min()), unit),
+                        _timestamp(int(times[rows].max()), unit),
+                        tuple(sorted(event_ids[rows])),
                         (step,),
                     )
-                reason = "cluster sequences no longer satisfy the compression limits"
+                reason = (
+                    "cluster is no longer a visible compact group with sufficient density contrast"
+                )
             else:
                 row = pattern.row
                 target = int(times[row])

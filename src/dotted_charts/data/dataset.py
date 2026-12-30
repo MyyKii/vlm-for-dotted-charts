@@ -21,7 +21,7 @@ from matplotlib.colors import is_color_like
 from PIL import Image
 
 from dotted_charts.data.patterns import PATTERN_KINDS, PatternKind
-from dotted_charts.rendering.annotations import AnnotationProposal, Box
+from dotted_charts.rendering.annotations import _MIN_CLUSTER_POINTS, AnnotationProposal, Box
 
 Split = Literal["train", "validation", "test"]
 _SPLITS = {"train", "validation", "test"}
@@ -600,15 +600,8 @@ def _validate_step(step: dict) -> None:
         optional.add("max_shift")
         position = "center"
     elif kind == "cluster":
-        fields = common | {
-            "size",
-            "duration",
-            "max_duration_ratio",
-            "sequence_bounds",
-            "timestamp_unit",
-            "approximated_timestamps",
-        }
-        optional.add("max_shift")
+        fields = common | {"moves", "target_unit"}
+        optional.clear()
     elif kind == "outlier":
         fields = common | {
             "min_distance_ratio",
@@ -624,7 +617,7 @@ def _validate_step(step: dict) -> None:
     if not fields <= step.keys() <= fields | optional:
         raise ValueError("invalid effective recipe fields")
 
-    if kind in ("temporal_gap", "cluster") and _duration(step["duration"]) <= pd.Timedelta(0):
+    if kind == "temporal_gap" and _duration(step["duration"]) <= pd.Timedelta(0):
         raise ValueError(f"invalid effective {kind} duration")
     if "max_shift" in step and _duration(step["max_shift"]) <= pd.Timedelta(0):
         raise ValueError("invalid effective max_shift")
@@ -635,28 +628,23 @@ def _validate_step(step: dict) -> None:
         if _duration(step["jitter"]) < pd.Timedelta(0):
             raise ValueError("invalid effective batch jitter")
     elif kind == "cluster":
-        size, ratio = step["size"], step["max_duration_ratio"]
-        bounds, approximated = step["sequence_bounds"], step["approximated_timestamps"]
+        moves, unit = step["moves"], step["target_unit"]
         if (
-            type(size) is not int
-            or not 3 <= size <= moved
-            or type(ratio) not in (int, float)
-            or not isfinite(ratio)
-            or not 0 < ratio <= 1
-            or not isinstance(bounds, list)
-            or len(bounds) != size
-            or any(
-                not isinstance(pair, list)
-                or len(pair) != 2
-                or any(type(row) is not int or row < 0 for row in pair)
-                for pair in bounds
-            )
-            or len({row for pair in bounds for row in pair}) != 2 * size
-            or step["timestamp_unit"] != "ns"
-            or type(approximated) is not int
-            or approximated < 0
+            not isinstance(moves, list)
+            or moved != len(moves)
+            or moved < _MIN_CLUSTER_POINTS
+            or unit not in ("s", "ms", "us", "ns")
         ):
-            raise ValueError("invalid effective cluster parameters or sequence bounds")
+            raise ValueError("invalid effective cluster moves or target unit")
+        rows = set()
+        for move in moves:
+            if not isinstance(move, dict) or move.keys() != {"event_row", "target"}:
+                raise ValueError("invalid effective cluster move")
+            row = move["event_row"]
+            if type(row) is not int or row < 0 or row in rows:
+                raise ValueError("invalid or duplicate cluster event row")
+            rows.add(row)
+            _utc_time(move["target"]).as_unit(unit, round_ok=False)
     elif kind == "outlier":
         ratio = step["min_distance_ratio"]
         if (

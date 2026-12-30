@@ -1,6 +1,9 @@
+from io import BytesIO
+
 import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
+from PIL import Image, ImageChops
 
 from dotted_charts.data.patterns import (
     Batching,
@@ -30,6 +33,151 @@ def _events(*rows):
 
 def _times(frame):
     return frame.set_index("event_id")["timestamp"].to_dict()
+
+
+def test_cluster_moves_offscreen_events_and_preserves_complete_traces():
+    events = _events(
+        *(
+            (str(case), f"{case}-{index}", second)
+            for case in range(32)
+            for index, second in enumerate((case, 2400 + case, 2500 + case))
+        )
+    )
+    snapshot = events.copy()
+    options = dict(seed=42, window=(_at(0), _at(1800)))
+    first = inject_patterns(events, [Cluster()], **options)
+    replay = inject_patterns(events, [Cluster()], **options)
+
+    assert_frame_equal(events, snapshot)
+    assert_frame_equal(first.modified, replay.modified)
+    assert first.regions == replay.regions
+    assert first.effective_recipe == replay.effective_recipe
+    assert_frame_equal(first.modified.drop(columns="timestamp"), events.drop(columns="timestamp"))
+    groups = first.modified.groupby("case_id")["timestamp"]
+    assert groups.first().equals(events.groupby("case_id")["timestamp"].first())
+    assert groups.apply(lambda stamps: stamps.is_monotonic_increasing).all()
+    (region,) = first.regions
+    assert region.kind == "cluster"
+    assert len(region.event_ids) >= 7
+    assert (events.set_index("event_id").loc[list(region.event_ids), "timestamp"] > _at(1800)).all()
+    assert _at(0) < region.start < region.end < _at(1800)
+    original, modified = render_chart_pair(
+        first.original, first.modified, regions=first.regions, window=options["window"]
+    )
+    (proposal,) = modified.proposals
+    with Image.open(BytesIO(original.png)) as left, Image.open(BytesIO(modified.png)) as right:
+        x0, y0, x1, y1 = ImageChops.difference(left, right).getbbox()
+    left, top, right, bottom = proposal.bbox
+    assert 0 < left <= x0 < x1 <= right < 2400
+    assert 0 < top <= y0 < y1 <= bottom < 1200
+
+
+def test_cluster_varies_by_seed_and_uses_more_points_with_denser_background():
+    def chart(background):
+        return _events(
+            *(
+                (str(case), f"{case}-{index}", second)
+                for case in range(100)
+                for index, second in enumerate(
+                    (case, *(200 + (53 * case + 157 * i) % 1470 for i in range(background)), 2200)
+                )
+            )
+        )
+
+    def clusters(events):
+        for seed in (7, 17, 42, 91):
+            result = inject_patterns(events, [Cluster()], seed=seed, window=(_at(0), _at(1800)))
+            (region,) = result.regions
+            yield region
+
+    sparse = list(clusters(chart(0)))
+    dense = list(clusters(chart(25)))
+    assert len({len(region.event_ids) for region in sparse}) > 1
+    assert len({region.end - region.start for region in sparse}) > 1
+    assert len({region.start for region in sparse}) == len(sparse)
+    assert sum(len(region.event_ids) for region in dense) > sum(
+        len(region.event_ids) for region in sparse
+    )
+
+
+def test_infeasible_cluster_reports_its_recipe_step():
+    events = _events(*((str(case), str(case), case) for case in range(30)))
+    with pytest.raises(ValueError, match="Injection step 1.*cluster"):
+        inject_patterns(events, [Cluster()], seed=4)
+
+
+def test_final_cluster_survives_an_unrelated_gap_but_not_displacement_out_of_view():
+    events = _events(
+        *(
+            (str(case), f"{case}-{index}", second)
+            for case in range(32)
+            for index, second in enumerate((case, 2400 + case, 2500 + case))
+        )
+    )
+    options = dict(seed=42, window=(_at(0), _at(1800)))
+    (cluster,) = inject_patterns(events, [Cluster()], **options).regions
+    survives = inject_patterns(events, [Cluster(), TemporalGap("10s", _at(2200))], **options)
+    assert cluster in survives.regions
+    before = inject_patterns(events, [TemporalGap("10s", _at(2200)), Cluster()], **options)
+    assert any(region.kind == "cluster" for region in before.regions)
+    destroyed = inject_patterns(events, [Cluster(), TemporalGap("1800s", cluster.start)], **options)
+    assert all(region.kind != "cluster" for region in destroyed.regions)
+    assert any(item.step == 1 for item in destroyed.invalidated)
+    _, modified = render_chart_pair(
+        destroyed.original, destroyed.modified, regions=destroyed.regions, window=options["window"]
+    )
+    assert all(proposal.kind != "cluster" for proposal in modified.proposals)
+
+
+@pytest.mark.parametrize(
+    ("other", "kind"),
+    [(Batching(8, 3, center=_at(600)), "batching"), (Outlier(1.05, "50s"), "outlier")],
+)
+@pytest.mark.parametrize("cluster_first", [False, True])
+def test_cluster_combines_with_batching_and_outlier_in_both_orders(other, kind, cluster_first):
+    events = _events(
+        *(
+            (str(case), f"{case}-{index}", second)
+            for case in range(32)
+            for index, second in enumerate(
+                (case, 2400 + case, 2500 + case) if case < 31 else (case, 1700)
+            )
+        )
+    )
+    recipe = [Cluster(), other] if cluster_first else [other, Cluster()]
+    window = (_at(0), _at(1800))
+    result = inject_patterns(events, recipe, seed=42, window=window)
+    _, modified = render_chart_pair(
+        result.original, result.modified, regions=result.regions, window=window
+    )
+    assert {proposal.kind for proposal in modified.proposals if proposal.bbox} == {"cluster", kind}
+
+
+def test_batching_can_move_cluster_members_into_a_line_and_invalidate_the_cluster():
+    events = _events(
+        *(
+            (str(case), f"{case}-{index}", second)
+            for case in range(100)
+            for index, second in enumerate((case, 2220))
+        )
+    )
+    options = dict(seed=42, window=(_at(0), _at(1800)))
+    (cluster,) = inject_patterns(events, [Cluster()], **options).regions
+    center = (cluster.start + (cluster.end - cluster.start) / 2).round("us")
+    size = len(cluster.event_ids)
+    batch = Batching(
+        size,
+        size,
+        center=center,
+        injection_window=(cluster.start, cluster.end + pd.Timedelta("1us")),
+    )
+    result = inject_patterns(events, [Cluster(), batch], **options)
+
+    (region,) = result.regions
+    assert region.kind == "batching"
+    assert set(region.event_ids) == set(cluster.event_ids)
+    assert region.start == region.end == center
+    assert result.invalidated[0].step == 1
 
 
 def test_control_recipe_selects_complete_cases_reproducibly():
@@ -534,53 +682,6 @@ def _assert_order_and_starts(before, after):
     )
 
 
-@pytest.mark.parametrize("later", [False, True])
-def test_cluster_compresses_only_selected_sequences(later):
-    events = _events(
-        *(
-            (case, f"{case}{i}", offset + second)
-            for offset, case in enumerate(("z", "a", "m"))
-            for i, second in enumerate((0, 10, 13, 30, 60))
-        )
-    )
-    window = (_at(10), _at(19)) if later else (_at(0), _at(7))
-    step = Cluster(3, "4s", 0.5, max_shift="35s", injection_window=window)
-    run = inject_patterns(events, [step], seed=2)
-    replay = inject_patterns(events, [step], seed=2)
-    assert_frame_equal(run.original, events)
-    assert_frame_equal(run.modified, replay.modified)
-    assert_frame_equal(run.modified.drop(columns="timestamp"), events.drop(columns="timestamp"))
-    (region,) = run.regions
-    assert region.kind == "cluster"
-    ids = {f"{case}{i}" for case in ("z", "a", "m") for i in ((1, 2, 3) if later else (0, 1, 2))}
-    assert set(region.event_ids) == ids
-    after = _times(run.modified)
-    for offset, case in enumerate(("z", "a", "m")):
-        first, middle, last = (1, 2, 3) if later else (0, 1, 2)
-        assert after[f"{case}{first}"] == _at(offset + (10 if later else 0))
-        assert after[f"{case}{last}"] - after[f"{case}{first}"] == pd.Timedelta("4s")
-        expected_ns = 600_000_000 if later else 3_076_923_077
-        assert (after[f"{case}{middle}"] - after[f"{case}{first}"]).value == expected_ns
-    assert run.effective_recipe[0].approximated_timestamps == (0 if later else 3)
-
-
-def test_cluster_cannot_skip_an_ineligible_case_row():
-    events = _events(
-        ("a", "a0", 0),
-        ("a", "a1", 10),
-        ("a", "a2", 12),
-        ("z", "z0", 1),
-        ("b", "b0", 2),
-        ("b", "b1", 12),
-        ("b", "b2", 14),
-        ("c", "c0", 3),
-        ("c", "c1", 13),
-        ("c", "c2", 15),
-    )
-    with pytest.raises(ValueError, match="cluster"):
-        inject_patterns(events, [Cluster(3, "4s", 0.5)], seed=2)
-
-
 @pytest.mark.parametrize(("height", "expected"), [(1200, (53, 54)), (200, (50.5, 50.6))])
 def test_outlier_uses_stable_last_event_and_searches_for_the_most_isolated_target(height, expected):
     events = _events(
@@ -684,26 +785,6 @@ def test_outlier_fallback_ignores_raster_invisible_marker_at_right_edge():
     assert result.regions[0].event_ids == ("a3",)
 
 
-def test_later_temporal_gap_can_keep_or_break_a_cluster():
-    events = _events(
-        *(
-            (case, f"{case}{i}", second)
-            for case in ("a", "b", "c")
-            for i, second in enumerate((10, 20, 40))
-        ),
-        ("before", "beyond0", 0),
-        ("after", "beyond1", 50),
-    )
-    cluster = Cluster(3, "6s", 0.5)
-    kept = inject_patterns(events, [cluster, TemporalGap("3s", _at(10))], seed=2)
-    assert kept.regions[0].kind == "cluster"
-    assert kept.regions[0].start == _at(13)
-    assert kept.invalidated == ()
-    broken = inject_patterns(events, [cluster, TemporalGap("3s", _at(12))], seed=2)
-    assert [region.kind for region in broken.regions] == ["temporal_gap"]
-    assert [entry.step for entry in broken.invalidated] == [1]
-
-
 def test_final_outlier_checks_isolation_after_batching_and_merges_identical_regions():
     events = _events(
         ("a", "a0", 0),
@@ -730,18 +811,6 @@ def test_final_outlier_checks_isolation_after_batching_and_merges_identical_regi
     assert [entry.step for entry in crowded.invalidated] == [1]
 
 
-def test_cluster_rejects_rounded_ties_that_would_reorder_events():
-    events = _events(
-        *(
-            (case, f"{case}{i}", second)
-            for case in ("a", "b", "c")
-            for i, second in enumerate((0.000000001, 0, 0.000000009))
-        )
-    )
-    with pytest.raises(ValueError, match="cluster"):
-        inject_patterns(events, [Cluster(3, "1ns", 0.5)], seed=2)
-
-
 def test_outlier_revalidates_the_final_timestamp_after_a_gap():
     events = _events(
         ("a", "a0", 0),
@@ -766,22 +835,6 @@ def test_outlier_revalidates_the_final_timestamp_after_a_gap():
     cropped = inject_patterns(events, [outlier, gap], seed=3, window=(_at(0), _at(23)))
     assert [entry.step for entry in cropped.invalidated] == [1]
     assert all(region.kind != "outlier" for region in cropped.regions)
-
-
-def test_cluster_tries_next_endpoint_if_shortest_sequence_reorders_a_tie():
-    events = _events(
-        *(
-            (case, f"{case}{ticks}", ticks / 1e9)
-            for case in ("a", "b", "c")
-            for ticks in (0, 6, 5, 11)
-        )
-    )
-    cluster = Cluster(3, "3ns", 0.5, injection_window=(_START, _START + pd.Timedelta("4ns")))
-    result = inject_patterns(events, [cluster], seed=2)
-    assert list(result.modified.timestamp - _START) == [
-        pd.Timedelta(ns, unit="ns") for ns in (0, 1, 2, 3) * 3
-    ]
-    assert len(result.regions[0].event_ids) == 12
 
 
 def test_gap_transforms_batch_references_before_the_first_shifted_event():

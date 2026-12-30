@@ -100,12 +100,12 @@ def render_chart_pair(
         x = _elapsed(pd.DatetimeIndex(frame["timestamp"]), origin)
         y = frame["case_id"].map(rows).to_numpy(dtype=float, na_value=np.nan)
         centers = _display_points(ax, x, y)
-        visible_outliers = None
+        marker_visibility = None
         natural_rows = []
-        if ratio is not None or any(region.kind == "outlier" for region in injected):
-            visible_outliers = _visible_markers(centers, ax.bbox, radius, style.alpha)
+        if ratio is not None or any(region.kind in ("cluster", "outlier") for region in injected):
+            marker_visibility = _visible_markers(centers, ax.bbox, radius, style.alpha)
             if ratio is not None:
-                visible_rows = np.flatnonzero(visible_outliers)
+                visible_rows = np.flatnonzero(marker_visibility)
                 clearance = _NATURAL_OUTLIER_MIN_PLOT_FRACTION * min(ax.bbox.width, ax.bbox.height)
                 natural_rows = _natural_outlier_rows(
                     centers, visible_rows, 2 * radius, ratio, clearance
@@ -141,7 +141,7 @@ def render_chart_pair(
                 radius,
                 canvas.get_width_height()[1],
                 threshold,
-                visible_outliers,
+                marker_visibility,
                 natural_rows,
             )
         with BytesIO() as output:
