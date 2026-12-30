@@ -358,14 +358,28 @@ def test_cluster_box_uses_only_visible_sequence_members_and_requires_three_cases
     assert "insufficient_context" in sparse.proposals[0].issues
 
 
-def test_outlier_box_is_exactly_the_visible_marker_even_at_the_plot_edge():
-    events = _events(("a", "a0", 0, "A"), ("a", "a1", 10, "B"), ("b", "b0", 25, "A"))
-    outlier = PatternRegion("outlier", _at(10), _at(10), ("a1",), (1,))
-    _, chart = render_chart_pair(
-        events, events, regions=[outlier], window=(_at(10), _at(20)), style=_STYLE
+def test_outlier_box_is_enlarged_and_clipped_at_the_plot_edge():
+    events = _events(
+        ("a", "a0", 0, "A"),
+        ("a", "a1", 10, "B"),
+        ("a", "a2", 16, "A"),
+        ("a", "a3", 16.1, "A"),
+        ("b", "b0", 25, "A"),
     )
-    assert chart.proposals[0].issues == ("clipped",)
-    assert chart.proposals[0].bbox == pytest.approx(_ink_box(chart.png, "blue"), abs=1)
+    outlier = PatternRegion("outlier", _at(10), _at(10), ("a1",), (1,))
+    natural, chart = render_chart_pair(
+        events,
+        events,
+        regions=[outlier],
+        window=(_at(10), _at(20)),
+        style=_STYLE,
+        natural_outlier_min_distance_ratio=1.5,
+    )
+    (reviewed,), (injected,) = natural.proposals, chart.proposals
+    assert reviewed.issues == injected.issues == ("clipped",)
+    assert reviewed.bbox == injected.bbox
+    left, top, right, bottom = _ink_box(chart.png, "blue")
+    assert injected.bbox == pytest.approx((left, top - 4, right + 4, bottom + 4), abs=1)
     _, hidden = render_chart_pair(
         events, events, regions=[outlier], window=(_at(15), _at(25)), style=_STYLE
     )
@@ -384,3 +398,95 @@ def test_outlier_cap_without_raster_ink_has_no_box():
     np.testing.assert_array_equal(_pixels(chart.png), _pixels(without.png))
     assert chart.proposals[0].bbox is None
     assert chart.proposals[0].issues == ("out_of_view",)
+
+
+def test_natural_outlier_shares_the_injected_box_rule_and_is_not_duplicated():
+    events = _events(
+        ("a", "a0", 20, "A"), ("a", "a1", 21, "A"), ("a", "a2", 22, "A"), ("a", "a3", 80, "B")
+    )
+    region = PatternRegion("outlier", _at(80), _at(80), ("a3",), (1,))
+    options = dict(window=(_at(10), _at(100)), style=_STYLE)
+    left, right = render_chart_pair(
+        events, events, regions=[region], natural_outlier_min_distance_ratio=1.5, **options
+    )
+    plain, _ = render_chart_pair(events, events, **options)
+
+    assert left.png == right.png == plain.png
+    assert not plain.proposals
+    (natural,), (injected,) = left.proposals, right.proposals
+    assert (natural.kind, natural.origin, injected.origin) == ("outlier", "natural", "injected")
+    assert natural.bbox == injected.bbox
+    x0, y0, x1, y1 = _ink_box(left.png, "blue")
+    assert natural.bbox == pytest.approx((x0 - 4, y0 - 4, x1 + 4, y1 + 4), abs=1)
+
+    shifted = events.copy()
+    shifted.loc[shifted.event_id == "a3", "timestamp"] = _at(70)
+    _, modified = render_chart_pair(
+        events, shifted, natural_outlier_min_distance_ratio=1.5, **options
+    )
+    (shifted_proposal,) = modified.proposals
+    assert shifted_proposal.origin == "natural"
+    assert shifted_proposal.bbox[2] < natural.bbox[0]
+
+
+def test_natural_outlier_reference_excludes_candidate_and_updates_its_neighbors():
+    events = _events(
+        ("a", "a0", 10, "A"), ("a", "a1", 10, "A"), ("a", "a2", 60, "B"), ("a", "a3", 80, "B")
+    )
+    options = dict(window=(_at(0), _at(100)), style=_STYLE, natural_outlier_min_distance_ratio=1.1)
+    left, _ = render_chart_pair(events, events, **options)
+    fewer = events.loc[events.event_id != "a3"]
+    isolated, _ = render_chart_pair(fewer, fewer, **options)
+
+    assert not left.proposals
+    (natural,) = isolated.proposals
+    assert natural.kind == "outlier" and natural.origin == "natural"
+
+
+@pytest.mark.parametrize(
+    ("height", "candidate_minute", "expected"), [(241, 25, 1), (479, 25, 0), (479, 27, 1)]
+)
+def test_natural_outlier_requires_clearance_relative_to_shorter_plot_dimension(
+    height, candidate_minute, expected
+):
+    events = _events(
+        ("a", "a0", 20, "A"),
+        ("a", "a1", 20.5, "A"),
+        ("a", "a2", 21, "A"),
+        ("a", "a3", candidate_minute, "B"),
+    )
+    chart, _ = render_chart_pair(
+        events,
+        events,
+        window=(_at(0), _at(100)),
+        style=ChartStyle(width=401, height=height, marker_diameter_pt=1),
+        natural_outlier_min_distance_ratio=2.5,
+    )
+    assert len(chart.proposals) == expected
+
+
+@pytest.mark.parametrize(("separation", "expected"), [(4, 0), (6, 2)])
+def test_natural_outlier_requires_clearance_with_only_two_visible_events(separation, expected):
+    events = _events(("a", "a0", 20, "A"), ("a", "a1", 20 + separation, "A"))
+    chart, _ = render_chart_pair(
+        events,
+        events,
+        window=(_at(0), _at(100)),
+        style=ChartStyle(width=401, height=479, marker_diameter_pt=1),
+        natural_outlier_min_distance_ratio=2.5,
+    )
+    assert len(chart.proposals) == expected
+
+
+def test_natural_outlier_ignores_edge_cap_without_raster_ink():
+    events = _events(
+        ("a", "a0", 10, "B"), ("a", "a1", 15, "A"), ("a", "a2", 15.1, "A"), ("a", "a3", 15.2, "A")
+    )
+    chart, _ = render_chart_pair(
+        events,
+        events,
+        window=(_at(10.17158), _at(20.17158)),
+        style=_STYLE,
+        natural_outlier_min_distance_ratio=1.5,
+    )
+    assert not chart.proposals

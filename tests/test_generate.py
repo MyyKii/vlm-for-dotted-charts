@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from io import BytesIO
 
@@ -8,9 +9,54 @@ from PIL import Image
 
 from dotted_charts.data.dataset import load_dataset, write_dataset
 from dotted_charts.data.event_logs import load_event_log
-from dotted_charts.data.generate import generate_charts
+from dotted_charts.data.generate import generate_charts, generate_dataset
 from dotted_charts.data.patterns import Outlier, TemporalGap
 from dotted_charts.rendering.charts import ChartStyle
+from dotted_charts.review.annotations import open_annotations
+
+
+def test_natural_outlier_in_control_survives_round_trip_as_unconfirmed_proposal(tmp_path):
+    source = tmp_path / "source.csv"
+    source.write_text(
+        "case_id,activity,timestamp\n"
+        "a,dense,2025-01-01T10:00:10Z\n"
+        "a,dense,2025-01-01T10:00:11Z\n"
+        "a,dense,2025-01-01T10:00:12Z\n"
+        "b,isolated,2025-01-01T10:00:11Z\n"
+    )
+    config = tmp_path / "input.json"
+    config.write_text(
+        json.dumps(
+            {
+                "sources": {"demo": {"source": source.name, "source_group": "demo"}},
+                "jobs": [
+                    {
+                        "source_ref": "demo",
+                        "generation_id": "control",
+                        "seed": 7,
+                        "style": {"width": 420, "height": 240},
+                        "window": ["2025-01-01T10:00:00Z", "2025-01-01T10:01:00Z"],
+                        "natural_outlier_min_distance_ratio": 1.5,
+                    }
+                ],
+                "splits": {"demo": "train"},
+            }
+        )
+    )
+    root = tmp_path / "dataset"
+    generate_dataset(config, root, git_commit="a" * 40, git_dirty=False)
+    loaded = load_dataset(root)
+    (group,) = loaded.groups
+    (chart,) = group.charts
+    (proposal,) = chart.proposals
+    (draft,) = open_annotations(chart, None)
+
+    assert group.provenance.render["natural_outlier_min_distance_ratio"] == 1.5
+    assert group.provenance.render["natural_outlier_min_plot_fraction"] == 0.05
+    assert "scipy" in group.provenance.software
+    assert (chart.role, proposal.kind, proposal.origin) == ("control", "outlier", "natural")
+    assert draft.bbox == proposal.bbox and draft.bbox is not None
+    assert draft.classification is None and not loaded.reviews
 
 
 @pytest.mark.parametrize(

@@ -80,11 +80,13 @@ def _propose_annotations(
     radius: float,
     height: int,
     natural_gap_min: pd.Timedelta | None,
-    marker_has_ink: Callable[[int], bool],
+    visible_outliers: np.ndarray | None,
+    natural_outlier_rows: Sequence[int],
 ) -> tuple[AnnotationProposal, ...]:
     x = centers[:, 0]
     proposals = []
     visible_injected_gaps = []
+    injected_outlier_rows = set()
     if regions:
         # Case rows leave room for the full marker height. Only the time window cuts circles.
         distance = np.maximum(0, np.maximum(plot.x0 - x, x - plot.x1))
@@ -96,13 +98,15 @@ def _propose_annotations(
                 raise ValueError(
                     "a pattern region references event IDs absent from the modified chart"
                 )
+            if region.kind == "outlier":
+                assert visible_outliers is not None
+                center = centers[rows[0]] if len(rows) and visible_outliers[rows[0]] else None
+                proposal = _outlier_proposal(center, plot, radius, height, "injected")
+                if proposal.bbox is not None:
+                    injected_outlier_rows.add(rows[0])
+                proposals.append(proposal)
+                continue
             visible_rows = rows[visible[rows]]
-            if (
-                region.kind == "outlier"
-                and len(visible_rows)
-                and not marker_has_ink(visible_rows[0])
-            ):
-                visible_rows = visible_rows[:0]
             if region.kind != "temporal_gap":
                 proposal = _marker_proposal(
                     region.kind,
@@ -148,7 +152,33 @@ def _propose_annotations(
                 continue
             left, right = to_pixel_x(neighbors)
             proposals.append(_gap_proposal(left, right, plot, height, "natural", True, True))
+    proposals.extend(
+        _outlier_proposal(centers[row], plot, radius, height, "natural")
+        for row in natural_outlier_rows
+        if row not in injected_outlier_rows
+    )
     return tuple(proposals)
+
+
+def _outlier_proposal(
+    center: np.ndarray | None,
+    plot: Bbox,
+    radius: float,
+    height: int,
+    origin: Literal["injected", "natural"],
+) -> AnnotationProposal:
+    if center is None:
+        return AnnotationProposal("outlier", origin, None, ("out_of_view",))
+    x, y = center
+    box = _png_box(
+        max(x - 2 * radius, plot.x0),
+        max(y - 2 * radius, plot.y0),
+        min(x + 2 * radius, plot.x1),
+        min(y + 2 * radius, plot.y1),
+        height,
+    )
+    clipped = x - radius < plot.x0 or x + radius > plot.x1
+    return AnnotationProposal("outlier", origin, box, ("clipped",) if clipped else ())
 
 
 def _gap_proposal(

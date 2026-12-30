@@ -114,12 +114,17 @@ original_chart, modified_chart = render_chart_pair(
     result.modified,
     regions=result.regions,
     natural_gaps=True,
+    natural_outlier_min_distance_ratio=2.5,
 )
 ```
 
 Each result contains clean PNG bytes in `.png` and unconfirmed annotations in `.proposals`. With a timezone-aware rendering `window=(start, end)`, both charts use the same compact case rows. A row is included if a marker is visible in either chart, including a marker clipped at the plot edge. Rows are numbered consecutively and ordered from the earliest original case start at the bottom to the latest at the top. Use `ChartStyle` to set the pixel dimensions, marker diameter in points, alpha, or activity palette. The default color scale is shared within the pair and can reuse colors for large activity sets.
 
-Proposal boxes use original PNG pixels with the top-left origin and exclusive right and bottom edges. A gap with only one visible flank can retain a flagged box. A batch needs visible contributing markers from at least two cases. A cluster needs three contributing cases with two visible sequence markers each. An outlier box covers the visible part of its single marker. Outlier placement and annotation both use Agg to test clipped markers for raster coverage. Temporal isolation in the log can look different after the chart compacts case rows. Proposals without enough visible evidence can carry a reason and no box. Visibility uses the marker footprint in the plot, so coincident markers are considered geometrically visible. Natural-gap proposals are off by default. When enabled, set `natural_gap_min` to override the 30-minute threshold. An overlapping injected gap suppresses a natural proposal only if the injected proposal has a box. `draw_overlay(png, proposals)` in `dotted_charts.rendering.annotations` returns a separate image for inspection.
+Proposal boxes use original PNG pixels with the top-left origin and exclusive right and bottom edges. A gap with only one visible flank can retain a flagged box. A batch needs visible contributing markers from at least two cases. A cluster needs three contributing cases with two visible sequence markers each. Every outlier box is centered on its marker and spans two marker diameters in both dimensions before clipping to the plot. Outlier placement and annotation use Agg to test clipped markers for raster coverage. Proposals without enough visible evidence can carry a reason and no box. Coincident markers are considered geometrically visible. `draw_overlay(png, proposals)` in `dotted_charts.rendering.annotations` returns a separate image for inspection.
+
+Natural proposals are off by default. Enable gaps with `natural_gaps` and use `natural_gap_min` to override the 30-minute threshold. An overlapping injected gap suppresses a natural proposal only if the injected proposal has a box.
+
+Set `natural_outlier_min_distance_ratio` to a finite value greater than 1 to enable natural outliers in original, modified and control charts. The reference `d_ref = max(P95, marker_diameter_px)` uses the 95th percentile of nearest-neighbor distances among the other visible events. A proposal requires `d_NN >= max(r * d_ref, 0.05 * min(W, H))`, where `r` is the configured ratio and `W` and `H` are the plot dimensions in pixels. The fixed 5% clearance uses the plot area inside the axes. Generation provenance records the effective ratio and plot fraction. Visible injected outliers contribute to the reference and already have their own proposals. Both heuristics produce unconfirmed suggestions for review.
 
 ### Human-in-the-loop Review
 
@@ -181,7 +186,8 @@ Save a JSON configuration for your dataset. The generator records the current ch
       "seed": 42,
       "case_count": 20,
       "natural_gaps": true,
-      "natural_gap_min": "45min"
+      "natural_gap_min": "45min",
+      "natural_outlier_min_distance_ratio": 2.5
     }
   ],
   "splits": {"order-process": "train", "support-process": "test"}

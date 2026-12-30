@@ -17,6 +17,7 @@ from dotted_charts.rendering.charts import (
     ChartStyle,
     _display_points,
     _elapsed,
+    _outlier_reference,
     _setup_pair_axes,
     _visible_markers,
 )
@@ -692,7 +693,7 @@ def _outlier_distances(
     reference = diameter
     if tree.n >= 2:
         distances, _ = tree.query(tree.data, k=2)
-        reference = max(reference, float(np.percentile(distances[:, 1], 95)))
+        reference = _outlier_reference(distances[:, 1], diameter)
     distances, _ = tree.query(destinations)
     return distances, reference
 

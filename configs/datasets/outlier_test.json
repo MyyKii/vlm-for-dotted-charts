@@ -9,6 +9,7 @@
     {
       "source_ref": "bpic2012",
       "generation_id": "outlier-6h",
+      "natural_outlier_min_distance_ratio": 2.5,
       "seed": 42,
       "case_count": 100,
       "case_event_window": [
@@ -33,6 +34,7 @@
     {
       "source_ref": "bpic2012",
       "generation_id": "outlier-24h",
+      "natural_outlier_min_distance_ratio": 2.5,
       "seed": 42,
       "case_count": 250,
       "case_event_window": [
@@ -57,6 +59,7 @@
     {
       "source_ref": "bpic2012",
       "generation_id": "outlier-72h",
+      "natural_outlier_min_distance_ratio": 2.5,
       "seed": 42,
       "case_count": 500,
       "case_event_window": [

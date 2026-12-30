@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from itertools import pairwise
-from math import ceil, floor, sqrt
+from math import ceil, floor, isfinite, sqrt
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -20,6 +20,7 @@ from matplotlib.path import Path
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 from matplotlib.transforms import Affine2D, Bbox, IdentityTransform
 from PIL import Image
+from scipy.spatial import cKDTree
 
 from dotted_charts.data.event_logs import case_starts
 from dotted_charts.rendering.annotations import AnnotationProposal, _propose_annotations
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
 # A binary-exact conversion from integer pixels to inches also works for odd image sizes.
 _DPI = 128
 _RIGHT_MARGIN = 70
+_NATURAL_OUTLIER_MIN_PLOT_FRACTION = 0.05
 _TICKS_PER_SECOND = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}
 
 
@@ -57,6 +59,7 @@ def render_chart_pair(
     style: ChartStyle = ChartStyle(),
     natural_gaps: bool = False,
     natural_gap_min: str | pd.Timedelta = "30min",
+    natural_outlier_min_distance_ratio: float | None = None,
 ) -> tuple[RenderedChart, RenderedChart]:
     """Render two clean PNGs and separate proposals from normalized event tables."""
     if not 0 < style.alpha <= 1:
@@ -65,11 +68,12 @@ def render_chart_pair(
     canvas = ax.get_figure().canvas
     renderer = canvas.get_renderer()
     colors = _activity_colors(original, modified, style.palette)
-    original_x = _elapsed(pd.DatetimeIndex(original["timestamp"]), origin)
-    modified_x = _elapsed(pd.DatetimeIndex(modified["timestamp"]), origin)
     threshold = pd.Timedelta(natural_gap_min) if natural_gaps else None
     if threshold is not None and (pd.isna(threshold) or threshold <= pd.Timedelta(0)):
         raise ValueError("natural_gap_min must be a positive duration")
+    ratio = natural_outlier_min_distance_ratio
+    if ratio is not None and not (type(ratio) in (int, float) and isfinite(ratio) and ratio > 1):
+        raise ValueError("natural_outlier_min_distance_ratio must be finite and greater than 1")
 
     ax.set_xlabel("UTC", fontsize=8)
     ax.set_ylabel("Case", fontsize=8)
@@ -91,12 +95,21 @@ def render_chart_pair(
     if not rows:
         ax.set_yticks([])
 
-    def render(
-        frame: pd.DataFrame, x: np.ndarray, injected: Sequence[PatternRegion]
-    ) -> RenderedChart:
+    def render(frame: pd.DataFrame, injected: Sequence[PatternRegion]) -> RenderedChart:
         # Keep all event IDs available to annotate regions with members outside the view.
+        x = _elapsed(pd.DatetimeIndex(frame["timestamp"]), origin)
         y = frame["case_id"].map(rows).to_numpy(dtype=float, na_value=np.nan)
         centers = _display_points(ax, x, y)
+        visible_outliers = None
+        natural_rows = []
+        if ratio is not None or any(region.kind == "outlier" for region in injected):
+            visible_outliers = _visible_markers(centers, ax.bbox, radius, style.alpha)
+            if ratio is not None:
+                visible_rows = np.flatnonzero(visible_outliers)
+                clearance = _NATURAL_OUTLIER_MIN_PLOT_FRACTION * min(ax.bbox.width, ax.bbox.height)
+                natural_rows = _natural_outlier_rows(
+                    centers, visible_rows, 2 * radius, ratio, clearance
+                )
         centers[:, 1] = np.rint(centers[:, 1])
         markers = ax.scatter(
             centers[:, 0],
@@ -113,7 +126,7 @@ def render_chart_pair(
         )
         canvas.draw()
         proposals = ()
-        if injected or threshold is not None:
+        if injected or threshold is not None or natural_rows:
 
             def to_pixel_x(times: pd.DatetimeIndex) -> np.ndarray:
                 seconds = _elapsed(times, origin)
@@ -128,7 +141,8 @@ def render_chart_pair(
                 radius,
                 canvas.get_width_height()[1],
                 threshold,
-                lambda row: _marker_has_ink(centers[row], radius, ax.bbox, style.alpha),
+                visible_outliers,
+                natural_rows,
             )
         with BytesIO() as output:
             Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("RGB").save(
@@ -138,7 +152,41 @@ def render_chart_pair(
         markers.remove()
         return RenderedChart(png, proposals)
 
-    return render(original, original_x, ()), render(modified, modified_x, regions)
+    left = render(original, ())
+    if original is modified and not regions:
+        return left, left
+    return left, render(modified, regions)
+
+
+def _outlier_reference(distances: np.ndarray, diameter: float) -> float:
+    return max(diameter, float(np.percentile(distances, 95)))
+
+
+def _natural_outlier_rows(
+    centers: np.ndarray, visible_rows: np.ndarray, diameter: float, ratio: float, clearance: float
+) -> list[int]:
+    if len(visible_rows) < 2:
+        return []
+    points = centers[visible_rows]
+    distances, neighbors = cKDTree(points).query(points, k=3)
+    nearest = distances[:, 1]
+    candidates = np.flatnonzero(nearest >= max(ratio * diameter, clearance))
+    if len(points) == 2:
+        return visible_rows[candidates].tolist()
+    indices = np.arange(len(points))
+    # Coincident points can precede the query point at distance zero.
+    nearest_other = np.where(neighbors[:, 0] == indices, neighbors[:, 1], neighbors[:, 0])
+    outliers = []
+    for candidate in candidates:
+        background = indices != candidate
+        # If the removed point was a nearest neighbor, its runner-up takes over.
+        background_distances = np.where(nearest_other == candidate, distances[:, 2], nearest)[
+            background
+        ]
+        # Candidates already meet the plot clearance, so only check the relative bound here.
+        if nearest[candidate] >= ratio * _outlier_reference(background_distances, diameter):
+            outliers.append(int(visible_rows[candidate]))
+    return outliers
 
 
 def _setup_pair_axes(

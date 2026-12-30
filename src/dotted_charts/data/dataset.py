@@ -538,7 +538,10 @@ def _validate_provenance(provenance: GenerationProvenance) -> None:
             _validate_utc_window(window, field)
 
     render = provenance.render
-    if not isinstance(render, dict) or render.keys() != {
+    if not isinstance(render, dict) or render.keys() - {
+        "natural_outlier_min_distance_ratio",
+        "natural_outlier_min_plot_fraction",
+    } != {
         "marker_diameter_pt",
         "alpha",
         "palette",
@@ -565,6 +568,16 @@ def _validate_provenance(provenance: GenerationProvenance) -> None:
         _duration(threshold) <= pd.Timedelta(0) if render["natural_gaps"] else threshold is not None
     ):
         raise ValueError("invalid natural gap settings in generation provenance")
+    if "natural_outlier_min_distance_ratio" in render:
+        ratio = render["natural_outlier_min_distance_ratio"]
+        if type(ratio) not in (int, float) or not isfinite(ratio) or ratio <= 1:
+            raise ValueError("invalid natural outlier threshold in generation provenance")
+    if "natural_outlier_min_plot_fraction" in render:
+        fraction = render["natural_outlier_min_plot_fraction"]
+        if "natural_outlier_min_distance_ratio" not in render or not (
+            type(fraction) in (int, float) and 0 < fraction <= 1
+        ):
+            raise ValueError("invalid natural outlier plot fraction in generation provenance")
     for step in provenance.recipe:
         _validate_step(step)
 

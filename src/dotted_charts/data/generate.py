@@ -28,7 +28,11 @@ from dotted_charts.data.patterns import (
     TimeWindow,
     inject_patterns,
 )
-from dotted_charts.rendering.charts import ChartStyle, render_chart_pair
+from dotted_charts.rendering.charts import (
+    _NATURAL_OUTLIER_MIN_PLOT_FRACTION,
+    ChartStyle,
+    render_chart_pair,
+)
 
 
 def generate_charts(
@@ -47,6 +51,7 @@ def generate_charts(
     style: ChartStyle = ChartStyle(),
     natural_gaps: bool = False,
     natural_gap_min: str | pd.Timedelta = "30min",
+    natural_outlier_min_distance_ratio: float | None = None,
     load_config_ref: str | None = None,
     git_dirty: bool | None = None,
 ) -> tuple[ChartGroup, tuple[bytes, ...]]:
@@ -67,12 +72,13 @@ def generate_charts(
         )
         original, modified = render_chart_pair(
             injected.original,
-            injected.modified,
+            injected.modified if recipe else injected.original,
             regions=injected.regions,
             window=window,
             style=style,
             natural_gaps=natural_gaps,
             natural_gap_min=natural_gap_min,
+            natural_outlier_min_distance_ratio=natural_outlier_min_distance_ratio,
         )
     selected = set(injected.selected_case_ids)
     ordinals = tuple(
@@ -146,7 +152,8 @@ def generate_charts(
             },
             **(
                 {"scipy": version("scipy")}
-                if any(isinstance(step, Outlier) for step in recipe)
+                if natural_outlier_min_distance_ratio is not None
+                or any(isinstance(step, Outlier) for step in recipe)
                 else {}
             ),
         },
@@ -168,6 +175,14 @@ def generate_charts(
             "palette": list(style.palette[:activity_count]) if style.palette is not None else None,
             "natural_gaps": natural_gaps,
             "natural_gap_min": pd.Timedelta(natural_gap_min).isoformat() if natural_gaps else None,
+            **(
+                {
+                    "natural_outlier_min_distance_ratio": natural_outlier_min_distance_ratio,
+                    "natural_outlier_min_plot_fraction": _NATURAL_OUTLIER_MIN_PLOT_FRACTION,
+                }
+                if natural_outlier_min_distance_ratio is not None
+                else {}
+            ),
         },
     )
     outputs = (
