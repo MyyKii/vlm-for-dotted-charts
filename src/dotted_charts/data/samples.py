@@ -1,5 +1,6 @@
 """Model-independent samples from a validated, unchanged dataset release."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,16 @@ class Sample:
     @property
     def positive_annotations(self) -> tuple[PatternAnnotation, ...]:
         return tuple(annotation for annotation in self.annotations if annotation.type == "positive")
+
+
+def index_samples(samples: Iterable[Sample]) -> dict[str, Sample]:
+    """Index samples by chart ID and reject duplicate identities."""
+    by_id = {}
+    for sample in samples:
+        if sample.chart_id in by_id:
+            raise ValueError(f"Duplicate expected sample: {sample.chart_id!r}")
+        by_id[sample.chart_id] = sample
+    return by_id
 
 
 def derive_samples(dataset: Dataset, *, split: Split | None = None) -> tuple[Sample, ...]:

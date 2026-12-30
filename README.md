@@ -278,7 +278,7 @@ Pass a validated release to `derive_samples(dataset, split="validation")` from `
 
 Build `ImageTransform` from the actual original, resized and padded input dimensions in `(width, height)` order and the top-left padding offset in `(left, top)` order. `to_input` and `to_original` convert XYXY boxes before clipping. Pass model records in original pixels to `validate_predictions` to clip valid boxes and record rejected instances. The resulting chart status is `valid` for fully usable responses, including empty ones, `partial` when some instances were rejected and `invalid` when an error leaves no usable predictions.
 
-Pass `expected_samples` for the split to `write_predictions` and `read_predictions`. Both check chart IDs and box bounds using the samples' original dimensions. Each chart has one JSONL entry, including failed inferences. Store `RunMetadata` separately in `run.json` alongside `predictions.jsonl`. The run orchestration will verify that both files match the actual model, dataset revision, split and protocol used for the run. Record the published HF release commit in `dataset_revision` for scientific runs. For local development and tests, use `None`. A local `local:` reference identifies the candidate basis and can be shared by releases with different reviews.
+Pass `expected_samples` for the split to `write_predictions` and `read_predictions`. Both check chart IDs and box bounds using the samples' original dimensions. Each chart has one JSONL entry, including failed inferences. Store `RunMetadata` separately in `run.json` alongside `predictions.jsonl`. Record the published HF release commit in `dataset_revision` for scientific runs. For local development and tests, use `None` and keep the exact reviewed release used for inference. A local `local:` reference identifies the candidate basis and can be shared by releases with different reviews.
 
 ### Hardware and Training
 
@@ -292,19 +292,37 @@ Apple Silicon QLoRA support is an implementation target and must be verified for
 
 Training uses configurable epochs, optional step limits, batch size, gradient accumulation, learning rate and precision. LoRA rank, alpha and target modules are configurable. The best and last checkpoints are retained. Single-device training is the default; native multi-GPU support may be added when needed.
 
-## Evaluation and Experiment Tracking
+## Evaluation
 
-The same reviewed evaluation samples and evaluation protocol are used for both model approaches.
+Use the same approved samples and evaluation protocol for all model comparisons. The evaluator works directly with reviewed annotations and predictions in original PNG pixels. It uses no images, model weights or network connection.
 
-- **Chart-level:** Class-wise precision, recall and F1, independent of localization quality.
-- **Instance-level:** Class-wise precision, recall and F1 at IoU thresholds of 0.50 and 0.75, using one-to-one matching.
-- **Checkpoint selection:** Instance-level macro-F1 (equal weight per pattern class) at IoU ≥ 0.50 on the validation split.
-- **Baselines:** Always-positive and always-negative chart-level classifiers.
-- **Error analysis:** False positives on negative charts and hard-negative regions, invalid model responses and qualitative bounding-box comparisons.
+- **Chart level** measures class presence and reports TP, FP, FN and TN. Always Positive and Always Negative use this same scoring.
+- **Instance level** reports TP, FP and FN at IoU ≥ 0.50 and IoU ≥ 0.75. One-to-one matching maximizes the number of matches before using total IoU to break ties. Boxes enter the assignment in XYXY coordinate order, so reordering prediction or annotation records leaves the metrics and hard-negative rates unchanged.
+- **Both levels** report precision, recall and F1 per class, plus macro and micro averages. A zero denominator yields `null`. Each macro average uses only the classes with a defined value for that metric. The report lists the classes with positive ground truth and the class count behind each macro average.
+- **Diagnostics** report the class-specific false-positive rates, the false-positive rate on fully negative charts, hard-negative region hit rates and the three technical output status rates. Partial responses keep their valid predictions. Invalid responses score as empty and can yield true negatives on negative charts. Read the status rates alongside the detection metrics.
 
-Test data is reserved for final evaluation and must not influence training, few-shot selection, hyperparameters or checkpoint selection. Invalid model responses are scored as empty predictions and reported separately; missing or duplicate sample IDs are evaluation errors. Saved predictions can be evaluated again without rerunning inference.
+For stored predictions, pass a validated release and the directory containing `run.json` and `predictions.jsonl`. The evaluator checks the release revision and the expected chart IDs for the split in `run.json`.
 
-**Weights & Biases** is the experiment tracking service. Training, inference and evaluation use separate, linked runs in a shared private project. Runs record dataset and model revisions, Git commit, effective configuration, metrics, hardware and selected artifacts.
+```python
+from pathlib import Path
+
+from dotted_charts.data.dataset import load_dataset
+from dotted_charts.evaluation import evaluate_run
+
+release = load_dataset(Path("datasets/release"), require_reviewed=True)
+result = evaluate_run(release, Path("runs/example"))
+macro_f1_at_50 = result.instance_level[0.50].macro.f1
+```
+
+For a materialized Hugging Face release, supply the published release SHA as `revision` to `load_dataset`. The evaluator writes `matches.jsonl` and then publishes `metrics.json` as the completion marker. The metrics include the run's `protocol_ref` and the SHA-256 digest of the bytes in `matches.jsonl`.
+
+Before using the pair, compute the digest with `shasum -a 256 matches.jsonl` and compare it with `matches_sha256` in `metrics.json`. If either file or the digest is missing, or the digests differ, run the evaluation again. Match details use zero-based indices into `Sample.annotations` and `ChartPrediction.predictions`. Use the original prediction record for error messages and raw output.
+
+For in-memory scoring, call `evaluate(samples, predictions, split=...)` with samples from `derive_samples` on a validated release. Call `evaluate_baselines(samples, split=...)` for the chart-level baselines. Future training modules use unrounded validation instance macro-F1 at IoU ≥ 0.50 for checkpoint selection. The earliest checkpoint wins a tie. Reserve the test split for final evaluation.
+
+## Experiment Tracking
+
+Weights & Biases is the planned experiment tracking service. Training, inference and evaluation use separate, linked runs in a shared private project. Runs record dataset and model revisions, Git commit, effective configuration, metrics, hardware and selected artifacts.
 
 Tracking supports online, offline and disabled modes. Selected heads, adapters, predictions and evaluation artifacts can be logged; full base-model weights and duplicate datasets are not uploaded by default. Local checkpoints, predictions and evaluation results remain available independently of W&B.
 

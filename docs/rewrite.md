@@ -28,7 +28,7 @@ Die Reihenfolge darf bei begründetem fachlichem Bedarf nach Freigabe angepasst 
 - [x] 5. Gradio Review Dashboard (RV, DS)
 - [x] Nachtrag zu 4 und 5 (CR, DS, RV). Unabhängige Editoren und gemeinsame Review-Datei implementiert. Lokaler WebKit-Durchlauf mit synthetischen Pointer-Ereignissen bis zur Speicherung und zum erneuten Laden geprüft. Persönlich abgenommen.
 - [x] 6. Gemeinsame Bild- und Vorhersageschnittstellen (MT-01 bis MT-03)
-- [ ] 7. Evaluation und Baselines (EV)
+- [x] 7. Evaluation und Baselines (EV)
 - [ ] 8. DINOv3 (DI, MT, HW)
 - [ ] 9. Qwen und Fine-Tuning (QW, MT, HW)
 - [ ] 10. Weights & Biases und Experimentkonfiguration (EX)

@@ -12,7 +12,7 @@ from typing import Literal, get_args
 
 from dotted_charts.data.dataset import Split
 from dotted_charts.data.patterns import PATTERN_KINDS, PatternKind
-from dotted_charts.data.samples import Sample
+from dotted_charts.data.samples import Sample, index_samples
 from dotted_charts.models.image_space import XYXY
 
 PredictionStatus = Literal["valid", "partial", "invalid"]
@@ -151,10 +151,11 @@ def validate_completeness(
         raise ValueError("Prediction chart IDs do not match the dataset. " + "; ".join(mismatches))
 
 
-def _validate_persisted_predictions(
+def validate_sample_predictions(
     entries: Sequence[ChartPrediction], expected_samples: Iterable[Sample]
 ) -> None:
-    samples = {sample.chart_id: sample for sample in expected_samples}
+    """Check record coverage and original image bounds without opening images."""
+    samples = index_samples(expected_samples)
     validate_completeness(entries, samples)
     for entry in entries:
         sample = samples[entry.chart_id]
@@ -176,11 +177,20 @@ def _unique_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+def read_run_metadata(path: Path) -> RunMetadata:
+    """Read the run provenance alongside the stored model predictions."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_keys)
+        return RunMetadata(**record)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{path.name}: {error}") from error
+
+
 def write_predictions(
     path: Path, entries: Iterable[ChartPrediction], *, expected_samples: Iterable[Sample]
 ) -> None:
     entries = tuple(entries)
-    _validate_persisted_predictions(entries, expected_samples)
+    validate_sample_predictions(entries, expected_samples)
     with TemporaryDirectory(dir=path.parent) as scratch:
         staged = Path(scratch) / path.name
         with staged.open("w", encoding="utf-8") as stream:
@@ -217,5 +227,5 @@ def read_predictions(
                 context = f" (chart {chart_id!r})" if isinstance(chart_id, str) else ""
                 raise ValueError(f"{path.name} line {number}{context}: {error}") from error
             entries.append(entry)
-    _validate_persisted_predictions(entries, expected_samples)
+    validate_sample_predictions(entries, expected_samples)
     return tuple(entries)
