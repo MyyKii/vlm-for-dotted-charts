@@ -26,6 +26,15 @@ from dotted_charts.data.dataset import (
     save_group_reviews,
     write_dataset,
 )
+from dotted_charts.data.samples import derive_samples, load_sample_image
+from dotted_charts.models.image_space import ImageTransform
+from dotted_charts.models.predictions import (
+    ChartPrediction,
+    read_predictions,
+    validate_completeness,
+    validate_predictions,
+    write_predictions,
+)
 
 _BASE = "a" * 40
 _RELEASE = "b" * 40
@@ -605,6 +614,112 @@ def test_downloaded_release_can_be_reopened_offline_with_the_original_basis(tmp_
         target, revision=_RELEASE, review_base_revision=_BASE, require_reviewed=True
     )
     assert offline == dataset
+    samples = derive_samples(offline, split="train")
+    assert [sample.chart_id for sample in samples] == ["p1-original", "p1-modified"]
+    assert samples[0].positive_annotations == ()
+    (target_annotation,) = samples[1].positive_annotations
+    assert (target_annotation.kind, target_annotation.visibility, target_annotation.bbox) == (
+        "temporal_gap",
+        "partial",
+        (0, 0, 5, 8),
+    )
     assert snapshot.call_args.kwargs["revision"] == _RELEASE
     assert snapshot.call_args.kwargs.get("local_dir") is None
     snapshot.assert_called_once()
+
+
+@pytest.mark.parametrize("excluded_partner", [None, "p1-original", "p1-modified"])
+def test_samples_use_reviewed_targets_and_keep_independent_charts(tmp_path, excluded_partner):
+    root = _candidate(tmp_path)
+    rows = _reviews(root)
+    original, modified = rows["r1"]
+    control = rows["r2"][0]
+    original["annotations"] = [
+        {"kind": "outlier", "type": "positive", "visibility": "visible", "bbox": [1, 2, 3, 4]}
+    ]
+    control.update(decision="approved", annotations=[modified["annotations"][1]])
+    for row in rows["r1"]:
+        if row["chart_id"] == excluded_partner:
+            row.update(decision="excluded", annotations=[])
+    work = tmp_path / "reviews"
+    _write_reviews(work, rows)
+    release = finalize_dataset(root, work, tmp_path / "release", base_revision=_BASE)
+
+    samples = derive_samples(release)
+    assert [sample.chart_id for sample in samples] == [
+        chart_id
+        for chart_id in ("p1-original", "p1-modified", "c1")
+        if chart_id != excluded_partner
+    ]
+    for sample in samples:
+        assert sample.image_path == release.root / "images" / f"{sample.chart_id}.png"
+        assert (sample.width, sample.height) == (12, 8)
+        assert sample.annotations == release.reviews[sample.chart_id].annotations
+        if sample.chart_id == "c1":
+            assert (sample.split, sample.source_group) == ("test", "billing")
+            assert len(sample.annotations) == 1
+            assert sample.positive_annotations == ()
+        else:
+            assert (sample.split, sample.source_group) == ("train", "orders")
+            expected = "visible" if sample.chart_id == "p1-original" else "partial"
+            assert [annotation.visibility for annotation in sample.positive_annotations] == [
+                expected
+            ]
+    assert derive_samples(release, split="test") == samples[-1:]
+    assert derive_samples(release, split="validation") == ()
+
+
+@pytest.mark.parametrize("image_state", ["intact", "missing", "damaged"])
+def test_approved_empty_sample_decodes_only_on_access(tmp_path, image_state):
+    root = _candidate(tmp_path)
+    work = tmp_path / "reviews"
+    _write_reviews(work, _reviews(root))
+    release = finalize_dataset(root, work, tmp_path / "release", base_revision=_BASE)
+    path = release.root / "images/p1-original.png"
+    if image_state == "missing":
+        path.unlink()
+    elif image_state == "damaged":
+        path.write_bytes(path.read_bytes()[:42])
+
+    sample = derive_samples(release, split="train")[0]
+    assert sample.chart_id == "p1-original"
+    assert sample.annotations == sample.positive_annotations == ()
+    if image_state == "intact":
+        with load_sample_image(sample) as image:
+            assert image.mode == "RGB"
+            assert image.size == (12, 8)
+            assert image.getpixel((0, 0)) == (255, 0, 0)
+    else:
+        with pytest.raises(OSError, match=r"p1-original.*png"):
+            load_sample_image(sample)
+
+
+def test_reviewed_release_to_reloaded_predictions(tmp_path):
+    root = _candidate(tmp_path)
+    work = tmp_path / "reviews"
+    _write_reviews(work, _reviews(root))
+    release = finalize_dataset(root, work, tmp_path / "release", base_revision=_BASE)
+    samples = derive_samples(release, split="train")
+    negative, positive = samples
+
+    with load_sample_image(positive) as image:
+        transform = ImageTransform(image.size, (6, 4), (8, 8), (1, 3))
+    (target,) = positive.positive_annotations
+    x1, y1, x2, y2 = transform.to_input(target.bbox)
+    model_box = (x1 - 0.125, y1 + 0.125, x2, y2)
+    result = validate_predictions(
+        positive.chart_id,
+        [{"pattern_type": target.kind, "bbox": transform.to_original(model_box)}],
+        width=positive.width,
+        height=positive.height,
+    )
+    failure = ChartPrediction(negative.chart_id, errors=("Synthetic inference failure",))
+    path = tmp_path / "predictions.jsonl"
+    chart_ids = [sample.chart_id for sample in samples]
+    write_predictions(path, [failure, result], expected_samples=samples)
+    stored = read_predictions(path, expected_samples=samples)
+
+    validate_completeness(stored, chart_ids)
+    assert [entry.status for entry in stored] == ["invalid", "valid"]
+    assert stored[1].predictions[0].bbox == (0, 0.25, 5, 8)
+    assert stored[1].predictions[0].pattern_type == target.kind

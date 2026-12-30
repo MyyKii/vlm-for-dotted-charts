@@ -272,6 +272,14 @@ DINOv3 features are computed at runtime; caching is introduced only when justifi
 
 Both approaches use the same reviewed dataset and return predictions in original PNG pixel coordinates, with the origin at the top left and boxes represented as `[x_min, y_min, x_max, y_max]`. Qwen grounding coordinates on the 0–1000 scale are converted back to original pixels using the effective image transformation.
 
+### Shared Samples and Predictions
+
+Pass a validated release to `derive_samples(dataset, split="validation")` from `dotted_charts.data.samples`. Load a local release with `load_dataset(..., require_reviewed=True)`. For Hugging Face, pass the published release commit SHA as `revision` to `download_dataset(..., revision=release_sha, require_reviewed=True)`. A materialized Hugging Face release can be reopened offline with `load_dataset(..., revision=release_sha, require_reviewed=True)`. Sample derivation uses the existing release records without opening the images. Call `load_sample_image(sample)` to decode a single RGB image. `sample.positive_annotations` includes visible and partly visible patterns. The full `sample.annotations` tuple also retains hard negatives.
+
+Build `ImageTransform` from the actual original, resized and padded input dimensions in `(width, height)` order and the top-left padding offset in `(left, top)` order. `to_input` and `to_original` convert XYXY boxes before clipping. Pass model records in original pixels to `validate_predictions` to clip valid boxes and record rejected instances. The resulting chart status is `valid` for fully usable responses, including empty ones, `partial` when some instances were rejected and `invalid` when an error leaves no usable predictions.
+
+Pass `expected_samples` for the split to `write_predictions` and `read_predictions`. Both check chart IDs and box bounds using the samples' original dimensions. Each chart has one JSONL entry, including failed inferences. Store `RunMetadata` separately in `run.json` alongside `predictions.jsonl`. The run orchestration will verify that both files match the actual model, dataset revision, split and protocol used for the run. Record the published HF release commit in `dataset_revision` for scientific runs. For local development and tests, use `None`. A local `local:` reference identifies the candidate basis and can be shared by releases with different reviews.
+
 ### Hardware and Training
 
 Device configuration is designed around `auto`, `cuda`, `mps` and `cpu`.
