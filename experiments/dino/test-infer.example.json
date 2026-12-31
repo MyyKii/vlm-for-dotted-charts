@@ -1,0 +1,8 @@
+{
+  "execution": {"device": "mps", "precision": "fp32", "quantization": "none"},
+  "batch_size": 1,
+  "data": {
+    "test": {"hf_commit": "<TEST_HF_SHA>", "review_commit": "<TEST_REVIEW_SHA>"}
+  },
+  "protocol_ref": "<GIT_SHA>:experiments/protocol.yaml"
+}

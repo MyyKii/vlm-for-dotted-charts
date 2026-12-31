@@ -29,13 +29,23 @@ Die Reihenfolge darf bei begründetem fachlichem Bedarf nach Freigabe angepasst 
 - [x] Nachtrag zu 4 und 5 (CR, DS, RV). Unabhängige Editoren und gemeinsame Review-Datei implementiert. Lokaler WebKit-Durchlauf mit synthetischen Pointer-Ereignissen bis zur Speicherung und zum erneuten Laden geprüft. Persönlich abgenommen.
 - [x] 6. Gemeinsame Bild- und Vorhersageschnittstellen (MT-01 bis MT-03)
 - [x] 7. Evaluation und Baselines (EV)
-- [x] Gemeinsamer Nachtrag zu 4 bis 7 (DS, RV, MT, EV, EX). Lokale Generierung und inkrementeller Upload, bedarfsgerechtes HF-Review mit Git-Persistierung, splitweise Daten- und Review-Referenzen, gemeinsame Sample-Vorbereitung und bildfreie erneute Evaluation. Bestehende Entwicklungsartefakte bleiben erhalten. Findings des unabhängigen Reviews korrigiert. Upload und Review wurden manuell geprüft. Offline-Zugriff, selektive Bildvorbereitung, historische Referenzen und erneute Evaluation wurden mit dem privaten HF-Testrepository, isolierten synthetischen Git-Reviews und synthetischen Predictions geprüft. Validation, Test und splitübergreifende Integrität sind durch automatisierte Tests abgedeckt. Persönliche Abnahme offen.
-- [ ] 8. DINOv3 (DI, MT, HW)
-- [ ] 9. Qwen und Fine-Tuning (QW, MT, HW)
-- [ ] 10. Weights & Biases und Experimentkonfiguration (EX)
+- [x] Gemeinsamer Nachtrag zu 4 bis 7 (DS, RV, MT, EV, EX). Lokale Generierung und inkrementeller Upload, bedarfsgerechtes HF-Review mit Git-Persistierung, splitweise Daten- und Review-Referenzen, gemeinsame Sample-Vorbereitung und bildfreie erneute Evaluation. Bestehende Entwicklungsartefakte bleiben erhalten. Findings des unabhängigen Reviews korrigiert. Upload und Review wurden manuell geprüft. Offline-Zugriff, selektive Bildvorbereitung, historische Referenzen und erneute Evaluation wurden mit dem privaten HF-Testrepository, isolierten synthetischen Git-Reviews und synthetischen Predictions geprüft. Validation, Test und splitübergreifende Integrität sind durch automatisierte Tests abgedeckt. Persönlich abgenommen.
+- [ ] 8. DINOv3 (DI, MT, HW, lokale EX-Anforderungen). Frozen Backbone, CNN-Head, Training, Validierung, Inferenz sowie lokale Run-Artefakte, Checkpoints und Experimentkonfigurationen.
+  - Implementierung abgeschlossen, sämtliche Review-Findings behoben. Unabhängiges Review **PASS WITH CONDITIONS**. 338 automatisierte Tests bestanden.
+  - Hugging-Face-Modellzugriff und Dataset-Lesezugriff erfolgreich verifiziert. Hardware-Verifikation nach HW-04 und persönliche Abnahme stehen aus.
+- [ ] Nachtrag zu 8: DINOv3 Feature-Cache (DI-05). Laufzeitmessung nach kurzem Baseline-Lauf und Implementierung des versionierten lokalen SSD-Caches gemäß DI-05, spätestens vor den Hyperparameterstudien am CNN-Head.
+- [ ] 9a. Qwen und Fine-Tuning auf Apple Silicon (QW, MT, HW, lokale EX-Anforderungen). Gemeinsame backendunabhängige Qwen-Funktionen und nativer MLX-VLM-Pfad für Training, Validierung und Inferenz.
+- [ ] 9b. Qwen und Fine-Tuning auf CUDA (QW, MT, HW, lokale EX-Anforderungen). Nativer Transformers-/PEFT-/TRL-Pfad unter Wiederverwendung der gemeinsamen fachlichen Qwen-Funktionen.
+- [ ] 10. Weights & Biases (EX). Integration des gemeinsamen privaten W&B-Projekts, Tracking, Run-Verknüpfungen, Artifact-Upload und Wiederverwendung veröffentlichter Checkpoints.
 - [ ] 11. End-to-End-Abnahme (alle MUST-Anforderungen, HI, QA)
 
-Evaluation vor dem Modelltraining, damit die Validierungsmetrik für die Checkpoint-Auswahl verfügbar ist. Lokale Experimentresultate müssen bereits vor der W&B-Integration nutzbar sein.
+Evaluation erfolgt vor dem Modelltraining, damit die Validierungsmetrik für die Checkpoint-Auswahl verfügbar ist.
+
+Lokale Experimentkonfigurationen, kollisionsfreie Run-Verzeichnisse, effektive Konfigurationen, Trainingsmetriken und Checkpoints werden bereits in den jeweiligen Trainingsmodulen gemäß EX implementiert. Alle fachlichen Trainings-, Inferenz- und Evaluationspfade müssen unabhängig von W&B nutzbar sein. Modul 10 ergänzt die Remote-Integration, ohne diese Pfade grundlegend umzubauen.
+
+Der Feature-Cache ist ein separater Meilenstein und keine Voraussetzung für die erste Abnahme des DINOv3-Trainingspfads. Die Implementierung erfolgt gemäß DI-05.
+
+Module 9a und 9b werden separat geplant, implementiert, verifiziert und persönlich abgenommen. Nicht verfügbare Hardware oder nicht verifizierte Modell-/Backend-Kombinationen ausdrücklich dokumentieren und gemäß den Abnahmeregeln behandeln.
 
 ## 3. Wiederholbarer Modulzyklus
 
@@ -124,6 +134,20 @@ Die folgenden Skills gezielt für die jeweilige Aufgabe anwenden; nicht nur aufl
 
 ## 6. Gesamtabnahme
 
-Die Neuimplementierung ist abgeschlossen, wenn alle Module persönlich abgenommen und sämtliche übergreifenden Abnahmekriterien aus requirements.md erfüllt sind. Vollständige lokale Testsuite und nicht-mutierende Ruff-Prüfungen ausführen, End-to-End-Pipeline sowie erforderliche Hardware- und wissenschaftliche Nachweise prüfen. Verbleibende Einschränkungen ausdrücklich freigeben lassen.
+Die Neuimplementierung ist abgeschlossen, wenn alle Module einschließlich der Nachträge persönlich abgenommen und sämtliche übergreifenden Abnahmekriterien aus requirements.md erfüllt sind.
+
+Zur Gesamtabnahme gehören:
+
+- Vollständige lokale Testsuite und nicht-mutierende Ruff-Prüfungen.
+- End-to-End-Pipeline von Dataset-Vorbereitung über Training und Inferenz bis zur Evaluation.
+- Erforderliche Hardware- und Backend-Verifikation gemäß HW, DI und QW.
+- Korrekte Validierung, Checkpoint-Selektion, Checkpoint-Wiederverwendung und Trainingsfortsetzung gemäß MT und EV.
+- Unabhängige Runs derselben Experimentkonfiguration ohne Überschreiben bestehender Artefakte.
+- Nachvollziehbare Experimentkonfigurationen, Datenrevisionen und Run-Verknüpfungen.
+- Funktionsfähige lokale Trainings- und Evaluationspfade bei deaktiviertem oder offline betriebenem W&B-Tracking.
+- Autorisierter Online-Test der gemeinsamen W&B-Integration einschließlich Upload und erneutem Laden wissenschaftlich relevanter Artefakte gemäß EX.
+- Ausschließlich lokale Speicherung der Feature-Caches und keine redundante Veröffentlichung von Basisgewichten oder HF-Daten.
+
+Nicht ausgeführte Prüfungen, nicht verifizierte Hardwarebedingungen und verbleibende Einschränkungen ausdrücklich dokumentieren und freigeben lassen.
 
 Nach Abschluss gilt dieses Dokument als historische Prozessinformation; Anforderungen und dauerhafte Projektregeln bleiben in ihren jeweiligen Dokumenten.

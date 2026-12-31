@@ -1,0 +1,10 @@
+annotations:
+  use_approved_charts: true
+  positive_visibility: [visible, partial]
+  box_coordinates: original_png_xyxy
+evaluation:
+  instance_iou_thresholds: [0.50, 0.75]
+  checkpoint_metric: validation_instance_macro_f1_at_iou_0_50
+  checkpoint_tie_break: earliest
+  threshold_selection_split: validation
+  final_comparison_split: test

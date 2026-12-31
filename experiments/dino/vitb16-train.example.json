@@ -1,0 +1,42 @@
+{
+  "model": {
+    "model_id": "facebook/dinov3-vitb16-pretrain-lvd1689m",
+    "revision": "5931719e67bbdb9737e363e781fb0c67687896bc",
+    "input_size": [2400, 1200],
+    "feature_layer": null,
+    "hidden_channels": 128
+  },
+  "execution": {
+    "device": "mps",
+    "precision": "fp32",
+    "quantization": "none"
+  },
+  "training": {
+    "seed": 42,
+    "epochs": 1,
+    "max_steps": null,
+    "batch_size": 1,
+    "accumulation": 1,
+    "learning_rate": 0.0001,
+    "scheduler": "constant",
+    "warmup_steps": 0,
+    "weight_decay": 0.01,
+    "gradient_clip": 1.0,
+    "patience": null
+  },
+  "loss": {
+    "alpha": 0.25,
+    "gamma": 2.0,
+    "beta": 1.0,
+    "box_weight": 1.0
+  },
+  "detection": {
+    "confidence": 0.3,
+    "nms_iou": 0.5
+  },
+  "data": {
+    "train": {"hf_commit": "<TRAIN_HF_SHA>", "review_commit": "<TRAIN_REVIEW_SHA>"},
+    "validation": {"hf_commit": "<VAL_HF_SHA>", "review_commit": "<VAL_REVIEW_SHA>"}
+  },
+  "protocol_ref": "<GIT_SHA>:experiments/protocol.yaml"
+}

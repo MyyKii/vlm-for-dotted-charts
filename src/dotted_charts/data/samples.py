@@ -8,6 +8,8 @@ from typing import get_args
 from PIL import Image
 
 from dotted_charts.data.dataset import (
+    Chart,
+    ChartGroup,
     Dataset,
     HFRevision,
     Split,
@@ -140,8 +142,9 @@ def derive_samples(
     return ReviewedSplit(dataset, split, tuple(samples))
 
 
-def prepare_samples(*splits: ReviewedSplit) -> dict[Split, tuple[Sample, ...]]:
-    """Check selected charts across the run's splits, then prepare only their PNGs."""
+def _checked_charts(
+    splits: tuple[ReviewedSplit, ...],
+) -> list[tuple[ReviewedSplit, dict[str, tuple[ChartGroup, Chart]]]]:
     if len({part.split for part in splits}) != len(splits):
         raise ValueError("Each split can be prepared only once per experiment")
     selected = []
@@ -153,10 +156,24 @@ def prepare_samples(*splits: ReviewedSplit) -> dict[Split, tuple[Sample, ...]]:
             for chart in group.charts
             if chart.id in samples
         }
+        if missing := samples.keys() - charts.keys():
+            raise ValueError(
+                f"Samples missing from the chart manifest: {', '.join(sorted(missing))}"
+            )
         selected.append((part, charts))
     check_split_leakage(
         (group, chart, part.split) for part, charts in selected for group, chart in charts.values()
     )
+    return selected
+
+
+def check_sample_splits(*splits: ReviewedSplit) -> None:
+    """Check leakage across reviewed selections without opening their images."""
+    _checked_charts(splits)
+
+
+def prepare_samples(*splits: ReviewedSplit) -> dict[Split, tuple[Sample, ...]]:
+    """Check selected charts across the run's splits, then prepare only their PNGs."""
     return {
         part.split: tuple(
             replace(
@@ -164,7 +181,7 @@ def prepare_samples(*splits: ReviewedSplit) -> dict[Split, tuple[Sample, ...]]:
             )
             for sample in part.samples
         )
-        for part, charts in selected
+        for part, charts in _checked_charts(splits)
     }
 
 

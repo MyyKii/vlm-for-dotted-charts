@@ -202,6 +202,17 @@ def read_run_metadata(path: Path) -> RunMetadata:
         raise ValueError(f"{path.name}: {error}") from error
 
 
+def write_run_metadata(path: Path, run: RunMetadata) -> None:
+    """Publish run metadata in the format consumed by the shared evaluator."""
+    with TemporaryDirectory(dir=path.parent) as scratch:
+        staged = Path(scratch) / path.name
+        staged.write_text(
+            json.dumps(asdict(run), ensure_ascii=False, allow_nan=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        staged.replace(path)
+
+
 def write_predictions(
     path: Path, entries: Iterable[ChartPrediction], *, expected_samples: Iterable[Sample]
 ) -> None:

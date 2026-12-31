@@ -28,6 +28,7 @@ from dotted_charts.data.dataset import (
 )
 from dotted_charts.data.samples import (
     DataReference,
+    check_sample_splits,
     derive_samples,
     load_data_references,
     load_experiment_split,
@@ -665,6 +666,8 @@ def test_prepare_detects_leakage_across_referenced_populations(tmp_path, relatio
         (group,) = ds.groups
         (chart,) = group.charts
         parts.append(derive_samples(ds, {chart.id: _review(chart)}, split=split))
+    with pytest.raises(ValueError, match=relationship):
+        check_sample_splits(*parts)
     with pytest.raises(ValueError, match=relationship):
         prepare_samples(*parts)
 

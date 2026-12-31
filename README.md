@@ -252,7 +252,7 @@ Existing development datasets and review artifacts remain in their current locat
 | Image input | Prefer 2400 × 1200 pixels | Original image, configurable pixel budget of 2,880,000 by default |
 | Inference | Class scores and bounding boxes | Pattern labels and normalized bounding boxes |
 
-DINOv3 features are computed at runtime; caching is introduced only when justified by measured performance. Qwen experiments include zero-shot, few-shot, fine-tuned and matched adapter-off control conditions. The preferred fine-tuning stack is Transformers, PEFT and TRL, with bitsandbytes for the CUDA NF4 baseline. Unsloth remains an optional alternative.
+DINOv3 computes features at runtime. DI-05 defines the follow-up to measure extraction time in a short baseline and add the SSD cache before CNN-head hyperparameter studies. Qwen experiments include zero-shot, few-shot, fine-tuned and matched adapter-off control conditions. The preferred fine-tuning stack is Transformers, PEFT and TRL, with bitsandbytes for the CUDA NF4 baseline. Unsloth remains an optional alternative.
 
 Both approaches use the same confirmed samples and return predictions in original PNG pixel coordinates, with the origin at the top left and boxes represented as `[x_min, y_min, x_max, y_max]`. Qwen grounding coordinates on the 0–1000 scale are converted back to original pixels using the effective image transformation.
 
@@ -270,6 +270,24 @@ Build `ImageTransform` from the actual original, resized and padded input dimens
 
 Pass `expected_samples` for the split to `write_predictions` and `read_predictions`. Both check chart IDs and box bounds using the samples' original dimensions. Each chart has one JSONL entry, including failed inferences. Store `RunMetadata` in `run.json` alongside `predictions.jsonl`. Record the references for each used split in `data_refs` and store the evaluated split, code commit, model ID and revision, effective configuration and evaluation protocol reference. For local development, use an empty `data_refs` mapping and retain the exact dataset and review file used for inference.
 
+### DINOv3 Runs
+
+Copy the JSON templates in [experiments/dino](experiments/dino) to versioned experiment definitions. Fill in the split-specific HF and review SHAs and pin [the evaluation protocol](experiments/protocol.yaml) as `GIT_SHA:experiments/protocol.yaml`. The protocol file documents the evaluation rules implemented in `dotted_charts.evaluation`. Use the shared HF repository configuration or pass `--repo`. Test inference inherits the training thresholds. To use different thresholds on test, first run `--split validation` with those thresholds, the same checkpoint and the exact validation references used in training. Pass that completed run directory as `--validation-run` to test inference.
+
+```bash
+uv run python -m dotted_charts.models.dino_runs train --config experiments/dino/baseline.json
+uv run python -m dotted_charts.models.dino_runs infer --config experiments/dino/final-test.json \
+  --training-run outputs/runs/TRAIN_ID --split test
+uv run python -m dotted_charts.models.dino_runs evaluate --inference-run outputs/runs/INFER_ID \
+  --protocol-ref GIT_SHA:experiments/protocol.yaml
+```
+
+Each command prints its own run directory. Set `--artifacts` to choose another root, `--member` to override Git's `user.name`, or `--offline` to require cached model and dataset files. A successful training run publishes the hash of `best.pt` in `run.json` after saving the checkpoint and training metrics. To share the checkpoint for inference, copy `run.json` and `best.pt` into one directory and pass it as `--training-run`. Inference verifies this binding before loading the head and stores `run.json` and `predictions.jsonl`. Run `train` with the original conditions and `--resume outputs/runs/TRAIN_ID` to continue an interrupted run from `last.pt` in a new directory. Evaluation links the inference inputs in a new directory and writes `evaluation_run.json`, `metrics.json` and `matches.jsonl` without images or model weights. Keep the inference directory available to follow the links.
+
+Scientific runs and resume require the loaded project package to come from a clean Git checkout. Resume also requires the same commit as the original run. `--checkout` selects the checkout for Git-versioned review and protocol data. For small offline development runs, omit `data`, use `--local-dataset PATH`, and pass `--reviews PATH` when the reviews are stored outside that directory. Local runs record whether the source checkout is dirty. Use a short local protocol label consistently. A configuration with `"revision": null` can use a local model directory relative to the config. Preserve its weights and processor files for resume and inference.
+
+Input dimensions are width then height. The native processor preserves aspect ratio up to pixel rounding. Padding is added on the right and bottom only as needed to reach the common patch-aligned raster. Patches that overlap the image remain eligible. The effective image dimensions and padding are recorded per distinct raster. The feature layer is a one-based transformer block index and defaults to the last block. Detection postprocessing runs on the CPU. The training history counts FP16 updates skipped by the loss scaler and marks epochs with zero optimizer steps. Validation still runs for every epoch. Best-checkpoint selection and early stopping use only epochs with an optimizer step. Training metrics report time spent extracting features and peak process RSS. CUDA records allocator peaks and MPS records device allocation sampled at synchronization points.
+
 ### Hardware and Training
 
 Device configuration is designed around `auto`, `cuda`, `mps` and `cpu`.
@@ -281,6 +299,8 @@ Device configuration is designed around `auto`, `cuda`, `mps` and `cpu`.
 Apple Silicon QLoRA support is an implementation target and must be verified for the concrete model, quantization method and installed library versions. An MLX-based alternative may be considered if necessary. Backend or quantization differences must be documented rather than silently substituted.
 
 Training uses configurable epochs, optional step limits, batch size, gradient accumulation, learning rate and precision. LoRA rank, alpha and target modules are configurable. The best and last checkpoints are retained. Single-device training is the default; native multi-GPU support may be added when needed.
+
+The DINOv3 CPU tests use small randomly initialized native backbones and exercise train, resume, infer and re-evaluate. The implementation accepts FP32 on CPU, MPS and CUDA and mixed BF16/FP16 on CUDA subject to device checks. Verification at the intended resolution with the pinned pretrained ViT-B/16, ViT-L/16 and ViT-H+/16 checkpoints is pending under HW-04. The example configuration is a starting point for that verification.
 
 ## Evaluation
 
