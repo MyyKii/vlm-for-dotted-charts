@@ -1,7 +1,7 @@
 {
   "model": {
-    "model_id": "facebook/dinov3-vitb16-pretrain-lvd1689m",
-    "revision": "5931719e67bbdb9737e363e781fb0c67687896bc",
+    "model_id": "facebook/dinov3-vith16plus-pretrain-lvd1689m",
+    "revision": "c807c9eeea853df70aec4069e6f56b28ddc82acc",
     "input_size": [2400, 1200],
     "feature_layer": null,
     "hidden_channels": 128
@@ -14,7 +14,7 @@
   "training": {
     "seed": 42,
     "epochs": 1,
-    "max_steps": null,
+    "max_steps": 3,
     "batch_size": 1,
     "accumulation": 1,
     "learning_rate": 0.0001,

@@ -33,6 +33,7 @@ Die Reihenfolge darf bei begründetem fachlichem Bedarf nach Freigabe angepasst 
 - [ ] 8. DINOv3 (DI, MT, HW, lokale EX-Anforderungen). Frozen Backbone, CNN-Head, Training, Validierung, Inferenz sowie lokale Run-Artefakte, Checkpoints und Experimentkonfigurationen.
   - Implementierung abgeschlossen, sämtliche Review-Findings behoben. Unabhängiges Review **PASS WITH CONDITIONS**. 338 automatisierte Tests bestanden.
   - Hugging-Face-Modellzugriff und Dataset-Lesezugriff erfolgreich verifiziert. Hardware-Verifikation nach HW-04 und persönliche Abnahme stehen aus.
+  - Der erste HW-04-Smoke-Test ist für den gepinnten ViT-H+/16 auf dem Mac Studio mit MPS, FP32, 2400 × 1200 Pixeln und drei tatsächlichen Optimizer-Updates geplant. ViT-H+/16 ist der bevorzugte Backbone für den Vergleich mit Qwen3.8-27B.
 - [ ] Nachtrag zu 8: DINOv3 Feature-Cache (DI-05). Laufzeitmessung nach kurzem Baseline-Lauf und Implementierung des versionierten lokalen SSD-Caches gemäß DI-05, spätestens vor den Hyperparameterstudien am CNN-Head.
 - [ ] 9a. Qwen und Fine-Tuning auf Apple Silicon (QW, MT, HW, lokale EX-Anforderungen). Gemeinsame backendunabhängige Qwen-Funktionen und nativer MLX-VLM-Pfad für Training, Validierung und Inferenz.
 - [ ] 9b. Qwen und Fine-Tuning auf CUDA (QW, MT, HW, lokale EX-Anforderungen). Nativer Transformers-/PEFT-/TRL-Pfad unter Wiederverwendung der gemeinsamen fachlichen Qwen-Funktionen.

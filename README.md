@@ -300,7 +300,11 @@ Apple Silicon QLoRA support is an implementation target and must be verified for
 
 Training uses configurable epochs, optional step limits, batch size, gradient accumulation, learning rate and precision. LoRA rank, alpha and target modules are configurable. The best and last checkpoints are retained. Single-device training is the default; native multi-GPU support may be added when needed.
 
-The DINOv3 CPU tests use small randomly initialized native backbones and exercise train, resume, infer and re-evaluate. The implementation accepts FP32 on CPU, MPS and CUDA and mixed BF16/FP16 on CUDA subject to device checks. Verification at the intended resolution with the pinned pretrained ViT-B/16, ViT-L/16 and ViT-H+/16 checkpoints is pending under HW-04. The example configuration is a starting point for that verification.
+The DINOv3 CPU tests use small randomly initialized native backbones and exercise train, resume, infer and re-evaluate. The implementation accepts FP32 on CPU, MPS and CUDA and mixed BF16/FP16 on CUDA subject to device checks. ViT-B/16 and ViT-L/16 remain configurable through the same model ID and revision fields. Pretrained hardware verification is pending under HW-04.
+
+ViT-H+/16 is the preferred backbone for comparison with Qwen3.8-27B. The [training example](experiments/dino/vith16plus-train.example.json) pins the pretrained checkpoint for the first HW-04 smoke test on the Mac Studio. It uses MPS, FP32, 2400 × 1200 pixels, batch size and accumulation of one, and three actual optimizer updates. Fill in the dataset, review and protocol references before running the example. Set `PYTORCH_ENABLE_MPS_FALLBACK=0` for the verification and keep the configured device, precision and resolution fixed.
+
+Check native preprocessing and the expected 150 × 75 patch grid, feature extraction, finite loss and meaningful head-only gradients, head updates with an unchanged backbone, and checkpoint reload for validation inference in original pixel coordinates. Record wall time, sampled MPS memory peaks and the share of wall time spent extracting features.
 
 ## Evaluation
 
