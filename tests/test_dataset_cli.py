@@ -109,7 +109,7 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
         "splits": {"orders": "train", "support": "test"},
     }
     config.write_text(json.dumps(settings))
-    local, replay = (tmp_path / name for name in ("local", "replay"))
+    local, replay = tmp_path / "new" / "nested" / "local", tmp_path / "replay"
     work = local / "reviews.jsonl"
     args = ("--config", config, "--output")
     for target in (local, replay):
@@ -117,6 +117,10 @@ def test_local_cli_pipeline(tmp_path, monkeypatch):
         assert run.returncode == 0, run.stderr
 
     loaded = load_dataset(local)
+    original_manifest = (local / "charts.jsonl").read_bytes()
+    repeated = _run("generate_dataset.py", *args, local)
+    assert repeated.returncode != 0
+    assert (local / "charts.jsonl").read_bytes() == original_manifest
     assert (local / "charts.jsonl").read_bytes() == (replay / "charts.jsonl").read_bytes()
     assert [c.role for g in loaded.groups for c in g.charts] == ["original", "modified", "control"]
     assert [s["kind"] for s in loaded.groups[0].provenance.recipe] == ["temporal_gap", "batching"]

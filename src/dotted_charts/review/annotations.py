@@ -25,19 +25,19 @@ def open_annotations(chart: Chart, saved: Review | None) -> list[dict]:
 
 def make_review(chart: Chart, reviewer: str, draft: object, saved: Review | None = None) -> Review:
     if not isinstance(draft, dict) or draft.get("id") != chart.id:
-        raise ValueError(f"Der Entwurf passt nicht zu Chart {chart.id}.")
+        raise ValueError(f"The draft does not match chart {chart.id}.")
     decision = draft.get("decision")
     if decision not in ("approved", "excluded"):
-        raise ValueError("Für jeden Chart ist eine abschließende Entscheidung erforderlich.")
+        raise ValueError("Each chart requires a final decision.")
     entries = draft.get("annotations")
     if not isinstance(entries, list):
-        raise ValueError("Ungültige Pattern-Liste.")
+        raise ValueError("Invalid pattern list.")
 
     annotations = []
     if decision == "approved":
         for entry in entries:
             if not isinstance(entry, dict):
-                raise ValueError("Ungültiges Pattern.")
+                raise ValueError("Invalid pattern.")
             kind, box, classification = (
                 entry.get("kind"),
                 entry.get("bbox"),
@@ -49,13 +49,13 @@ def make_review(chart: Chart, reviewer: str, draft: object, saved: Review | None
                 or len(box) != 4
                 or any(type(value) is not int for value in box)
             ):
-                raise ValueError("Eine Klasse und vier ganzzahlige XYXY-Koordinaten sind nötig.")
+                raise ValueError("A class and four integer XYXY coordinates are required.")
             if classification == "hard_negative":
                 annotations.append(PatternAnnotation(kind, "hard_negative", tuple(box)))
             elif classification in ("visible", "partial"):
                 annotations.append(PatternAnnotation(kind, "positive", tuple(box), classification))
             else:
-                raise ValueError("Ungültige Pattern-Einstufung.")
+                raise ValueError("Invalid pattern classification.")
 
     confirmed = tuple(annotations)
     if saved is not None and (saved.decision, saved.annotations) == (decision, confirmed):

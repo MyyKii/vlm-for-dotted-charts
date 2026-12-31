@@ -147,7 +147,7 @@ Open `http://127.0.0.1:7860`. The dashboard starts with the first open chart pai
 
 Select a box in the chart or through **Pattern**. Choose **Neues Pattern** and drag inside the chart to add a box. Escape cancels the gesture. Drag an existing box or its handles, or edit its pixel coordinates. Colors identify classes. A solid line means visible, a dashed line means partly visible and a dotted line marks a hard negative. Remove false or invisible proposals. Recheck ambiguous patterns or exclude the chart if removing them would create a false negative.
 
-Choose **Aufnehmen** or **Ausschließen** for each chart. **Speichern und weiter** saves the whole group once every chart has a decision. Navigation leaves the saved file untouched and asks before discarding a changed draft. Saved reviews can be edited. Annotation changes reopen that chart's decision. A saved approval with no positive boxes is a valid negative sample, and an excluded partner does not affect a saved approval.
+Choose **Approve** or **Exclude** for each chart. **Save and continue** saves the whole group once every chart has a decision. Navigation leaves the saved file untouched and asks before discarding a changed draft. Saved reviews can be edited. Annotation changes reopen that chart's decision. A saved approval with no positive boxes is a valid negative sample, and an excluded partner does not affect a saved approval.
 
 The scientific review file is `reviews/reviews.jsonl`. Inspect its diff and share it through regular Git commits and pushes. If someone changed the displayed group on disk, reopen it before saving. Resolve Git conflicts as a team. Review decisions remain valid when new charts are uploaded because chart IDs and image hashes stay fixed.
 

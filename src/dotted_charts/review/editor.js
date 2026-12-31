@@ -2,10 +2,10 @@ const svgNS = "http://www.w3.org/2000/svg";
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const freshView = () => ({zoom: 1, x: 0.5, y: 0.5});
 const classifications = [
-    ["visible", "Sichtbar"], ["partial", "Teilweise sichtbar"], ["hard_negative", "Hard Negative"]
+    ["visible", "Visible"], ["partial", "Partially visible"], ["hard_negative", "Hard negative"]
 ];
 const decisions = [
-    ["", "Nicht abgeschlossen"], ["approved", "Aufnehmen"], ["excluded", "Ausschließen"]
+    ["", "Open"], ["approved", "Approve"], ["excluded", "Exclude"]
 ];
 const dashes = {visible: "", partial: "7 4", hard_negative: "1 4"};
 const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
@@ -24,15 +24,15 @@ function editor(chart, colors, onChange, shareView) {
             <div class="chart-identity"><h2></h2><small></small></div>
             <div class="review-actions">
                 <button type="button" class="icon-button" data-edit="visibility"
-                    aria-label="Bounding Boxes ein- oder ausblenden"
-                    title="Bounding Boxes ein- oder ausblenden" aria-pressed="true">
+                    aria-label="Toggle bounding boxes"
+                    title="Toggle bounding boxes" aria-pressed="true">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/>
                         <circle cx="12" cy="12" r="2.5"/>
                     </svg>
                 </button>
                 <button type="button" class="icon-button" data-edit="reset"
-                    aria-label="Ansicht zurücksetzen" title="Ansicht zurücksetzen">
+                    aria-label="Reset view" title="Reset view">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>
                         <rect x="8" y="9" width="8" height="6" rx="1"/>
@@ -45,11 +45,11 @@ function editor(chart, colors, onChange, shareView) {
             <div class="pattern-toolbar">
                 <label class="editor-field">Pattern <select data-edit="selection"></select></label>
                 <div class="review-actions">
-                    <button type="button" data-edit="new" aria-pressed="false">Neues Pattern</button>
-                    <button type="button" data-edit="remove">Pattern entfernen</button>
+                    <button type="button" data-edit="new" aria-pressed="false">Add pattern</button>
+                    <button type="button" data-edit="remove">Remove pattern</button>
                     <button type="button" class="icon-button" data-edit="undo"
-                        aria-label="Letzte Änderung rückgängig machen"
-                        title="Letzte Änderung rückgängig machen">
+                        aria-label="Undo last change"
+                        title="Undo last change">
                         <svg viewBox="0 0 24 24" aria-hidden="true">
                             <path d="m9 5-5 5 5 5m-5-5h10a5 5 0 0 1 0 10h-2"/>
                         </svg>
@@ -57,22 +57,22 @@ function editor(chart, colors, onChange, shareView) {
                 </div>
             </div>
             <div class="pattern-properties">
-                <label class="editor-field">Klasse <select data-edit="kind"></select></label>
-                <fieldset data-edit="classification"><legend>Einstufung</legend></fieldset>
+                <label class="editor-field">Class <select data-edit="kind"></select></label>
+                <fieldset data-edit="classification"><legend>Classification</legend></fieldset>
             </div>
             <fieldset class="pixel-fields">
-                <legend>Pixelkoordinaten</legend>
+                <legend>Pixel coordinates</legend>
                 <div data-edit="coordinates"></div>
             </fieldset>
             <small data-edit="coordinate-error" role="status"></small>
         </div>
-        <fieldset class="chart-decision" data-edit="decision"><legend>Review-Entscheidung</legend></fieldset>`;
+        <fieldset class="chart-decision" data-edit="decision"><legend>Review decision</legend></fieldset>`;
     panel.querySelector("h2").textContent = chart.role;
     const identity = panel.querySelector("small");
-    identity.textContent = chart.id + (chart.reviewer ? ` · Review von ${chart.reviewer}` : "");
+    identity.textContent = chart.id + (chart.reviewer ? ` · Reviewed by ${chart.reviewer}` : "");
     identity.title = identity.textContent;
     const svg = panel.querySelector(".chart-viewport");
-    svg.setAttribute("aria-label", `${chart.role}-Chart`);
+    svg.setAttribute("aria-label", `${chart.role} chart`);
     const scene = svg.querySelector("g");
     const {width, height} = chart;
     svg.style.aspectRatio = `${width} / ${height}`;
@@ -246,7 +246,7 @@ function editor(chart, colors, onChange, shareView) {
     }
 
     function renderPatterns() {
-        pattern.replaceChildren(new Option("Pattern auswählen", "-1"), ...annotations.map(
+        pattern.replaceChildren(new Option("Select a pattern", "-1"), ...annotations.map(
             (entry, index) => new Option(
                 `${index + 1}. ${entry.kind} · ${classifications.find(
                     ([value]) => value === entry.classification
@@ -324,7 +324,7 @@ function editor(chart, colors, onChange, shareView) {
         invalid = !box.every(Number.isInteger) || left < 0 || top < 0 ||
             left >= right || top >= bottom || right > width || bottom > height;
         control("coordinate-error").textContent =
-            invalid ? "Vier gültige ganzzahlige XYXY-Koordinaten erforderlich." : "";
+            invalid ? "Enter four valid integer XYXY coordinates." : "";
         decisionField.disabled = busy || drawing || invalid;
         if (!invalid) updateSelected({bbox: box});
         onChange();
@@ -512,21 +512,21 @@ function refresh() {
     if (!state) return;
     const complete = state.total === state.completed;
     const saved = state.charts.filter(chart => chart.decision).length;
-    const pair = state.charts.length === 2 ? "Paar" : "Control";
-    const status = editors.some(item => item.dirty()) ? "mit ungespeichertem Entwurf"
-        : saved === state.charts.length ? "abgeschlossen" : "offen";
+    const pair = state.charts.length === 2 ? "Pair" : "Control";
+    const status = editors.some(item => item.dirty()) ? "has an unsaved draft"
+        : saved === state.charts.length ? "reviewed" : "open";
     ui("position").textContent = `${state.index + 1} / ${state.groups}`;
     ui("progress").textContent =
-        `${state.completed} abgeschlossen · ` +
-        `${state.approved} aufgenommen · ${state.excluded} ausgeschlossen · ` +
-        `${state.total - state.completed} offen · ${pair} ${status}`;
+        `${state.completed} reviewed · ` +
+        `${state.approved} approved · ${state.excluded} excluded · ` +
+        `${state.total - state.completed} open · ${pair} ${status}`;
     const ready = editors.every(item => item.ready());
     actionButton("previous").disabled = busy || state.index === 0;
     actionButton("next").disabled = busy || state.index === state.groups - 1;
     actionButton("save").disabled = busy || !ready;
-    ui("notice").textContent = message || (busy ? "Review wird geladen …" : !ready
-        ? "Es fehlt eine abschließende Entscheidung oder eine Bearbeitung ist noch offen."
-        : complete ? "Alle Charts sind abgeschlossen." : "");
+    ui("notice").textContent = message || (busy ? "Loading review…" : !ready
+        ? "Finish editing and choose a final decision for each chart."
+        : complete ? "All charts have been reviewed." : "");
 }
 
 function receive() {
@@ -565,7 +565,7 @@ element.addEventListener("click", event => {
     const action = event.target.closest("[data-action]")?.dataset.action;
     if (!action || !state || busy) return;
     if (action !== "save" && editors.some(item => item.dirty()) &&
-        !window.confirm("Ungespeicherte Änderungen verwerfen? Abbrechen bearbeitet den Entwurf weiter.")) {
+        !window.confirm("Discard unsaved changes? Select Cancel to keep editing.")) {
         return;
     }
     const drafts = action === "save" ? editors.map(item => item.draft()) : null;

@@ -23,22 +23,22 @@ from dotted_charts.review.store import REVIEW_PATH, Review, load_review_pool, sa
 
 _ROLES = {"original": "Original", "modified": "Modified", "control": "Control"}
 _TEMPLATE = """
-<nav class="review-nav" aria-label="Chart-Navigation">
+<nav class="review-nav" aria-label="Chart navigation">
     <div class="review-actions">
-        <button type="button" data-action="previous">Zurück</button>
-        <button type="button" data-action="next">Weiter</button>
+        <button type="button" data-action="previous">Previous</button>
+        <button type="button" data-action="next">Next</button>
     </div>
     <div class="review-progress">
         <strong data-ui="position"></strong>
         <span data-ui="progress"></span>
     </div>
     <label class="editor-choice" data-ui="sync-label">
-        <input type="checkbox" data-ui="sync"> Zoom und Pan koppeln
+        <input type="checkbox" data-ui="sync"> Link zoom and pan
     </label>
 </nav>
 <div class="review-panels" data-ui="panels"></div>
 <footer class="review-footer">
-    <button type="button" data-action="save" disabled>Speichern und weiter</button>
+    <button type="button" data-action="save" disabled>Save and continue</button>
     <span data-ui="notice" role="status" aria-live="polite"></span>
 </footer>
 """
@@ -179,7 +179,7 @@ def reviewer_name(checkout: Path) -> str:
         ["git", "config", "user.name"], cwd=checkout, capture_output=True, text=True, check=False
     )
     if result.returncode or not result.stdout.strip():
-        raise ValueError("Kein Git-Reviewer-Name konfiguriert. Setze git config user.name.")
+        raise ValueError("No Git reviewer name is configured. Set it with git config user.name.")
     return result.stdout.strip()
 
 
@@ -241,12 +241,12 @@ def create_app(dataset: Dataset, review_path: Path, reviewer: str) -> gr.Blocks:
         serial = getattr(event, "serial", 0)
         try:
             if event.index != index:
-                raise ValueError("Dieser Entwurf gehört zu einer anderen Chart-Gruppe.")
+                raise ValueError("This draft belongs to a different chart group.")
             if event.action == "save":
                 charts = charts_at(index)
                 drafts = event.drafts
                 if not isinstance(drafts, list) or len(drafts) != len(charts):
-                    raise ValueError("Der Entwurf muss jeden Chart der Gruppe enthalten.")
+                    raise ValueError("The draft must include every chart in the group.")
                 records = [
                     make_review(chart, reviewer, draft, reviews.get(chart.id))
                     for chart, draft in zip(charts, drafts, strict=True)
@@ -257,11 +257,11 @@ def create_app(dataset: Dataset, review_path: Path, reviewer: str) -> gr.Blocks:
             elif event.action in ("previous", "next"):
                 target = index + (-1 if event.action == "previous" else 1)
                 if not 0 <= target < len(groups):
-                    raise ValueError("Diese Chart-Gruppe ist nicht verfügbar.")
+                    raise ValueError("This chart group is unavailable.")
                 reviews = load_review_pool(dataset, review_path)
                 return (target, reviews), json.dumps(view(target, reviews, serial))
             else:
-                raise ValueError("Ungültige Review-Aktion.")
+                raise ValueError("Invalid review action.")
         except (AttributeError, OSError, ValueError, HfHubHTTPError) as error:
             return session, json.dumps({"error": str(error), "serial": serial})
 
@@ -273,7 +273,7 @@ def create_app(dataset: Dataset, review_path: Path, reviewer: str) -> gr.Blocks:
             except (OSError, ValueError, HfHubHTTPError) as error:
                 saved = view(index, reviews, serial, include_images=False)
                 saved["navigation_error"] = (
-                    f"Review gespeichert. Nächste Gruppe konnte nicht geladen werden. {error}"
+                    f"Review saved. The next group could not be loaded. {error}"
                 )
                 return (index, reviews), json.dumps(saved)
         return (index, reviews), json.dumps(view(index, reviews, serial, include_images=False))
@@ -296,13 +296,13 @@ def create_app(dataset: Dataset, review_path: Path, reviewer: str) -> gr.Blocks:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Dotted Charts lokal prüfen")
+    parser = argparse.ArgumentParser(description="Review Dotted Charts locally")
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--dataset", type=Path, help="Lokales Entwicklungsdataset")
-    source.add_argument("--repo", help="HF-Dataset abweichend von configs/huggingface.json")
-    parser.add_argument("--revision", help="Konkrete HF-Commit-SHA")
-    parser.add_argument("--offline", action="store_true", help="Nur aus dem HF-Cache lesen")
-    parser.add_argument("--reviews", type=Path, help="Pfad zur Review-JSONL-Datei")
+    source.add_argument("--dataset", type=Path, help="Local development dataset")
+    source.add_argument("--repo", help="Override the HF dataset in configs/huggingface.json")
+    parser.add_argument("--revision", help="Exact HF commit SHA")
+    parser.add_argument("--offline", action="store_true", help="Read only from the HF cache")
+    parser.add_argument("--reviews", type=Path, help="Path to the review JSONL file")
     parser.add_argument("--port", type=int, default=7860)
     args = parser.parse_args()
     if args.dataset is not None and (args.revision is not None or args.offline):

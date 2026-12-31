@@ -117,6 +117,7 @@ def write_dataset(
     """Write generated charts to a new local directory."""
     if root.exists() or root.is_symlink():
         raise FileExistsError(root)
+    root.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=root.parent) as scratch:
         stage = Path(scratch) / "dataset"
         (stage / "images").mkdir(parents=True)

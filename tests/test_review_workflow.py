@@ -83,7 +83,7 @@ def test_save_pair_once_then_open_control_and_resume(workspace, left, right):
         assert opened["completed"] == 0
         assert [chart["id"] for chart in opened["charts"]] == ["source", "changed"]
         refused = await send("save", drafts=[draft("source", left), draft("changed", "")])
-        assert "abschließende Entscheidung" in refused["error"]
+        assert "final decision" in refused["error"]
         assert not directory.exists()
         next_group = await send("save", drafts=[draft("source", left), draft("changed", right)])
         assert next_group["completed"] == 2
