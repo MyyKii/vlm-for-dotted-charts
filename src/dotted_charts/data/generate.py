@@ -1,6 +1,7 @@
 """Turn an event log into the clean PNGs and records for one dataset group."""
 
 from collections.abc import Sequence
+from dataclasses import asdict
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
@@ -19,7 +20,7 @@ from dotted_charts.data.dataset import (
     rgb_hash,
     write_dataset,
 )
-from dotted_charts.data.event_logs import EventLog, load_event_log
+from dotted_charts.data.event_logs import EventLog, case_starts, load_event_log
 from dotted_charts.data.patterns import (
     Batching,
     Cluster,
@@ -27,8 +28,10 @@ from dotted_charts.data.patterns import (
     Outlier,
     TemporalGap,
     TimeWindow,
+    WorkloadChange,
     inject_patterns,
 )
+from dotted_charts.data.workload import WorkloadCriteria
 from dotted_charts.rendering.charts import (
     _NATURAL_OUTLIER_MIN_PLOT_FRACTION,
     ChartStyle,
@@ -53,6 +56,8 @@ def generate_charts(
     natural_gaps: bool = False,
     natural_gap_min: str | pd.Timedelta = "30min",
     natural_outlier_min_distance_ratio: float | None = None,
+    natural_workload_changes: bool = False,
+    workload_criteria: WorkloadCriteria = WorkloadCriteria(),
     load_config_ref: str | None = None,
     git_dirty: bool | None = None,
 ) -> tuple[ChartGroup, tuple[bytes, ...]]:
@@ -70,6 +75,7 @@ def generate_charts(
             case_event_window=case_event_window,
             window=window,
             style=style,
+            workload_criteria=workload_criteria,
         )
         original, modified = render_chart_pair(
             injected.original,
@@ -80,6 +86,9 @@ def generate_charts(
             natural_gaps=natural_gaps,
             natural_gap_min=natural_gap_min,
             natural_outlier_min_distance_ratio=natural_outlier_min_distance_ratio,
+            natural_workload_changes=natural_workload_changes,
+            workload_criteria=workload_criteria,
+            source_case_order=case_starts(log.events).index if natural_workload_changes else None,
         )
     selected = set(injected.selected_case_ids)
     ordinals = tuple(
@@ -119,6 +128,19 @@ def generate_charts(
                 record["min_points"] = step.min_points
             if step.min_cases is not None:
                 record["min_cases"] = step.min_cases
+        elif isinstance(step, WorkloadChange):
+            record = {
+                "kind": "workload_change",
+                "direction": step.direction,
+                "start_index": step.start_index,
+                "end_index": step.end_index,
+                "rate_factor": step.rate_factor,
+                "timestamp_unit": applied.workload_unit,
+                "transition_rates": [
+                    [change.before.rate, change.after.rate] if change else None
+                    for change in applied.workload_transitions
+                ],
+            }
         else:
             record = {
                 "kind": "outlier",
@@ -131,7 +153,7 @@ def generate_charts(
             }
         if isinstance(step, Batching) and step.max_shift is not None:
             record["max_shift"] = step.max_shift.isoformat()
-        if not isinstance(step, Cluster) and step.injection_window is not None:
+        if isinstance(step, (TemporalGap, Batching, Outlier)) and step.injection_window is not None:
             record["injection_window"] = [
                 endpoint.isoformat() for endpoint in step.injection_window
             ]
@@ -140,6 +162,9 @@ def generate_charts(
 
     start_window = injected.case_start_window
     event_window = injected.case_event_window
+    uses_workload = natural_workload_changes or any(
+        isinstance(step, WorkloadChange) for step in recipe
+    )
     provenance = GenerationProvenance(
         source_ref=source_ref,
         source_sha256=log.source_sha256,
@@ -157,6 +182,7 @@ def generate_charts(
             **(
                 {"scipy": version("scipy")}
                 if natural_outlier_min_distance_ratio is not None
+                or uses_workload
                 or any(isinstance(step, (Cluster, Outlier)) for step in recipe)
                 else {}
             ),
@@ -179,6 +205,11 @@ def generate_charts(
             "palette": list(style.palette[:activity_count]) if style.palette is not None else None,
             "natural_gaps": natural_gaps,
             "natural_gap_min": pd.Timedelta(natural_gap_min).isoformat() if natural_gaps else None,
+            **(
+                {"workload": {**asdict(workload_criteria), "natural": natural_workload_changes}}
+                if uses_workload
+                else {}
+            ),
             **(
                 {
                     "natural_outlier_min_distance_ratio": natural_outlier_min_distance_ratio,
@@ -260,9 +291,12 @@ def generate_dataset(config_path: Path, output: Path, *, git_commit: str, git_di
                             recipe.append(Cluster(**parameters))
                         case "outlier":
                             recipe.append(Outlier(**parameters))
+                        case "workload_change":
+                            recipe.append(WorkloadChange(**parameters))
                         case kind:
                             raise ValueError(f"unknown injection kind: {kind}")
                 style = ChartStyle(**options.pop("style", {}))
+                criteria = WorkloadCriteria(**options.pop("workload_criteria", {}))
                 yield generate_charts(
                     logs[source_ref],
                     source_ref=source_ref,
@@ -270,6 +304,7 @@ def generate_dataset(config_path: Path, output: Path, *, git_commit: str, git_di
                     git_dirty=git_dirty,
                     recipe=recipe,
                     style=style,
+                    workload_criteria=criteria,
                     **options,
                 )
             except (KeyError, TypeError, ValueError, OSError) as error:

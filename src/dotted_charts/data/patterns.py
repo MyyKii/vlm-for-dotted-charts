@@ -2,16 +2,28 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from itertools import pairwise
 from math import ceil, isfinite
 from typing import Literal, get_args
 
 import numpy as np
 import pandas as pd
+from matplotlib.axes import Axes
 from matplotlib.transforms import Bbox
 from scipy.spatial import cKDTree
 
 from dotted_charts.data.event_logs import case_starts
+from dotted_charts.data.workload import (
+    Direction,
+    WorkloadCriteria,
+    WorkloadTransition,
+    arrival_transition,
+    case_runs,
+    first_event_rows,
+    has_arrival_contrast,
+    workload_transition,
+)
 from dotted_charts.rendering.annotations import _cluster_members, _cluster_minimum
 from dotted_charts.rendering.charts import (
     ChartStyle,
@@ -20,12 +32,13 @@ from dotted_charts.rendering.charts import (
     _outlier_reference,
     _setup_pair_axes,
     _visible_markers,
+    _visible_workload,
 )
 
 _UNITS = ("s", "ms", "us", "ns")
 _MAX_TICK = np.iinfo(np.int64).max
 TimeWindow = tuple[str | pd.Timestamp, str | pd.Timestamp]
-PatternKind = Literal["temporal_gap", "batching", "cluster", "outlier"]
+PatternKind = Literal["temporal_gap", "batching", "cluster", "outlier", "workload_change"]
 PATTERN_KINDS = get_args(PatternKind)
 
 
@@ -61,7 +74,46 @@ class Cluster:
     min_cases: int | None = None
 
 
-InjectionStep = TemporalGap | Batching | Cluster | Outlier
+@dataclass(frozen=True)
+class WorkloadChange:
+    direction: Direction
+    start_index: int | None = None
+    end_index: int | None = None
+    length: int | None = None
+    rate_factor: float | None = None
+    rate_factor_range: tuple[float, float] = (2.5, 5.0)
+
+    def __post_init__(self) -> None:
+        if self.direction not in ("increase", "decrease"):
+            raise ValueError("workload direction must be increase or decrease")
+        for field in ("start_index", "end_index", "length"):
+            value = getattr(self, field)
+            if value is not None and (type(value) is not int or value < 1):
+                raise ValueError(f"workload {field} must be a positive integer")
+        if self.end_index is not None and self.length is not None:
+            raise ValueError("workload accepts end_index or length")
+        bounds = self.rate_factor_range
+        if (
+            not isinstance(bounds, (tuple, list))
+            or len(bounds) != 2
+            or any(
+                type(factor) not in (int, float) or not isfinite(factor) or factor <= 1
+                for factor in bounds
+            )
+            or bounds[0] > bounds[1]
+        ):
+            raise ValueError(
+                "workload rate_factor_range needs two ordered factors greater than one"
+            )
+        if self.rate_factor is not None and (
+            type(self.rate_factor) not in (int, float)
+            or not isfinite(self.rate_factor)
+            or self.rate_factor <= 1
+        ):
+            raise ValueError("workload rate_factor must be finite and greater than one")
+
+
+InjectionStep = TemporalGap | Batching | Cluster | Outlier | WorkloadChange
 
 
 @dataclass(frozen=True)
@@ -72,6 +124,8 @@ class AppliedInjection:
     target: pd.Timestamp | None = None
     placement: Literal["internal", "fallback"] | None = None
     cluster_moves: tuple[tuple[int, pd.Timestamp], ...] = ()
+    workload_unit: str | None = None
+    workload_transitions: tuple[WorkloadTransition | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -82,6 +136,8 @@ class PatternRegion:
     event_ids: tuple[str, ...]
     steps: tuple[int, ...]
     cluster: Cluster | None = None
+    workload_criteria: WorkloadCriteria | None = None
+    workload_direction: Direction | None = None
 
 
 @dataclass(frozen=True)
@@ -140,19 +196,54 @@ def inject_patterns(
     case_event_window: TimeWindow | None = None,
     window: TimeWindow | None = None,
     style: ChartStyle = ChartStyle(),
+    workload_criteria: WorkloadCriteria = WorkloadCriteria(),
 ) -> InjectionResult:
     """Apply a recipe to complete cases from a Module 1 event table."""
     rng = np.random.default_rng(seed)
+    workload = tuple(step for step in recipe if isinstance(step, WorkloadChange))
+    if workload and len(workload) != len(recipe):
+        raise ValueError("workload_change requires a separate recipe")
     start_window = _utc_window(case_start_window, "case_start_window")
     event_window = _utc_window(case_event_window, "case_event_window")
     selected = _select_cases(
-        events, case_ids, case_count, start_window, event_window, rng.spawn(1)[0]
+        events,
+        case_ids,
+        case_count,
+        start_window,
+        event_window,
+        rng.spawn(1)[0],
+        contiguous=bool(workload),
     )
     original = events.loc[events["case_id"].isin(selected)].copy()
     modified = original.copy()
     if not recipe:
         return InjectionResult(
             original, modified, (), (), selected, seed, (), start_window, event_window
+        )
+    if workload:
+        runs = tuple(case_runs(set(selected), case_starts(events).index))
+        if len(runs) != 1:
+            raise ValueError("workload_change requires a contiguous case selection")
+        regions, applied, invalidated = _inject_workload_recipe(
+            original,
+            modified,
+            runs[0],
+            workload,
+            rng,
+            _utc_window(window, "Chart window"),
+            style,
+            workload_criteria,
+        )
+        return InjectionResult(
+            original,
+            modified,
+            regions,
+            applied,
+            selected,
+            seed,
+            invalidated,
+            start_window,
+            event_window,
         )
 
     steps, unit = _prepare_recipe(recipe, original["timestamp"].dt.unit)
@@ -270,6 +361,8 @@ def _select_cases(
     start_window: tuple[pd.Timestamp, pd.Timestamp] | None,
     event_window: tuple[pd.Timestamp, pd.Timestamp] | None,
     rng: np.random.Generator,
+    *,
+    contiguous: bool = False,
 ) -> tuple[str, ...]:
     if start_window is None:
         available = sorted(events["case_id"].unique())
@@ -301,8 +394,186 @@ def _select_cases(
             or not 1 <= case_count <= len(available)
         ):
             raise ValueError("case_count must be a positive integer no greater than eligible cases")
+        if contiguous:
+            blocks = [
+                (run, start)
+                for run in case_runs(set(available), case_starts(events).index)
+                for start in range(len(run) - case_count + 1)
+            ]
+            if not blocks:
+                raise ValueError("no contiguous case selection of the requested case_count")
+            run, start = blocks[int(rng.integers(len(blocks)))]
+            return tuple(sorted(run[start : start + case_count]))
         return tuple(sorted(rng.choice(available, size=case_count, replace=False).tolist()))
     return tuple(available)
+
+
+def _inject_workload_recipe(
+    original: pd.DataFrame,
+    modified: pd.DataFrame,
+    order: tuple[str, ...],
+    recipe: tuple[WorkloadChange, ...],
+    rng: np.random.Generator,
+    window: TimeWindow | None,
+    style: ChartStyle,
+    criteria: WorkloadCriteria,
+) -> tuple[tuple[PatternRegion, ...], tuple[AppliedInjection, ...], tuple[InvalidatedPattern, ...]]:
+    rows = first_event_rows(original, order)
+    case_indices = modified["case_id"].map({case: i for i, case in enumerate(order)}).to_numpy()
+    size = criteria.window_size
+    applied = []
+
+    def geometry(frame: pd.DataFrame) -> tuple[np.ndarray, Axes, float]:
+        ax, origin, case_rows, radius = _setup_pair_axes(original, frame, window, style)
+        starts = pd.DatetimeIndex(frame["timestamp"].iloc[rows])
+        y = pd.Index(order).map(case_rows).to_numpy(dtype=float)
+        return _display_points(ax, _elapsed(starts, origin), y), ax, radius
+
+    for number, step in enumerate(recipe, start=1):
+        step_rng = rng.spawn(1)[0]
+        factor = step.rate_factor
+        if factor is None:
+            factor = float(step_rng.uniform(*step.rate_factor_range))
+        scale = Fraction(factor)
+        if step.direction == "increase":
+            scale = 1 / scale
+        starts = pd.DatetimeIndex(modified["timestamp"].iloc[rows])
+        positions = (
+            (step.start_index,)
+            if step.start_index is not None
+            else step_rng.permutation(np.arange(size, len(order) - size + 1)).tolist()
+        )
+        for index in positions:
+            end = index + step.length if step.length is not None else step.end_index
+            if not size <= index <= len(order) - size:
+                continue
+            if end is not None and not index + size <= end <= len(order) - size:
+                continue
+            boundaries = _workload_boundaries(index, end, step.direction)
+            trends = [arrival_transition(starts, boundary, criteria) for boundary, _ in boundaries]
+            if any(
+                trend is None
+                or trend.max_residual > criteria.max_normalized_residual
+                or has_arrival_contrast(starts, trend, criteria)
+                for trend in trends
+            ):
+                continue
+            transformed = _scale_case_gaps(
+                modified["timestamp"], case_indices, rows, index, end, scale
+            )
+            if transformed is None:
+                continue
+            timestamps, moved = transformed
+            actual = timestamps[rows]
+            changes = [
+                workload_transition(actual, boundary, criteria) for boundary, _ in boundaries
+            ]
+            if not moved or any(
+                change is None or change.direction != direction
+                for change, (_, direction) in zip(changes, boundaries, strict=True)
+            ):
+                continue
+            candidate = modified.assign(timestamp=timestamps)
+            points, ax, radius = geometry(candidate)
+            if not all(
+                change is not None
+                and _visible_workload(points, change, criteria, ax, radius, style)
+                for change in changes
+            ):
+                continue
+            modified["timestamp"] = timestamps
+            effective = replace(
+                step, start_index=index, end_index=end, length=None, rate_factor=factor
+            )
+            applied.append(AppliedInjection(effective, moved, workload_unit=timestamps.unit))
+            break
+        else:
+            raise ValueError(f"Injection step {number}: no suitable workload_change position")
+
+    starts = pd.DatetimeIndex(modified["timestamp"].iloc[rows])
+    ids = modified["event_id"].iloc[rows].tolist()
+    points, ax, radius = geometry(modified)
+    regions = {}
+    invalidated = []
+    for number, application in enumerate(applied, start=1):
+        step = application.parameters
+        assert isinstance(step, WorkloadChange) and step.start_index is not None
+        boundaries = _workload_boundaries(step.start_index, step.end_index, step.direction)
+        actual = []
+        for index, direction in boundaries:
+            change = arrival_transition(starts, index, criteria)
+            actual.append(change)
+            if (
+                change is None
+                or change.direction != direction
+                or not has_arrival_contrast(starts, change, criteria)
+                or not _visible_workload(points, change, criteria, ax, radius, style)
+            ):
+                invalidated.append(
+                    InvalidatedPattern(number, f"invalid workload transition at index {index}")
+                )
+                continue
+            previous = regions.get(index)
+            contributing = (*previous.steps, number) if previous else (number,)
+            regions[index] = PatternRegion(
+                "workload_change",
+                starts[index - size],
+                starts[index + size - 1],
+                tuple(ids[index - size : index + size]),
+                contributing,
+                workload_criteria=criteria,
+                workload_direction=direction,
+            )
+        applied[number - 1] = replace(application, workload_transitions=tuple(actual))
+    return tuple(regions.values()), tuple(applied), tuple(invalidated)
+
+
+def _workload_boundaries(
+    start: int, end: int | None, direction: Direction
+) -> tuple[tuple[int, Direction], ...]:
+    if end is None:
+        return ((start, direction),)
+    return ((start, direction), (end, "decrease" if direction == "increase" else "increase"))
+
+
+def _scale_case_gaps(
+    times: pd.Series,
+    case_indices: np.ndarray,
+    start_rows: np.ndarray,
+    start: int,
+    end: int | None,
+    scale: Fraction,
+) -> tuple[pd.DatetimeIndex, int] | None:
+    rounded = None
+    for unit in _UNITS[_UNITS.index(times.dt.unit) :]:
+        try:
+            ticks = times.dt.as_unit(unit).array.asi8
+        except (ValueError, OverflowError):
+            break
+        starts = ticks[start_rows].tolist()
+        offsets = [0] * len(starts)
+        offset = 0
+        exact = True
+        for index in range(start, end if end is not None else len(starts)):
+            gap = starts[index] - starts[index - 1]
+            if gap:
+                scaled = gap * scale
+                exact &= scaled.denominator == 1
+                offset += max(1, round(scaled)) - gap
+            offsets[index] = offset
+        if end is not None:
+            offsets[end:] = [offset] * (len(starts) - end)
+        shifted = [
+            int(value) + offsets[index] for value, index in zip(ticks, case_indices, strict=True)
+        ]
+        if min(shifted) < -_MAX_TICK or max(shifted) > _MAX_TICK:
+            continue
+        moved = sum(offsets[index] != 0 for index in case_indices)
+        values = np.asarray(shifted, dtype=f"datetime64[{unit}]")
+        rounded = pd.DatetimeIndex(values, tz="UTC"), moved
+        if exact:
+            break
+    return rounded
 
 
 def _prepare_recipe(

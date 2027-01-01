@@ -17,7 +17,8 @@ from huggingface_hub import CommitOperationAdd, HfApi
 from matplotlib.colors import is_color_like
 from PIL import Image
 
-from dotted_charts.data.patterns import PATTERN_KINDS
+from dotted_charts.data.patterns import PATTERN_KINDS, WorkloadChange
+from dotted_charts.data.workload import WorkloadCriteria
 from dotted_charts.rendering.annotations import _MIN_CLUSTER_POINTS, AnnotationProposal, Box
 
 Split = Literal["train", "validation", "test"]
@@ -48,9 +49,9 @@ class GenerationProvenance:
     software: dict[str, str]
     seed: int
     case_ordinals: tuple[int, ...]
-    recipe: tuple[dict[str, str | int | float | list[str] | list[list[int]]], ...]
+    recipe: tuple[dict[str, object], ...]
     window: tuple[str, str] | None
-    render: dict[str, float | bool | str | list[str] | None]
+    render: dict[str, object]
     git_dirty: bool | None = None
     case_start_window: tuple[str, str] | None = None
     case_event_window: tuple[str, str] | None = None
@@ -486,6 +487,7 @@ def _validate_provenance(provenance: GenerationProvenance) -> None:
     if not isinstance(render, dict) or render.keys() - {
         "natural_outlier_min_distance_ratio",
         "natural_outlier_min_plot_fraction",
+        "workload",
     } != {
         "marker_diameter_pt",
         "alpha",
@@ -523,8 +525,88 @@ def _validate_provenance(provenance: GenerationProvenance) -> None:
             type(fraction) in (int, float) and 0 < fraction <= 1
         ):
             raise ValueError("invalid natural outlier plot fraction in generation provenance")
-    for step in provenance.recipe:
-        _validate_step(step)
+    workload_steps = [
+        step
+        for step in provenance.recipe
+        if isinstance(step, dict) and step.get("kind") == "workload_change"
+    ]
+    if "workload" in render:
+        settings = render["workload"]
+        if (
+            not isinstance(settings, dict)
+            or settings.keys() != set(asdict(WorkloadCriteria())) | {"natural"}
+            or type(settings["natural"]) is not bool
+            or not (settings["natural"] or workload_steps)
+        ):
+            raise ValueError("invalid workload settings in generation provenance")
+        criteria = WorkloadCriteria(
+            **{key: value for key, value in settings.items() if key != "natural"}
+        )
+    elif workload_steps:
+        raise ValueError("missing workload settings in generation provenance")
+    if workload_steps:
+        if len(workload_steps) != len(provenance.recipe):
+            raise ValueError("workload_change requires a separate recipe")
+        for step in workload_steps:
+            _validate_workload_step(step, len(ordinals), criteria.window_size)
+    else:
+        for step in provenance.recipe:
+            _validate_step(step)
+
+
+def _validate_workload_step(step: dict, case_count: int, size: int) -> None:
+    if step.keys() != {
+        "kind",
+        "direction",
+        "start_index",
+        "end_index",
+        "rate_factor",
+        "timestamp_unit",
+        "transition_rates",
+        "moved_count",
+    }:
+        raise ValueError("invalid effective workload recipe fields")
+    workload = WorkloadChange(
+        **{
+            field: step[field]
+            for field in (
+                "direction",
+                "start_index",
+                "end_index",
+                "rate_factor",
+            )
+        }
+    )
+    start, end = workload.start_index, workload.end_index
+    if (
+        start is None
+        or not size <= start <= case_count - size
+        or end is not None
+        and not start + size <= end <= case_count - size
+        or workload.rate_factor is None
+        or step["timestamp_unit"] not in ("s", "ms", "us", "ns")
+        or type(step["moved_count"]) is not int
+        or step["moved_count"] <= 0
+    ):
+        raise ValueError("invalid effective workload positions, factor, unit or moved count")
+    rates = step["transition_rates"]
+    if (
+        not isinstance(rates, list)
+        or len(rates) != (1 if end is None else 2)
+        or any(
+            pair is not None
+            and (
+                not isinstance(pair, list)
+                or len(pair) != 2
+                or any(
+                    type(rate) not in (int, float) or not isfinite(rate) or rate <= 0
+                    for rate in pair
+                )
+            )
+            for pair in rates
+        )
+    ):
+        raise ValueError("invalid effective workload transition rates")
 
 
 def _validate_step(step: dict) -> None:

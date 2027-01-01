@@ -1,0 +1,124 @@
+{
+  "sources": {
+    "bpic2012": {
+      "source": "../../data/raw/BPI_Challenge_2012.xes.gz",
+      "source_group": "bpic2012"
+    }
+  },
+  "jobs": [
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "workload-6h-increase",
+      "seed": 42,
+      "case_start_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T14:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T14:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.8
+      },
+      "natural_workload_changes": true,
+      "recipe": [
+        {
+          "kind": "workload_change",
+          "direction": "increase"
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "workload-24h-decrease",
+      "seed": 42,
+      "case_start_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-17T18:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.5
+      },
+      "natural_workload_changes": true,
+      "recipe": [
+        {
+          "kind": "workload_change",
+          "direction": "decrease"
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "workload-72h-temporary-decrease",
+      "seed": 42,
+      "case_start_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-19T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.0
+      },
+      "natural_workload_changes": true,
+      "recipe": [
+        {
+          "kind": "workload_change",
+          "direction": "decrease",
+          "length": 40
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "workload-24h-temporary-increase",
+      "seed": 17,
+      "case_start_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-18T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.5
+      },
+      "natural_workload_changes": true,
+      "recipe": [
+        {
+          "kind": "workload_change",
+          "direction": "increase",
+          "length": 30
+        }
+      ]
+    },
+    {
+      "source_ref": "bpic2012",
+      "generation_id": "workload-72h-natural-control",
+      "seed": 42,
+      "case_start_window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "window": [
+        "2011-10-17T08:00:00Z",
+        "2011-10-20T08:00:00Z"
+      ],
+      "style": {
+        "marker_diameter_pt": 1.0
+      },
+      "natural_workload_changes": true
+    }
+  ],
+  "splits": {
+    "bpic2012": "train"
+  }
+}

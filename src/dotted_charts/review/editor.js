@@ -166,38 +166,30 @@ function editor(chart, colors, onChange, shareView) {
     }
 
     function renderBoxes() {
-        layers.style.display = showBoxes ? "" : "none";
         activeRects = [];
         gripRects = [];
         const boxes = document.createDocumentFragment();
-        function renderBox(item, index) {
-            const active = selected === index;
-            if (active) {
-                const outline = svgElement("rect", {
-                    fill: "none", stroke: "white", "stroke-width": 6,
-                    "vector-effect": "non-scaling-stroke", "pointer-events": "none"
-                });
-                boxes.append(outline);
-                activeRects.push(outline);
-            }
+        const item = annotations[selected];
+        if (showBoxes && item) {
+            const outline = svgElement("rect", {
+                fill: "none", stroke: "white", "stroke-width": 6,
+                "vector-effect": "non-scaling-stroke", "pointer-events": "none"
+            });
             const rect = svgElement("rect", {
                 fill: "transparent", stroke: colors[item.kind],
                 "vector-effect": "non-scaling-stroke", "stroke-linecap": "round",
-                "stroke-width": active ? 3 : 2, "stroke-dasharray": dashes[item.classification],
-                "data-index": index, style: "cursor: move"
+                "stroke-width": 3, "stroke-dasharray": dashes[item.classification],
+                "data-index": selected, style: "cursor: move"
             });
-            positionRect(rect, item.bbox);
-            boxes.append(rect);
-            if (active) activeRects.push(rect);
-        }
-        annotations.forEach((item, index) => { if (index !== selected) renderBox(item, index); });
-        if (selected !== -1) renderBox(annotations[selected], selected);
-        if (selected !== -1 && !drawing) {
-            gripRects = handles.map(handle => svgElement("rect", {
-                fill: "white", stroke: "#20242b", "vector-effect": "non-scaling-stroke",
-                "data-handle": handle, style: `cursor: ${handle}-resize`
-            }));
-            boxes.append(...gripRects);
+            activeRects = [outline, rect];
+            boxes.append(...activeRects);
+            if (!drawing) {
+                gripRects = handles.map(handle => svgElement("rect", {
+                    fill: "white", stroke: "#20242b", "vector-effect": "non-scaling-stroke",
+                    "data-handle": handle, style: `cursor: ${handle}-resize`
+                }));
+                boxes.append(...gripRects);
+            }
         }
         layers.replaceChildren(boxes);
         positionOverlays(fitScale * viewport.zoom);
@@ -340,8 +332,7 @@ function editor(chart, colors, onChange, shareView) {
     control("visibility").addEventListener("click", () => {
         showBoxes = !showBoxes;
         control("visibility").setAttribute("aria-pressed", String(showBoxes));
-        layers.style.display = showBoxes ? "" : "none";
-        if (showBoxes) positionOverlays(fitScale * viewport.zoom);
+        renderBoxes();
     });
     control("new").addEventListener("click", () => {
         drawing = true;
@@ -383,7 +374,6 @@ function editor(chart, colors, onChange, shareView) {
         svg.setPointerCapture(event.pointerId);
         svg.focus({preventScroll: true});
         event.preventDefault();
-        if (mode === "move" && Number(index) !== selected) select(Number(index));
         drag = {
             mode, handle, from, pointer: event.pointerId, view: viewport,
             start: viewportPoint(event), scale: transform().scale,

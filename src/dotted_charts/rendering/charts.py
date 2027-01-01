@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from io import BytesIO
-from itertools import pairwise
+from itertools import groupby, pairwise
 from math import ceil, floor, isfinite, sqrt
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pandas as pd
@@ -23,7 +23,14 @@ from PIL import Image
 from scipy.spatial import cKDTree
 
 from dotted_charts.data.event_logs import case_starts
-from dotted_charts.rendering.annotations import AnnotationProposal, _propose_annotations
+from dotted_charts.data.workload import (
+    WorkloadCriteria,
+    WorkloadTransition,
+    case_runs,
+    first_event_rows,
+    workload_transition,
+)
+from dotted_charts.rendering.annotations import AnnotationProposal, _png_box, _propose_annotations
 
 if TYPE_CHECKING:
     from dotted_charts.data.patterns import PatternRegion
@@ -60,10 +67,15 @@ def render_chart_pair(
     natural_gaps: bool = False,
     natural_gap_min: str | pd.Timedelta = "30min",
     natural_outlier_min_distance_ratio: float | None = None,
+    natural_workload_changes: bool = False,
+    workload_criteria: WorkloadCriteria = WorkloadCriteria(),
+    source_case_order: Sequence[str] | None = None,
 ) -> tuple[RenderedChart, RenderedChart]:
     """Render two clean PNGs and separate proposals from normalized event tables."""
     if not 0 < style.alpha <= 1:
         raise ValueError("alpha must be in (0, 1]")
+    if type(natural_workload_changes) is not bool:
+        raise ValueError("natural_workload_changes must be a boolean")
     ax, origin, rows, radius = _setup_pair_axes(original, modified, window, style)
     canvas = ax.get_figure().canvas
     renderer = canvas.get_renderer()
@@ -126,7 +138,8 @@ def render_chart_pair(
         )
         canvas.draw()
         proposals = ()
-        if injected or threshold is not None or natural_rows:
+        ordinary = tuple(region for region in injected if region.kind != "workload_change")
+        if ordinary or threshold is not None or natural_rows:
 
             def to_pixel_x(times: pd.DatetimeIndex) -> np.ndarray:
                 seconds = _elapsed(times, origin)
@@ -134,7 +147,7 @@ def render_chart_pair(
 
             proposals = _propose_annotations(
                 frame,
-                injected,
+                ordinary,
                 centers,
                 to_pixel_x,
                 ax.bbox,
@@ -143,6 +156,22 @@ def render_chart_pair(
                 threshold,
                 marker_visibility,
                 natural_rows,
+            )
+        workload = tuple(region for region in injected if region.kind == "workload_change")
+        if workload or natural_workload_changes:
+            order = source_case_order
+            if order is None:
+                order = case_starts(original).index
+            proposals += _workload_proposals(
+                frame,
+                centers,
+                case_runs(set(frame["case_id"]), order),
+                workload,
+                natural_workload_changes,
+                ax,
+                radius,
+                style,
+                workload_criteria,
             )
         with BytesIO() as output:
             Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("RGB").save(
@@ -156,6 +185,124 @@ def render_chart_pair(
     if original is modified and not regions:
         return left, left
     return left, render(modified, regions)
+
+
+def _visible_workload(
+    points: np.ndarray,
+    transition: WorkloadTransition,
+    criteria: WorkloadCriteria,
+    ax: Axes,
+    radius: float,
+    style: ChartStyle,
+) -> bool:
+    size, index = criteria.window_size, transition.index
+    points = points[index - size : index + size].copy()
+    points[:, 1] = np.rint(points[:, 1])
+    if not _visible_markers(points, ax.bbox, radius, style.alpha).all():
+        return False
+    x = np.clip(points[:, 0], ax.bbox.x0, ax.bbox.x1)
+    if len(np.unique(np.column_stack((np.floor(x), points[:, 1])), axis=0)) != len(points):
+        return False
+    for window in (slice(0, size), slice(size, None)):
+        if (
+            np.ptp(x[window]) < 2 * radius * criteria.min_horizontal_diameters
+            or np.ptp(points[window, 1]) < 2 * radius * criteria.min_vertical_diameters
+        ):
+            return False
+    sx, sy = ax.transData.get_affine().get_matrix().diagonal()[:2]
+    angles = np.degrees(
+        np.arctan2(sy * np.array([transition.before.rate, transition.after.rate]), sx)
+    )
+    return abs(angles[1] - angles[0]) >= criteria.min_angle_difference_deg
+
+
+def _workload_proposals(
+    frame: pd.DataFrame,
+    centers: np.ndarray,
+    runs: Iterable[tuple[str, ...]],
+    injected: Sequence[PatternRegion],
+    natural: bool,
+    ax: Axes,
+    radius: float,
+    style: ChartStyle,
+    criteria: WorkloadCriteria,
+) -> tuple[AnnotationProposal, ...]:
+    proposals = []
+    by_first = {region.event_ids[0]: region for region in injected}
+    minimum_size = min(
+        [criteria.window_size]
+        + [(region.workload_criteria or criteria).window_size for region in injected]
+    )
+    runs = tuple(run for run in runs if len(run) >= 2 * minimum_size)
+    case_order = [case for run in runs for case in run]
+    rows_by_case = dict(zip(case_order, first_event_rows(frame, case_order), strict=True))
+    for run in runs:
+        rows = [rows_by_case[case] for case in run]
+        starts = pd.DatetimeIndex(frame["timestamp"].iloc[rows])
+        ids = frame["event_id"].iloc[rows].tolist()
+        points = centers[rows]
+        size = criteria.window_size
+        # An injected transition can use a different explicit criterion in a direct render.
+        injected_at = {
+            first + len(region.event_ids) // 2: region
+            for first, event in enumerate(ids)
+            if (region := by_first.get(event)) is not None
+        }
+
+        def candidate(index: int, settings: WorkloadCriteria) -> WorkloadTransition | None:
+            change = workload_transition(starts, index, settings)
+            if change and _visible_workload(points, change, settings, ax, radius, style):
+                return change
+            return None
+
+        def proposal(
+            index: int, window_size: int, origin: Literal["natural", "injected"]
+        ) -> AnnotationProposal:
+            members = points[index - window_size : index + window_size]
+            left, bottom = members.min(axis=0) - radius
+            right, top = members.max(axis=0) + radius
+            box = _png_box(
+                max(left, ax.bbox.x0),
+                max(bottom, ax.bbox.y0),
+                min(right, ax.bbox.x1),
+                min(top, ax.bbox.y1),
+                style.height,
+            )
+            clipped = left < ax.bbox.x0 or right > ax.bbox.x1
+            return AnnotationProposal(
+                "workload_change", origin, box, ("clipped",) if clipped else ()
+            )
+
+        confirmed = set()
+        for index, region in injected_at.items():
+            settings = region.workload_criteria or criteria
+            width = settings.window_size
+            change = candidate(index, settings)
+            if (
+                change
+                and change.direction == region.workload_direction
+                and tuple(ids[index - width : index + width]) == region.event_ids
+            ):
+                confirmed.add((index, change.direction))
+                proposals.append(proposal(index, width, "injected"))
+        if natural:
+            candidates = (candidate(index, criteria) for index in range(size, len(run) - size + 1))
+            for direction, group in groupby(candidates, lambda change: change and change.direction):
+                if direction is None:
+                    continue
+                changes = list(group)
+                if any((change.index, direction) in confirmed for change in changes):
+                    continue
+                best = max(
+                    changes,
+                    key=lambda change: (
+                        change.ratio,
+                        -change.before.residual - change.after.residual,
+                        -change.index,
+                    ),
+                )
+                proposals.append(proposal(best.index, size, "natural"))
+    return tuple(proposals)
 
 
 def _outlier_reference(distances: np.ndarray, diameter: float) -> float:

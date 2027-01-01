@@ -27,6 +27,7 @@ PATTERN_COLORS = {
     "batching": "#542788",
     "cluster": "#008837",
     "outlier": "#0571b0",
+    "workload_change": "#bf6500",
 }
 
 

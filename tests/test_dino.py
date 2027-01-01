@@ -3,6 +3,7 @@ import torch
 from PIL import Image
 from transformers import DINOv3ViTConfig, DINOv3ViTImageProcessor, DINOv3ViTModel
 
+from dotted_charts.data.patterns import PATTERN_KINDS
 from dotted_charts.data.samples import Sample
 from dotted_charts.models.dino import (
     DinoConfig,
@@ -57,7 +58,9 @@ def test_frozen_native_backbone_selects_one_spatial_stage(tmp_path, layer, chann
     assert not backbone.model.training
     assert not any(parameter.requires_grad for parameter in backbone.model.parameters())
     head = build_head(backbone.channels, 8)
-    head(actual).sum().backward()
+    predictions = head(actual)
+    assert predictions.shape[-2:] == (5, 5)
+    predictions.sum().backward()
     assert all(parameter.grad is None for parameter in backbone.model.parameters())
     assert all(parameter.grad is not None for parameter in head.parameters())
 
@@ -76,7 +79,7 @@ def test_collisions_keep_each_instance_and_round_trip_boxes():
     torch.testing.assert_close(targets.boxes, reordered.boxes)
     assert targets.positive.sum() == 3
     assert targets.positive.sum(dim=-1).max() == 2
-    output = torch.full((3, 3, 4, 5), -20.0)
+    output = torch.full((3, 3, len(PATTERN_KINDS), 5), -20.0)
     output[..., 0][targets.positive] = 20.0
     output[..., 1:] = targets.boxes
     prediction = predict_chart("chart", output, transform, (8, 8), 0.3, 1.0)
@@ -92,11 +95,11 @@ def test_collisions_keep_each_instance_and_round_trip_boxes():
 def test_negative_chart_loss_masks_padding_and_has_zero_regression():
     transform = ImageTransform((48, 24), (16, 8), (16, 16))
     targets = assign_targets(sample(), transform, (8, 8))
-    output = torch.zeros(1, 2, 2, 4, 5, requires_grad=True)
+    output = torch.zeros(1, 2, 2, len(PATTERN_KINDS), 5, requires_grad=True)
     classification, regression, positives = loss_sums(output, [targets], LossConfig())
     assert positives == 0
     assert regression.item() == 0
-    assert classification.item() == pytest.approx(8 * 0.75 * 0.25 * 0.69314718)
+    assert classification.item() == pytest.approx(2 * len(PATTERN_KINDS) * 0.75 * 0.25 * 0.69314718)
     (classification + regression).backward()
     assert output.grad[:, 1].count_nonzero() == 0
     assert output.grad[..., 1:].count_nonzero() == 0
@@ -104,7 +107,7 @@ def test_negative_chart_loss_masks_padding_and_has_zero_regression():
 
 def test_inference_suppresses_overlap_per_class_and_ignores_padding():
     transform = ImageTransform((16, 8), (16, 8), (16, 16))
-    output = torch.zeros(2, 2, 4, 5)
+    output = torch.zeros(2, 2, len(PATTERN_KINDS), 5)
     output[..., 0] = -20
     output[0, 0, :2, 0] = 10
     output[0, 1, 0, :2] = torch.tensor([10, -1])

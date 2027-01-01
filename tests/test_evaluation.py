@@ -158,7 +158,7 @@ def test_macro_and_micro_use_different_denominators():
     assert instance.macro == evaluation.Metrics(1 / 3, 1 / 4, 2 / 9)
     assert instance.classes_with_ground_truth == ("cluster", "outlier")
     assert instance.macro_class_counts == {"precision": 3, "recall": 2, "f1": 3}
-    assert result.chart_level.micro.counts == {"tp": 2, "fp": 1, "fn": 0, "tn": 1}
+    assert result.chart_level.micro.counts == {"tp": 2, "fp": 1, "fn": 0, "tn": 2}
     assert result.chart_level.macro == evaluation.Metrics(2 / 3, 1, 2 / 3)
 
 
@@ -258,9 +258,9 @@ def test_baselines_use_chart_presence_for_each_class():
     negative = baselines["always_negative"]
     assert positive.per_class["cluster"].counts == {"tp": 1, "fp": 1, "fn": 0, "tn": 0}
     assert negative.per_class["cluster"].counts == {"tp": 0, "fp": 0, "fn": 1, "tn": 1}
-    assert positive.micro.counts == {"tp": 1, "fp": 7, "fn": 0, "tn": 0}
-    assert negative.micro.counts == {"tp": 0, "fp": 0, "fn": 1, "tn": 7}
-    assert positive.macro.f1 == 1 / 6
+    assert positive.micro.counts == {"tp": 1, "fp": 9, "fn": 0, "tn": 0}
+    assert negative.micro.counts == {"tp": 0, "fp": 0, "fn": 1, "tn": 9}
+    assert positive.macro.f1 == 2 / 15
     assert negative.macro.f1 == 0
     assert negative.macro_class_counts == {"precision": 0, "recall": 1, "f1": 1}
 
