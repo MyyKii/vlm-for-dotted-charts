@@ -25,9 +25,11 @@ from scipy.spatial import cKDTree
 from dotted_charts.data.event_logs import case_starts
 from dotted_charts.data.workload import (
     WorkloadCriteria,
+    WorkloadEvidence,
     WorkloadTransition,
     case_runs,
     first_event_rows,
+    workload_evidence,
     workload_transition,
 )
 from dotted_charts.rendering.annotations import (
@@ -264,14 +266,6 @@ def _workload_proposals(
     case_order = [case for run in runs for case in run]
     rows_by_case = dict(zip(case_order, first_event_rows(frame, case_order), strict=True))
 
-    def candidate(
-        starts: pd.DatetimeIndex, points: np.ndarray, index: int, settings: WorkloadCriteria
-    ) -> WorkloadTransition | None:
-        change = workload_transition(starts, index, settings)
-        if change and _visible_workload(points, change, settings, ax, radius, style):
-            return change
-        return None
-
     def proposal(
         points: np.ndarray, index: int, window_size: int, origin: Literal["natural", "injected"]
     ) -> AnnotationProposal:
@@ -304,9 +298,10 @@ def _workload_proposals(
         for index, region in injected_at.items():
             settings = region.workload_criteria or criteria
             width = settings.window_size
-            change = candidate(starts, points, index, settings)
+            change = workload_transition(starts, index, settings)
             if (
                 change
+                and _visible_workload(points, change, settings, ax, radius, style)
                 and change.direction == region.workload_direction
                 and tuple(ids[index - width : index + width]) == region.event_ids
             ):
@@ -317,25 +312,52 @@ def _workload_proposals(
 
     size = criteria.window_size
     for starts, points, confirmed in natural_runs:
-        candidates = (
-            candidate(starts, points, index, criteria)
+
+        def finish_group(valid: list[WorkloadEvidence], claimed: bool) -> None:
+            if valid and not claimed:
+                best = min(
+                    (item.transition for item in valid),
+                    key=lambda change: (
+                        change.kink_distance(starts, size),
+                        -change.ratio,
+                        change.before.residual + change.after.residual,
+                        change.index,
+                    ),
+                )
+                detected_proposals.append(proposal(points, best.index, size, "natural"))
+
+        evidence = (
+            workload_evidence(starts, index, criteria)
             for index in range(size, len(starts) - size + 1)
         )
-        for direction, group in groupby(candidates, lambda change: change and change.direction):
+        for direction, group in groupby(evidence, lambda item: item and item.transition.direction):
             if direction is None:
                 continue
-            changes = list(group)
-            if any((change.index, direction) in confirmed for change in changes):
-                continue
-            best = max(
-                changes,
-                key=lambda change: (
-                    change.ratio,
-                    -change.before.residual - change.after.residual,
-                    -change.index,
-                ),
-            )
-            detected_proposals.append(proposal(points, best.index, size, "natural"))
+            valid: list[WorkloadEvidence] = []
+            claimed = False
+            intermediate_at = -1
+
+            for item in group:
+                assert item is not None
+                change = item.transition
+                # A continuous strong inner contrast does not establish a separate regime.
+                if item.inner.ratio(direction) < criteria.min_rate_ratio:
+                    intermediate_at = change.index
+                visible = item.is_valid(criteria) and _visible_workload(
+                    points, change, criteria, ax, radius, style
+                )
+                if visible and any(
+                    left.transition.index < intermediate_at
+                    and item.follows_intermediate_regime(left, criteria)
+                    for left in valid
+                ):
+                    finish_group(valid, claimed)
+                    valid.clear()
+                    claimed = False
+                if visible:
+                    valid.append(item)
+                claimed |= (change.index, direction) in confirmed
+            finish_group(valid, claimed)
     return tuple(injected_proposals), tuple(detected_proposals)
 
 

@@ -69,6 +69,38 @@ def test_natural_temporary_change_has_two_separate_transitions():
     assert first.bbox[0] < second.bbox[0]
 
 
+def test_single_weak_contrast_does_not_duplicate_one_natural_increase():
+    rng = np.random.default_rng(49)
+    events = _events(np.r_[4 * rng.lognormal(0, 0.35, 18), rng.lognormal(0, 0.35, 18)])
+    (proposal,) = _natural(events)
+    assert proposal.bbox is not None
+
+
+def test_distinct_intermediate_rate_keeps_overlapping_increases_separate():
+    rng = np.random.default_rng(1)
+    events = _events(
+        np.r_[
+            16 * rng.lognormal(0, 0.3, 14), 4 * rng.lognormal(0, 0.3, 8), rng.lognormal(0, 0.3, 17)
+        ]
+    )
+    first, second = _natural(events)
+    assert first.bbox[0] < second.bbox[0] < first.bbox[2]
+    assert second.bbox[1] < first.bbox[1] < second.bbox[3]
+
+
+def test_continuous_acceleration_does_not_create_multiple_increases():
+    assert len(_natural(_events(np.geomspace(256, 1, 39)))) <= 1
+
+
+def test_natural_box_centers_on_temporary_change_with_equal_window_rates():
+    events = _events([4] * 30 + [1] * 32 + [4] * 30)
+    _, decrease = _natural(events, workload_criteria=WorkloadCriteria(window_size=30))
+    # Case 62 is the junction of the fast and slow runs. On the rendered image
+    # its row is around y=382. An eight-case shift would move the box by ~96 px.
+    _, top, _, bottom = decrease.bbox
+    assert (top + bottom) / 2 == pytest.approx(382, abs=20)
+
+
 @pytest.mark.parametrize("direction,multiplier", [("increase", 0.25), ("decrease", 4)])
 def test_temporary_injection_moves_complete_cases_and_restores_gaps(direction, multiplier):
     events = _events(np.resize([4, 5, 6, 5], 35))

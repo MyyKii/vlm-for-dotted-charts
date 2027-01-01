@@ -228,7 +228,11 @@ Use `--repo owner/dataset` to override the repository in `configs/huggingface.js
 
 Use a contiguous sequence of cases in their original timestamp and case-ID order. For a workload recipe, `case_count` selects a contiguous block using the seed. A step takes `direction` (`increase` or `decrease`) and an optional `start_index`. Indices are zero-based. The first changed gap leads into the start index. For a temporary change, set an exclusive `end_index` or a `length`. Subsequent cases keep the cumulative offset and resume the original gaps. With neither field, scaling continues to the end of the sequence. Omit `start_index` to select a suitable position using the seed. Set `rate_factor` greater than 1, or sample it from `rate_factor_range` (default `[2.5, 5.0]`).
 
-Set `natural_workload_changes: true` to propose natural changes on original, modified and control charts. Direct calls to `render_chart_pair()` with a preselected subset can pass the case order of the full source as `source_case_order`. Both sources use the same job-level `workload_criteria`. The defaults are `window_size: 10` per side, `min_rate_ratio: 2.0`, `max_normalized_residual: 0.15`, `min_angle_difference_deg: 15.0`, `min_horizontal_diameters: 2.0` and `min_vertical_diameters: 2.0`. Theil–Sen estimates on the inner and outer halves each have to confirm the direction and ratio. All starts must contribute ink to the actual raster. Boxes enclose both sets of starts with marker padding. Use manual `partial` review for an unmistakable cropped transition. Nearby valid candidates in the same direction can merge. Confirm all proposals in review.
+Set `natural_workload_changes: true` to propose natural changes on original, modified and control charts. Direct calls to `render_chart_pair()` with a preselected subset can pass the case order of the full source as `source_case_order`. Both sources use the same job-level `workload_criteria`. The defaults are `window_size: 10` per side, `min_rate_ratio: 2.0`, `max_normalized_residual: 0.15`, `min_angle_difference_deg: 15.0`, `min_horizontal_diameters: 2.0` and `min_vertical_diameters: 2.0`. Theil–Sen estimates on the inner and outer halves each have to confirm the direction and ratio. All starts must contribute ink to the actual raster. Boxes enclose both sets of starts with marker padding. Use manual `partial` review for an unmistakable cropped transition.
+
+Natural proposals are grouped by rate evidence along the case sequence. An invalid position can still belong to a group if the rate evidence continues in the same direction. Opposite directions stay separate. Two changes in the same direction stay separate when the inner windows resolve a stable intermediate rate. The valid position nearest the intersection of its two fitted trends represents the group. A confirmed injection for the same transition keeps its own box and provenance.
+
+If the middle regime is too short for the chosen window, nearby changes can appear as one proposal or be missed. A sufficiently strong gradual acceleration can still pass the current contrast test. Confirm proposals in review.
 
 The effective recipe records the resolved indices, direction, factor and timestamp resolution. Together with the pinned source and case selection, these determine the complete-case offsets. The recorded rates are measured in cases per second from the final timestamps. Use the job's recorded criteria for replay.
 
@@ -246,7 +250,7 @@ Set `workload_criteria` on a generation job alongside `recipe` and `natural_work
 {"workload_criteria": {"window_size": 30}}
 ```
 
-The [workload development config](configs/datasets/workload_test.json) creates seven charts from the local BPIC2012 log. It covers sustained increases and decreases, a temporary decrease and a natural control. Use this dataset to inspect the initial thresholds in review.
+The [workload development config](configs/datasets/workload_test.json) creates nine charts from the local BPIC2012 log. It covers sustained and temporary increases and decreases, plus a natural control.
 
 ```sh
 uv run python scripts/generate_dataset.py --config configs/datasets/workload_test.json --output datasets/workload_test

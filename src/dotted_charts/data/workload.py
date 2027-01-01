@@ -1,6 +1,8 @@
 """Local arrival-rate evidence shared by injection and natural detection."""
 
-from collections.abc import Iterator, Sequence
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from typing import Literal
@@ -10,6 +12,7 @@ import pandas as pd
 from scipy.stats import theilslopes
 
 Direction = Literal["increase", "decrease"]
+_TICKS_PER_SECOND = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,7 @@ class WorkloadCriteria:
 class ArrivalTrend:
     rate: float
     residual: float
+    intercept: float
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,54 @@ class WorkloadTransition:
     @property
     def max_residual(self) -> float:
         return max(self.before.residual, self.after.residual)
+
+    def kink_distance(self, starts: pd.DatetimeIndex, window_size: int) -> float:
+        """Distance in Case indices from the fitted intersection to the boundary."""
+        ticks = starts.asi8
+        elapsed = (int(ticks[self.index]) - int(ticks[self.index - window_size])) / (
+            _TICKS_PER_SECOND[starts.unit]
+        )
+        # Express both fits relative to the first start on the right, with Case index zero.
+        left_at_boundary = self.before.intercept + self.before.rate * elapsed - window_size
+        intersection_time = (left_at_boundary - self.after.intercept) / (
+            self.after.rate - self.before.rate
+        )
+        intersection_case = self.after.intercept + self.after.rate * intersection_time
+        return max(0.0, -1.0 - intersection_case, intersection_case)
+
+
+@dataclass(frozen=True)
+class ArrivalContrast:
+    before: ArrivalTrend
+    after: ArrivalTrend
+
+    def ratio(self, direction: Direction) -> float:
+        faster, slower = (
+            (self.after, self.before) if direction == "increase" else (self.before, self.after)
+        )
+        return faster.rate / slower.rate
+
+
+@dataclass(frozen=True)
+class WorkloadEvidence:
+    transition: WorkloadTransition
+    inner: ArrivalContrast
+    outer: ArrivalContrast
+
+    def is_valid(self, criteria: WorkloadCriteria) -> bool:
+        return _has_arrival_contrast(self.transition, (self.inner, self.outer), criteria)
+
+    def follows_intermediate_regime(
+        self, previous: WorkloadEvidence, criteria: WorkloadCriteria
+    ) -> bool:
+        # Both inner halves must sample between the proposed boundaries.
+        if self.transition.index - previous.transition.index < criteria.window_size // 2:
+            return False
+        left, right = previous.inner.after, self.inner.before
+        return (
+            max(left.residual, right.residual) <= criteria.max_normalized_residual
+            and max(left.rate, right.rate) / min(left.rate, right.rate) < criteria.min_rate_ratio
+        )
 
 
 def first_event_rows(events: pd.DataFrame, case_order: Sequence[str]) -> np.ndarray:
@@ -98,13 +150,13 @@ def _trend(times: pd.DatetimeIndex) -> ArrivalTrend | None:
         return None
     # Subtract exact timestamps before converting to seconds, avoiding epoch cancellation.
     relative = np.array([int(tick) - int(ticks[0]) for tick in ticks], dtype=float)
-    relative /= {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}[times.unit]
+    relative /= _TICKS_PER_SECOND[times.unit]
     indices = np.arange(len(times))
     fit = theilslopes(indices, relative)
     if not isfinite(fit.slope) or fit.slope <= 0:
         return None
     residual = np.median(np.abs(indices - (fit.intercept + fit.slope * relative)))
-    return ArrivalTrend(float(fit.slope), float(residual / (len(times) - 1)))
+    return ArrivalTrend(float(fit.slope), float(residual / (len(times) - 1)), float(fit.intercept))
 
 
 def arrival_transition(
@@ -119,15 +171,9 @@ def arrival_transition(
     return None
 
 
-def has_arrival_contrast(
-    starts: pd.DatetimeIndex, transition: WorkloadTransition, criteria: WorkloadCriteria
-) -> bool:
-    if (
-        transition.max_residual > criteria.max_normalized_residual
-        or transition.ratio < criteria.min_rate_ratio
-    ):
-        return False
-    index, size = transition.index, criteria.window_size
+def _half_window_contrasts(
+    starts: pd.DatetimeIndex, index: int, size: int
+) -> Iterator[ArrivalContrast | None]:
     half = size // 2
     # For odd windows the middle observation on each side stays in the full fit only.
     for left, right in (
@@ -135,12 +181,46 @@ def has_arrival_contrast(
         (starts[index - size : index - size + half], starts[index + size - half : index + size]),
     ):
         before, after = _trend(left), _trend(right)
-        if before is None or after is None:
-            return False
-        faster, slower = (after, before) if transition.direction == "increase" else (before, after)
-        if faster.rate / slower.rate < criteria.min_rate_ratio:
-            return False
-    return True
+        yield ArrivalContrast(before, after) if before and after else None
+
+
+def _has_arrival_contrast(
+    transition: WorkloadTransition,
+    contrasts: Iterable[ArrivalContrast | None],
+    criteria: WorkloadCriteria,
+) -> bool:
+    return (
+        transition.max_residual <= criteria.max_normalized_residual
+        and transition.ratio >= criteria.min_rate_ratio
+        and all(
+            contrast is not None and contrast.ratio(transition.direction) >= criteria.min_rate_ratio
+            for contrast in contrasts
+        )
+    )
+
+
+def has_arrival_contrast(
+    starts: pd.DatetimeIndex, transition: WorkloadTransition, criteria: WorkloadCriteria
+) -> bool:
+    contrasts = _half_window_contrasts(starts, transition.index, criteria.window_size)
+    return _has_arrival_contrast(transition, contrasts, criteria)
+
+
+def workload_evidence(
+    starts: pd.DatetimeIndex, index: int, criteria: WorkloadCriteria
+) -> WorkloadEvidence | None:
+    """Keep directional evidence even at positions that cannot yield a proposal."""
+    transition = arrival_transition(starts, index, criteria)
+    if transition is None or transition.ratio < criteria.min_rate_ratio:
+        return None
+    inner, outer = _half_window_contrasts(starts, index, criteria.window_size)
+    if (
+        inner
+        and outer
+        and min(inner.ratio(transition.direction), outer.ratio(transition.direction)) > 1
+    ):
+        return WorkloadEvidence(transition, inner, outer)
+    return None
 
 
 def workload_transition(
