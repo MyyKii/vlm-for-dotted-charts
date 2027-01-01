@@ -22,7 +22,13 @@ _CHART = Chart(
 
 def test_opening_an_unreviewed_chart_only_shows_proposals_with_boxes():
     assert open_annotations(_CHART, None) == [
-        {"kind": "temporal_gap", "bbox": (30, 20, 200, 150), "classification": "visible"}
+        {
+            "kind": "temporal_gap",
+            "bbox": (30, 20, 200, 150),
+            "classification": "visible",
+            "proposal_index": 0,
+            "origin": "natural",
+        }
     ]
 
 
@@ -43,7 +49,8 @@ def test_a_chart_review_round_trips_the_three_classifications():
         PatternAnnotation("outlier", "positive", (280, 150, 300, 180), "visible"),
     )
     assert open_annotations(_CHART, review) == [
-        {**entry, "bbox": tuple(entry["bbox"])} for entry in entries
+        {**entry, "bbox": tuple(entry["bbox"]), "proposal_index": None, "origin": "manual"}
+        for entry in entries
     ]
 
 

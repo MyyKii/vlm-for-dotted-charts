@@ -10,6 +10,7 @@ from gradio.state_holder import SessionState
 from PIL import Image
 
 from dotted_charts.data.dataset import Chart, ChartGroup, Dataset, rgb_hash
+from dotted_charts.rendering.annotations import AnnotationProposal
 from dotted_charts.review.app import create_app, reviewer_name
 from dotted_charts.review.store import load_review_pool
 
@@ -25,8 +26,23 @@ def workspace(tmp_path):
     def chart(name, role):
         path = f"images/{name}.png"
         (root / path).write_bytes(png)
+        proposals = (
+            (
+                AnnotationProposal("workload_change", "injected", (10, 10, 80, 60)),
+                AnnotationProposal("outlier", "natural", (30, 40, 100, 110)),
+            )
+            if role == "modified"
+            else ()
+        )
         return Chart(
-            name, role, path, 300, 180, sha256(png).hexdigest(), (), rgb_hash(png, name, 300, 180)
+            name,
+            role,
+            path,
+            300,
+            180,
+            sha256(png).hexdigest(),
+            proposals,
+            rgb_hash(png, name, 300, 180),
         )
 
     dataset = Dataset(
@@ -109,7 +125,15 @@ def test_navigation_reopens_the_saved_review_and_correction_preserves_the_partne
     async def review():
         initial = driver(create_app(dataset, directory, "Original Reviewer"))
         await initial()
-        entries = [{"kind": "cluster", "bbox": [40, 20, 90, 60], "classification": "visible"}]
+        entries = [
+            {
+                "kind": "cluster",
+                "bbox": [40, 20, 90, 60],
+                "classification": "visible",
+                "proposal_index": None,
+                "origin": "manual",
+            }
+        ]
         await initial(
             "save", drafts=[draft("source", "approved", entries), draft("changed", "excluded")]
         )
@@ -136,6 +160,40 @@ def test_navigation_reopens_the_saved_review_and_correction_preserves_the_partne
         assert saved["source"].annotations[0].bbox == (55, 30, 110, 75)
         assert saved["source"].reviewer == "Second Reviewer"
         assert saved["changed"] == previous["changed"]
+
+    asyncio.run(review())
+
+
+def test_origins_survive_editing_saving_and_reopening(workspace):
+    dataset, path = workspace
+
+    async def review():
+        send = driver(create_app(dataset, path, "Reviewer"))
+        opened = await send()
+        injected, detected = opened["charts"][1]["annotations"]
+        assert [injected["origin"], detected["origin"]] == ["injected", "natural"]
+        injected.update(kind="cluster", bbox=[20, 20, 110, 75], classification="partial")
+        detected.update(classification="hard_negative")
+        manual = {"kind": "temporal_gap", "bbox": [10, 10, 80, 60], "classification": "visible"}
+
+        async def save(entries):
+            return await send(
+                "save", drafts=[draft("source", "approved"), draft("changed", "approved", entries)]
+            )
+
+        rejected = await save([{**injected, "proposal_index": 2}])
+        assert "error" in rejected
+        assert not path.exists()
+        saved = await save([detected, manual, injected])
+        assert saved["index"] == 1
+        reload = driver(create_app(dataset, path, "Reviewer"))
+        assert (await reload())["index"] == 1
+        reopened = await reload("previous", index=1)
+        assert reopened["charts"][1]["annotations"] == [
+            detected,
+            {**manual, "origin": "manual", "proposal_index": None},
+            injected,
+        ]
 
     asyncio.run(review())
 

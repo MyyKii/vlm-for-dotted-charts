@@ -238,9 +238,10 @@ function editor(chart, colors, onChange, shareView) {
     }
 
     function renderPatterns() {
+        const origins = {injected: "Injected", natural: "Detected", manual: "Manual"};
         pattern.replaceChildren(new Option("Select a pattern", "-1"), ...annotations.map(
             (entry, index) => new Option(
-                `${index + 1}. ${entry.kind} · ${classifications.find(
+                `${index + 1}. ${entry.kind} · ${origins[entry.origin]} · ${classifications.find(
                     ([value]) => value === entry.classification
                 )[1]}`, String(index)
             )
@@ -436,8 +437,10 @@ function editor(chart, colors, onChange, shareView) {
         drag = null;
         if (mode === "draw" && box && box[0] < box[2] && box[1] < box[3]) {
             drawing = false;
-            commit([...annotations, {kind: "temporal_gap", bbox: box, classification: "visible"}],
-                annotations.length);
+            commit([...annotations, {
+                kind: "temporal_gap", bbox: box, classification: "visible",
+                proposal_index: null, origin: "manual"
+            }], annotations.length);
         } else if (box && mode !== "draw") {
             updateSelected({bbox: box});
         }

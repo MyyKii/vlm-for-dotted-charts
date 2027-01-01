@@ -36,6 +36,8 @@ class PatternAnnotation:
     type: Literal["positive", "hard_negative"]
     bbox: Box
     visibility: Literal["visible", "partial"] | None = None
+    # Position in the chart's proposal list, before any review edits or filtering.
+    proposal_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -201,7 +203,18 @@ def validate_review(review: Review, chart: Chart) -> None:
         ):
             raise ValueError(f"unresolved or invalid annotation for chart {chart.id}")
         validate_box(annotation.bbox, chart)
+        if annotation.proposal_index is not None:
+            validate_proposal_index(chart, annotation.proposal_index)
         key = (annotation.kind, annotation.bbox)
         if key in seen:
             raise ValueError(f"duplicate or contradictory annotation for chart {chart.id}")
         seen.add(key)
+
+
+def validate_proposal_index(chart: Chart, index: object) -> None:
+    if (
+        type(index) is not int
+        or not 0 <= index < len(chart.proposals)
+        or chart.proposals[index].bbox is None
+    ):
+        raise ValueError(f"invalid proposal reference for chart {chart.id}")

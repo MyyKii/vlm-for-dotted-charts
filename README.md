@@ -128,7 +128,7 @@ Proposal boxes use original PNG pixels with the top-left origin and exclusive ri
 
 A cluster proposal encloses the radii of the visible injected markers that still form the cluster after all recipe steps. Reviewers can extend the box to include nearby natural points that visually belong to the same cluster.
 
-Natural proposals are off by default. Enable gaps with `natural_gaps` and use `natural_gap_min` to override the 30-minute threshold. An overlapping injected gap suppresses a natural proposal only if the injected proposal has a box.
+Automatic proposals are off by default. When enabled, detection runs on original, modified and control charts. On modified charts, regions from the final event log are validated and boxed before detection. Enable temporal-gap detection with `natural_gaps: true`. The `natural_gap_min` threshold defaults to 30 minutes and applies to consecutive visible timestamps. A boxed injected gap takes precedence when its empty interval is part of the same detected gap.
 
 Set `natural_outlier_min_distance_ratio` to a finite value greater than 1 to enable natural outliers in original, modified and control charts. The reference `d_ref = max(P95, marker_diameter_px)` uses the 95th percentile of nearest-neighbor distances among the other visible events. A proposal requires `d_NN >= max(r * d_ref, 0.05 * min(W, H))`, where `r` is the configured ratio and `W` and `H` are the plot dimensions in pixels. The fixed 5% clearance uses the plot area inside the axes. Generation provenance records the effective ratio and plot fraction. Visible injected outliers contribute to the reference and already have their own proposals. Both heuristics produce unconfirmed suggestions for review.
 
@@ -146,7 +146,7 @@ For local development, run `uv run python -m dotted_charts.review.app --dataset 
 
 Open `http://127.0.0.1:7860`. The dashboard starts with the first open chart pair. Original and Modified each have an editor and a decision. A control chart uses one editor. Use the wheel or trackpad to zoom at the cursor and drag free space to pan. Zoom and pan can be linked. Each editor has its own view reset, box visibility toggle and annotation undo history.
 
-Choose an annotation in **Pattern** to display its box. With no selection, the chart shows no boxes. The eye button toggles the selected box for that chart. Choose **Neues Pattern** and drag inside the chart to add a box. Escape cancels the gesture. Drag an existing box or its handles, or edit its pixel coordinates. Colors identify classes. A solid line means visible, a dashed line means partly visible and a dotted line marks a hard negative. Remove false or invisible proposals. Recheck ambiguous patterns or exclude the chart if removing them would create a false negative.
+Choose an annotation in **Pattern** to display its box. The menu shows its origin as **Injected**, **Detected**, or **Manual**. Editing the annotation keeps its origin. With no selection, the chart shows no boxes. The eye button toggles the selected box for that chart. Choose **Neues Pattern** and drag inside the chart to add a box. Escape cancels the gesture. Drag an existing box or its handles, or edit its pixel coordinates. Colors identify classes. A solid line means visible, a dashed line means partly visible and a dotted line marks a hard negative. Remove false or invisible proposals. Recheck ambiguous patterns or exclude the chart if removing them would create a false negative.
 
 Choose **Approve** or **Exclude** for each chart. **Save and continue** saves the whole group once every chart has a decision. Navigation leaves the saved file untouched and asks before discarding a changed draft. Saved reviews can be edited. Annotation changes reopen that chart's decision. A saved approval with no positive boxes is a valid negative sample, and an excluded partner does not affect a saved approval.
 
@@ -231,6 +231,20 @@ Use a contiguous sequence of cases in their original timestamp and case-ID order
 Set `natural_workload_changes: true` to propose natural changes on original, modified and control charts. Direct calls to `render_chart_pair()` with a preselected subset can pass the case order of the full source as `source_case_order`. Both sources use the same job-level `workload_criteria`. The defaults are `window_size: 10` per side, `min_rate_ratio: 2.0`, `max_normalized_residual: 0.15`, `min_angle_difference_deg: 15.0`, `min_horizontal_diameters: 2.0` and `min_vertical_diameters: 2.0`. Theil–Sen estimates on the inner and outer halves each have to confirm the direction and ratio. All starts must contribute ink to the actual raster. Boxes enclose both sets of starts with marker padding. Use manual `partial` review for an unmistakable cropped transition. Nearby valid candidates in the same direction can merge. Confirm all proposals in review.
 
 The effective recipe records the resolved indices, direction, factor and timestamp resolution. Together with the pinned source and case selection, these determine the complete-case offsets. The recorded rates are measured in cases per second from the final timestamps. Use the job's recorded criteria for replay.
+
+Set `workload_criteria` on a generation job alongside `recipe` and `natural_workload_changes`. The following are three alternative job fragments. Each value sets the number of case starts **per side** for injection, final validation, automatic detection, and the box.
+
+```json
+{"workload_criteria": {"window_size": 10}}
+```
+
+```json
+{"workload_criteria": {"window_size": 20}}
+```
+
+```json
+{"workload_criteria": {"window_size": 30}}
+```
 
 The [workload development config](configs/datasets/workload_test.json) creates seven charts from the local BPIC2012 log. It covers sustained increases and decreases, a temporary decrease and a natural control. Use this dataset to inspect the initial thresholds in review.
 

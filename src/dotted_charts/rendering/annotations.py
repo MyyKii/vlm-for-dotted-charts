@@ -61,7 +61,7 @@ def draw_overlay(png: bytes, proposals: Sequence[_OverlayBox]) -> bytes:
         return output.getvalue()
 
 
-def _propose_annotations(
+def _injected_proposals(
     events: pd.DataFrame,
     regions: Sequence[PatternRegion],
     centers: np.ndarray,
@@ -69,90 +69,94 @@ def _propose_annotations(
     plot: Bbox,
     radius: float,
     height: int,
-    natural_gap_min: pd.Timedelta | None,
     marker_visibility: np.ndarray | None,
-    natural_outlier_rows: Sequence[int],
 ) -> tuple[AnnotationProposal, ...]:
     x = centers[:, 0]
     proposals = []
-    visible_injected_gaps = []
-    injected_outlier_rows = set()
-    if regions:
-        # Case rows leave room for the full marker height. Only the time window cuts circles.
-        distance = np.maximum(0, np.maximum(plot.x0 - x, x - plot.x1))
-        visible = distance < radius
-        event_index = pd.Index(events["event_id"])
-        for region in regions:
-            rows = event_index.get_indexer(region.event_ids)
-            if (rows < 0).any():
-                raise ValueError(
-                    "a pattern region references event IDs absent from the modified chart"
-                )
-            if region.kind == "outlier":
-                assert marker_visibility is not None
-                center = centers[rows[0]] if len(rows) and marker_visibility[rows[0]] else None
-                proposal = _outlier_proposal(center, plot, radius, height, "injected")
-                if proposal.bbox is not None:
-                    injected_outlier_rows.add(rows[0])
-                proposals.append(proposal)
-                continue
-            if region.kind == "cluster":
-                assert marker_visibility is not None
-                members = _cluster_members(
-                    centers,
-                    marker_visibility,
-                    rows,
-                    plot,
-                    radius,
-                    events["case_id"].to_numpy(),
-                    region.cluster,
-                )
-                if len(members):
-                    left, bottom = centers[members].min(axis=0) - radius
-                    right, top = centers[members].max(axis=0) + radius
-                    clipped = left < plot.x0 or right > plot.x1 or len(members) < len(rows)
-                    box = _png_box(max(left, plot.x0), bottom, min(right, plot.x1), top, height)
-                    proposal = AnnotationProposal(
-                        "cluster", "injected", box, ("clipped",) if clipped else ()
-                    )
-                else:
-                    issue = (
-                        "insufficient_context" if marker_visibility[rows].any() else "out_of_view"
-                    )
-                    proposal = AnnotationProposal("cluster", "injected", None, (issue,))
-                proposals.append(proposal)
-                continue
-            visible_rows = rows[visible[rows]]
-            if region.kind == "batching":
-                proposal = _batch_proposal(
-                    events,
-                    len(rows),
-                    visible_rows,
-                    centers,
-                    distance,
-                    radius,
-                    plot,
-                    height,
-                )
-            elif region.kind == "temporal_gap":
-                flank_times = events["timestamp"].iloc[visible_rows]
-                left, right = to_pixel_x(pd.DatetimeIndex([region.start, region.end]))
-                proposal = _gap_proposal(
-                    left,
-                    right,
-                    plot,
-                    height,
-                    "injected",
-                    bool((flank_times < region.start).any()),
-                    bool((flank_times >= region.end).any()),
-                )
-                if natural_gap_min is not None and proposal.bbox is not None:
-                    visible_injected_gaps.append(region)
-            else:
-                raise ValueError(f"unknown injection region kind: {region.kind}")
+    # Case rows leave room for the full marker height. Only the time window cuts circles.
+    distance = np.maximum(0, np.maximum(plot.x0 - x, x - plot.x1))
+    visible = distance < radius
+    event_index = pd.Index(events["event_id"])
+    for region in regions:
+        rows = event_index.get_indexer(region.event_ids)
+        if (rows < 0).any():
+            raise ValueError("a pattern region references event IDs absent from the modified chart")
+        if region.kind == "outlier":
+            assert marker_visibility is not None
+            center = centers[rows[0]] if len(rows) and marker_visibility[rows[0]] else None
+            proposal = _outlier_proposal(center, plot, radius, height, "injected")
             proposals.append(proposal)
+            continue
+        if region.kind == "cluster":
+            assert marker_visibility is not None
+            members = _cluster_members(
+                centers,
+                marker_visibility,
+                rows,
+                plot,
+                radius,
+                events["case_id"].to_numpy(),
+                region.cluster,
+            )
+            if len(members):
+                left, bottom = centers[members].min(axis=0) - radius
+                right, top = centers[members].max(axis=0) + radius
+                clipped = left < plot.x0 or right > plot.x1 or len(members) < len(rows)
+                box = _png_box(max(left, plot.x0), bottom, min(right, plot.x1), top, height)
+                proposal = AnnotationProposal(
+                    "cluster", "injected", box, ("clipped",) if clipped else ()
+                )
+            else:
+                issue = "insufficient_context" if marker_visibility[rows].any() else "out_of_view"
+                proposal = AnnotationProposal("cluster", "injected", None, (issue,))
+            proposals.append(proposal)
+            continue
+        visible_rows = rows[visible[rows]]
+        if region.kind == "batching":
+            proposal = _batch_proposal(
+                events,
+                len(rows),
+                visible_rows,
+                centers,
+                distance,
+                radius,
+                plot,
+                height,
+            )
+        elif region.kind == "temporal_gap":
+            flank_times = events["timestamp"].iloc[visible_rows]
+            left, right = to_pixel_x(pd.DatetimeIndex([region.start, region.end]))
+            proposal = _gap_proposal(
+                left,
+                right,
+                plot,
+                height,
+                "injected",
+                bool((flank_times < region.start).any()),
+                bool((flank_times >= region.end).any()),
+            )
+        else:
+            raise ValueError(f"unknown injection region kind: {region.kind}")
+        proposals.append(proposal)
 
+    return tuple(proposals)
+
+
+def _detected_proposals(
+    events: pd.DataFrame,
+    confirmed: Sequence[PatternRegion],
+    centers: np.ndarray,
+    to_pixel_x: Callable[[pd.DatetimeIndex], np.ndarray],
+    plot: Bbox,
+    radius: float,
+    height: int,
+    natural_gap_min: pd.Timedelta | None,
+    natural_outlier_rows: Sequence[int],
+) -> tuple[AnnotationProposal, ...]:
+    proposals = []
     if natural_gap_min is not None:
+        x = centers[:, 0]
+        injected_gaps = [region for region in confirmed if region.kind == "temporal_gap"]
         visible_times = pd.DatetimeIndex(
             events.loc[(x >= plot.x0) & (x <= plot.x1), "timestamp"].unique()
         ).sort_values()
@@ -165,14 +169,15 @@ def _propose_annotations(
                 continue
             neighbors = visible_times[index : index + 2]
             start, end = neighbors
-            if any(start < gap.end and gap.start < end for gap in visible_injected_gaps):
+            if any(start < gap.end and gap.start < end for gap in injected_gaps):
                 continue
             left, right = to_pixel_x(neighbors)
             proposals.append(_gap_proposal(left, right, plot, height, "natural", True, True))
+    injected_outliers = {region.event_ids[0] for region in confirmed if region.kind == "outlier"}
     proposals.extend(
         _outlier_proposal(centers[row], plot, radius, height, "natural")
         for row in natural_outlier_rows
-        if row not in injected_outlier_rows
+        if events["event_id"].iat[row] not in injected_outliers
     )
     return tuple(proposals)
 

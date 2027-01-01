@@ -22,6 +22,9 @@
         "marker_diameter_pt": 1.8
       },
       "natural_workload_changes": true,
+      "workload_criteria": {
+        "window_size": 10
+      },
       "recipe": [
         {
           "kind": "workload_change",
@@ -45,6 +48,9 @@
         "marker_diameter_pt": 1.5
       },
       "natural_workload_changes": true,
+      "workload_criteria": {
+        "window_size": 20
+      },
       "recipe": [
         {
           "kind": "workload_change",
@@ -68,11 +74,14 @@
         "marker_diameter_pt": 1.0
       },
       "natural_workload_changes": true,
+      "workload_criteria": {
+        "window_size": 30
+      },
       "recipe": [
         {
           "kind": "workload_change",
           "direction": "decrease",
-          "length": 40
+          "length": 60
         }
       ]
     },
@@ -92,11 +101,14 @@
         "marker_diameter_pt": 1.5
       },
       "natural_workload_changes": true,
+      "workload_criteria": {
+        "window_size": 20
+      },
       "recipe": [
         {
           "kind": "workload_change",
           "direction": "increase",
-          "length": 30
+          "length": 40
         }
       ]
     },
@@ -115,7 +127,10 @@
       "style": {
         "marker_diameter_pt": 1.0
       },
-      "natural_workload_changes": true
+      "natural_workload_changes": true,
+      "workload_criteria": {
+        "window_size": 30
+      }
     }
   ],
   "splits": {

@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from dotted_charts.data.dataset import Chart
-from dotted_charts.review.store import PatternAnnotation, Review
+from dotted_charts.review.store import PatternAnnotation, Review, validate_proposal_index
 
 
 def open_annotations(chart: Chart, saved: Review | None) -> list[dict]:
@@ -13,12 +13,24 @@ def open_annotations(chart: Chart, saved: Review | None) -> list[dict]:
                 "kind": item.kind,
                 "bbox": item.bbox,
                 "classification": item.visibility if item.type == "positive" else "hard_negative",
+                "proposal_index": item.proposal_index,
+                "origin": (
+                    "manual"
+                    if item.proposal_index is None
+                    else chart.proposals[item.proposal_index].origin
+                ),
             }
             for item in saved.annotations
         ]
     return [
-        {"kind": item.kind, "bbox": item.bbox, "classification": "visible"}
-        for item in chart.proposals
+        {
+            "kind": item.kind,
+            "bbox": item.bbox,
+            "classification": "visible",
+            "proposal_index": index,
+            "origin": item.origin,
+        }
+        for index, item in enumerate(chart.proposals)
         if item.bbox is not None
     ]
 
@@ -50,10 +62,17 @@ def make_review(chart: Chart, reviewer: str, draft: object, saved: Review | None
                 or any(type(value) is not int for value in box)
             ):
                 raise ValueError("A class and four integer XYXY coordinates are required.")
+            index = entry.get("proposal_index")
+            if index is not None:
+                validate_proposal_index(chart, index)
             if classification == "hard_negative":
-                annotations.append(PatternAnnotation(kind, "hard_negative", tuple(box)))
+                annotations.append(
+                    PatternAnnotation(kind, "hard_negative", tuple(box), proposal_index=index)
+                )
             elif classification in ("visible", "partial"):
-                annotations.append(PatternAnnotation(kind, "positive", tuple(box), classification))
+                annotations.append(
+                    PatternAnnotation(kind, "positive", tuple(box), classification, index)
+                )
             else:
                 raise ValueError("Invalid pattern classification.")
 

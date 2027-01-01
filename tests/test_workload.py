@@ -197,6 +197,60 @@ def test_workload_box_excludes_late_events_and_includes_marker_padding():
     assert bottom - top > 1000
 
 
+def test_configured_windows_change_injected_and_detected_boxes():
+    events = _events([4] * 59)
+    step = WorkloadChange("increase", start_index=30, rate_factor=4)
+    heights = {"injected": [], "natural": []}
+    for size in (10, 20, 30):
+        criteria = WorkloadCriteria(window_size=size)
+        run = inject_patterns(events, [step], seed=2, workload_criteria=criteria)
+        (region,) = run.regions
+        assert region.event_ids == tuple(f"event-{i:03}-0" for i in range(30 - size, 30 + size))
+        original, injected = render_chart_pair(
+            run.original,
+            run.modified,
+            regions=run.regions,
+            natural_workload_changes=True,
+            workload_criteria=criteria,
+        )
+        _, detected = render_chart_pair(
+            run.original, run.modified, natural_workload_changes=True, workload_criteria=criteria
+        )
+        assert not original.proposals
+        for chart, origin in ((injected, "injected"), (detected, "natural")):
+            (proposal,) = chart.proposals
+            assert proposal.origin == origin
+            heights[origin].append(proposal.bbox[3] - proposal.bbox[1])
+    for box_heights in heights.values():
+        assert box_heights[0] < box_heights[1] < box_heights[2]
+    assert heights["injected"] == pytest.approx(heights["natural"], abs=1)
+
+
+def test_workload_injection_keeps_independent_overlapping_detected_gaps():
+    events = _events([4] * 24)
+    run = inject_patterns(
+        events, [WorkloadChange("increase", start_index=12, rate_factor=4)], seed=2
+    )
+    original, modified = render_chart_pair(
+        run.original,
+        run.modified,
+        regions=run.regions,
+        natural_workload_changes=True,
+        natural_gaps=True,
+        natural_gap_min="3s",
+    )
+    _, only_injected = render_chart_pair(run.original, run.modified, regions=run.regions)
+    assert original.proposals and all(p.kind == "temporal_gap" for p in original.proposals)
+    injected, *detected = modified.proposals
+    assert (injected,) == only_injected.proposals
+    assert detected and all((p.kind, p.origin) == ("temporal_gap", "natural") for p in detected)
+    left, top, right, bottom = injected.bbox
+    assert any(
+        a < right and left < c and b < bottom and top < d
+        for a, b, c, d in (p.bbox for p in detected)
+    )
+
+
 def test_workload_generation_review_and_samples_round_trip(tmp_path):
     source = tmp_path / "source.csv"
     _events([4] * 40).drop(columns="source_row").to_csv(source, index=False)
@@ -252,7 +306,8 @@ def test_workload_generation_review_and_samples_round_trip(tmp_path):
     save_group_reviews(dataset, path, group, reviewed, previous={})
     reloaded = load_review_pool(dataset, path)
     assert open_annotations(modified, reloaded[modified.id]) == [
-        {**entry, "bbox": tuple(entry["bbox"])} for entry in annotations
+        {**entry, "bbox": tuple(entry["bbox"]), "proposal_index": None, "origin": "manual"}
+        for entry in annotations
     ]
     split = derive_samples(dataset, reloaded, split="train")
     samples = {sample.chart_id: sample for sample in split.samples}

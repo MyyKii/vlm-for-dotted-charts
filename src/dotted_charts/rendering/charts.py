@@ -30,7 +30,12 @@ from dotted_charts.data.workload import (
     first_event_rows,
     workload_transition,
 )
-from dotted_charts.rendering.annotations import AnnotationProposal, _png_box, _propose_annotations
+from dotted_charts.rendering.annotations import (
+    AnnotationProposal,
+    _detected_proposals,
+    _injected_proposals,
+    _png_box,
+)
 
 if TYPE_CHECKING:
     from dotted_charts.data.patterns import PatternRegion
@@ -113,19 +118,13 @@ def render_chart_pair(
         y = frame["case_id"].map(rows).to_numpy(dtype=float, na_value=np.nan)
         centers = _display_points(ax, x, y)
         marker_visibility = None
-        natural_rows = []
         if ratio is not None or any(region.kind in ("cluster", "outlier") for region in injected):
             marker_visibility = _visible_markers(centers, ax.bbox, radius, style.alpha)
-            if ratio is not None:
-                visible_rows = np.flatnonzero(marker_visibility)
-                clearance = _NATURAL_OUTLIER_MIN_PLOT_FRACTION * min(ax.bbox.width, ax.bbox.height)
-                natural_rows = _natural_outlier_rows(
-                    centers, visible_rows, 2 * radius, ratio, clearance
-                )
-        centers[:, 1] = np.rint(centers[:, 1])
+        raster_centers = centers.copy()
+        raster_centers[:, 1] = np.rint(centers[:, 1])
         markers = ax.scatter(
-            centers[:, 0],
-            centers[:, 1],
+            raster_centers[:, 0],
+            raster_centers[:, 1],
             c=frame["activity"].map(colors).tolist(),
             marker="o",
             s=style.marker_diameter_pt**2,
@@ -137,34 +136,39 @@ def render_chart_pair(
             zorder=3,
         )
         canvas.draw()
+
+        def to_pixel_x(times: pd.DatetimeIndex) -> np.ndarray:
+            seconds = _elapsed(times, origin)
+            return _display_points(ax, seconds, np.zeros_like(seconds))[:, 0]
+
         proposals = ()
         ordinary = tuple(region for region in injected if region.kind != "workload_change")
-        if ordinary or threshold is not None or natural_rows:
-
-            def to_pixel_x(times: pd.DatetimeIndex) -> np.ndarray:
-                seconds = _elapsed(times, origin)
-                return _display_points(ax, seconds, np.zeros_like(seconds))[:, 0]
-
-            proposals = _propose_annotations(
+        height = canvas.get_width_height()[1]
+        if ordinary:
+            proposals = _injected_proposals(
                 frame,
                 ordinary,
-                centers,
+                raster_centers,
                 to_pixel_x,
                 ax.bbox,
                 radius,
-                canvas.get_width_height()[1],
-                threshold,
+                height,
                 marker_visibility,
-                natural_rows,
             )
+        confirmed = [
+            region
+            for region, proposal in zip(ordinary, proposals, strict=True)
+            if proposal.bbox is not None
+        ]
         workload = tuple(region for region in injected if region.kind == "workload_change")
+        detected_workload = ()
         if workload or natural_workload_changes:
             order = source_case_order
             if order is None:
                 order = case_starts(original).index
-            proposals += _workload_proposals(
+            injected_workload, detected_workload = _workload_proposals(
                 frame,
-                centers,
+                raster_centers,
                 case_runs(set(frame["case_id"]), order),
                 workload,
                 natural_workload_changes,
@@ -173,6 +177,27 @@ def render_chart_pair(
                 style,
                 workload_criteria,
             )
+            proposals += injected_workload
+        natural_rows = []
+        if ratio is not None:
+            visible_rows = np.flatnonzero(marker_visibility)
+            clearance = _NATURAL_OUTLIER_MIN_PLOT_FRACTION * min(ax.bbox.width, ax.bbox.height)
+            natural_rows = _natural_outlier_rows(
+                centers, visible_rows, 2 * radius, ratio, clearance
+            )
+        if threshold is not None or natural_rows:
+            proposals += _detected_proposals(
+                frame,
+                confirmed,
+                raster_centers,
+                to_pixel_x,
+                ax.bbox,
+                radius,
+                height,
+                threshold,
+                natural_rows,
+            )
+        proposals += detected_workload
         with BytesIO() as output:
             Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("RGB").save(
                 output, format="PNG"
@@ -226,8 +251,10 @@ def _workload_proposals(
     radius: float,
     style: ChartStyle,
     criteria: WorkloadCriteria,
-) -> tuple[AnnotationProposal, ...]:
-    proposals = []
+) -> tuple[tuple[AnnotationProposal, ...], tuple[AnnotationProposal, ...]]:
+    injected_proposals = []
+    detected_proposals = []
+    natural_runs = []
     by_first = {region.event_ids[0]: region for region in injected}
     minimum_size = min(
         [criteria.window_size]
@@ -236,12 +263,36 @@ def _workload_proposals(
     runs = tuple(run for run in runs if len(run) >= 2 * minimum_size)
     case_order = [case for run in runs for case in run]
     rows_by_case = dict(zip(case_order, first_event_rows(frame, case_order), strict=True))
+
+    def candidate(
+        starts: pd.DatetimeIndex, points: np.ndarray, index: int, settings: WorkloadCriteria
+    ) -> WorkloadTransition | None:
+        change = workload_transition(starts, index, settings)
+        if change and _visible_workload(points, change, settings, ax, radius, style):
+            return change
+        return None
+
+    def proposal(
+        points: np.ndarray, index: int, window_size: int, origin: Literal["natural", "injected"]
+    ) -> AnnotationProposal:
+        members = points[index - window_size : index + window_size]
+        left, bottom = members.min(axis=0) - radius
+        right, top = members.max(axis=0) + radius
+        box = _png_box(
+            max(left, ax.bbox.x0),
+            max(bottom, ax.bbox.y0),
+            min(right, ax.bbox.x1),
+            min(top, ax.bbox.y1),
+            style.height,
+        )
+        clipped = left < ax.bbox.x0 or right > ax.bbox.x1
+        return AnnotationProposal("workload_change", origin, box, ("clipped",) if clipped else ())
+
     for run in runs:
         rows = [rows_by_case[case] for case in run]
         starts = pd.DatetimeIndex(frame["timestamp"].iloc[rows])
         ids = frame["event_id"].iloc[rows].tolist()
         points = centers[rows]
-        size = criteria.window_size
         # An injected transition can use a different explicit criterion in a direct render.
         injected_at = {
             first + len(region.event_ids) // 2: region
@@ -249,60 +300,43 @@ def _workload_proposals(
             if (region := by_first.get(event)) is not None
         }
 
-        def candidate(index: int, settings: WorkloadCriteria) -> WorkloadTransition | None:
-            change = workload_transition(starts, index, settings)
-            if change and _visible_workload(points, change, settings, ax, radius, style):
-                return change
-            return None
-
-        def proposal(
-            index: int, window_size: int, origin: Literal["natural", "injected"]
-        ) -> AnnotationProposal:
-            members = points[index - window_size : index + window_size]
-            left, bottom = members.min(axis=0) - radius
-            right, top = members.max(axis=0) + radius
-            box = _png_box(
-                max(left, ax.bbox.x0),
-                max(bottom, ax.bbox.y0),
-                min(right, ax.bbox.x1),
-                min(top, ax.bbox.y1),
-                style.height,
-            )
-            clipped = left < ax.bbox.x0 or right > ax.bbox.x1
-            return AnnotationProposal(
-                "workload_change", origin, box, ("clipped",) if clipped else ()
-            )
-
         confirmed = set()
         for index, region in injected_at.items():
             settings = region.workload_criteria or criteria
             width = settings.window_size
-            change = candidate(index, settings)
+            change = candidate(starts, points, index, settings)
             if (
                 change
                 and change.direction == region.workload_direction
                 and tuple(ids[index - width : index + width]) == region.event_ids
             ):
                 confirmed.add((index, change.direction))
-                proposals.append(proposal(index, width, "injected"))
+                injected_proposals.append(proposal(points, index, width, "injected"))
         if natural:
-            candidates = (candidate(index, criteria) for index in range(size, len(run) - size + 1))
-            for direction, group in groupby(candidates, lambda change: change and change.direction):
-                if direction is None:
-                    continue
-                changes = list(group)
-                if any((change.index, direction) in confirmed for change in changes):
-                    continue
-                best = max(
-                    changes,
-                    key=lambda change: (
-                        change.ratio,
-                        -change.before.residual - change.after.residual,
-                        -change.index,
-                    ),
-                )
-                proposals.append(proposal(best.index, size, "natural"))
-    return tuple(proposals)
+            natural_runs.append((starts, points, confirmed))
+
+    size = criteria.window_size
+    for starts, points, confirmed in natural_runs:
+        candidates = (
+            candidate(starts, points, index, criteria)
+            for index in range(size, len(starts) - size + 1)
+        )
+        for direction, group in groupby(candidates, lambda change: change and change.direction):
+            if direction is None:
+                continue
+            changes = list(group)
+            if any((change.index, direction) in confirmed for change in changes):
+                continue
+            best = max(
+                changes,
+                key=lambda change: (
+                    change.ratio,
+                    -change.before.residual - change.after.residual,
+                    -change.index,
+                ),
+            )
+            detected_proposals.append(proposal(points, best.index, size, "natural"))
+    return tuple(injected_proposals), tuple(detected_proposals)
 
 
 def _outlier_reference(distances: np.ndarray, diameter: float) -> float:
