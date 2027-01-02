@@ -148,15 +148,20 @@ def test_duplicates_are_false_positives_and_classes_do_not_cross_match():
 
 
 def test_macro_and_micro_use_different_denominators():
+    kind = "workload_change"
     result = _single(
-        [_prediction(), _prediction((26, 0, 36, 10), "outlier"), _prediction(kind="batching")],
-        [_positive(), _positive((40, 0, 50, 10)), _positive(kind="outlier")],
+        [
+            _prediction(kind=kind),
+            _prediction((26, 0, 36, 10), "outlier"),
+            _prediction(kind="batching"),
+        ],
+        [_positive(kind=kind), _positive((40, 0, 50, 10), kind), _positive(kind="outlier")],
     )
     instance = result.instance_level[0.50]
     assert instance.micro.counts == {"tp": 1, "fp": 2, "fn": 2}
     assert (instance.micro.precision, instance.micro.recall, instance.micro.f1) == (1 / 3,) * 3
     assert instance.macro == evaluation.Metrics(1 / 3, 1 / 4, 2 / 9)
-    assert instance.classes_with_ground_truth == ("cluster", "outlier")
+    assert instance.classes_with_ground_truth == ("outlier", kind)
     assert instance.macro_class_counts == {"precision": 3, "recall": 2, "f1": 3}
     assert result.chart_level.micro.counts == {"tp": 2, "fp": 1, "fn": 0, "tn": 2}
     assert result.chart_level.macro == evaluation.Metrics(2 / 3, 1, 2 / 3)
@@ -181,22 +186,26 @@ def test_metric_specific_undefined_values(predictions, annotations, metrics, mac
 
 
 def test_statuses_and_negatives_keep_every_chart_in_the_denominator():
-    hard_negative = PatternAnnotation("cluster", "hard_negative", BOX)
+    kind = "workload_change"
+    hard_negative = PatternAnnotation(kind, "hard_negative", BOX)
     result = _evaluate(
         (_sample("empty"), ChartPrediction("empty")),
         (
-            _sample("failed-positive", _positive()),
+            _sample("failed-positive", _positive(kind=kind)),
             ChartPrediction("failed-positive", errors=("bad",)),
         ),
         (_sample("failed-negative"), ChartPrediction("failed-negative", errors=("bad",))),
         (
-            _sample("partial", _positive()),
-            ChartPrediction("partial", (_prediction(),), errors=("bad",)),
+            _sample("partial", _positive(kind=kind)),
+            ChartPrediction("partial", (_prediction(kind=kind),), errors=("bad",)),
         ),
-        (_sample("mixed", _positive(kind="outlier")), ChartPrediction("mixed", (_prediction(),))),
+        (
+            _sample("mixed", _positive(kind="outlier")),
+            ChartPrediction("mixed", (_prediction(kind=kind),)),
+        ),
         (
             _sample("hard-only", hard_negative),
-            ChartPrediction("hard-only", (_prediction(), _prediction())),
+            ChartPrediction("hard-only", (_prediction(kind=kind), _prediction(kind=kind))),
         ),
     )
     assert result.prediction_status == {
@@ -204,12 +213,19 @@ def test_statuses_and_negatives_keep_every_chart_in_the_denominator():
         "partial": evaluation.Rate(1, 6, 1 / 6),
         "invalid": evaluation.Rate(2, 6, 1 / 3),
     }
-    assert result.chart_level.per_class["cluster"].counts == {"tp": 1, "fp": 2, "fn": 1, "tn": 2}
-    assert result.class_false_positive_rate["cluster"] == evaluation.Rate(2, 4, 0.5)
+    assert result.chart_level.per_class[kind].counts == {"tp": 1, "fp": 2, "fn": 1, "tn": 2}
+    assert result.class_false_positive_rate[kind] == evaluation.Rate(2, 4, 0.5)
     assert result.negative_charts == evaluation.Rate(1, 3, 1 / 3)
-    assert result.negative_chart_false_positives_per_class["cluster"] == 2
-    assert result.charts[2].chart_level["cluster"] == "tn"
-    assert result.charts[3].instance_level[0.50]["cluster"].matches[0].iou == 1
+    assert result.negative_chart_false_positives_per_class[kind] == 2
+    assert result.hard_negatives[kind] == evaluation.Rate(1, 1, 1)
+    assert result.charts[2].chart_level[kind] == "tn"
+    for threshold in (0.50, 0.75):
+        assert result.instance_level[threshold].per_class[kind].counts == {
+            "tp": 1,
+            "fp": 3,
+            "fn": 1,
+        }
+        assert result.charts[3].instance_level[threshold][kind].matches[0].iou == 1
 
 
 def test_hard_negatives_use_only_unmatched_predictions_of_the_same_class():
@@ -252,12 +268,13 @@ def test_empty_split_has_zero_counts_and_undefined_rates():
 
 
 def test_baselines_use_chart_presence_for_each_class():
-    samples = (_sample("a", _positive(), _positive()), _sample("b"))
+    kind = "workload_change"
+    samples = (_sample("a", _positive(kind=kind), _positive(kind=kind)), _sample("b"))
     baselines = evaluation.evaluate_baselines(samples, split="validation")
     positive = baselines["always_positive"]
     negative = baselines["always_negative"]
-    assert positive.per_class["cluster"].counts == {"tp": 1, "fp": 1, "fn": 0, "tn": 0}
-    assert negative.per_class["cluster"].counts == {"tp": 0, "fp": 0, "fn": 1, "tn": 1}
+    assert positive.per_class[kind].counts == {"tp": 1, "fp": 1, "fn": 0, "tn": 0}
+    assert negative.per_class[kind].counts == {"tp": 0, "fp": 0, "fn": 1, "tn": 1}
     assert positive.micro.counts == {"tp": 1, "fp": 9, "fn": 0, "tn": 0}
     assert negative.micro.counts == {"tp": 0, "fp": 0, "fn": 1, "tn": 9}
     assert positive.macro.f1 == 2 / 15

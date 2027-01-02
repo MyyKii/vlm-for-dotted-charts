@@ -19,6 +19,7 @@ from dotted_charts.models.image_space import XYXY
 from dotted_charts.models.predictions import (
     ChartPrediction,
     PredictionStatus,
+    RunMetadata,
     read_predictions,
     read_run_metadata,
     validate_sample_predictions,
@@ -352,9 +353,19 @@ def evaluate_run(data: ReviewedSplit, run_dir: Path, *, protocol_ref: str) -> Ev
     if run.protocol_ref != protocol_ref:
         raise ValueError("Run protocol reference does not match the expected protocol")
     samples = data.samples
+    expected_ids = run.effective_config.get("samples", {}).get(run.split)
+    if expected_ids is not None and sorted(expected_ids) != sorted(
+        sample.chart_id for sample in samples
+    ):
+        raise ValueError("Run sample IDs do not match the reviewed split")
     predictions = read_predictions(run_dir / "predictions.jsonl", expected_samples=samples)
     result = _evaluate(samples, predictions, run.split)
+    write_evaluation(run_dir, run, result)
+    return result
 
+
+def write_evaluation(run_dir: Path, run: RunMetadata, result: EvaluationResult) -> None:
+    """Publish an already computed result using the shared evaluation artifact format."""
     metrics = {
         "run_id": run.run_id,
         "protocol_ref": run.protocol_ref,
@@ -377,4 +388,3 @@ def evaluate_run(data: ReviewedSplit, run_dir: Path, *, protocol_ref: str) -> Ev
         )
         matches_path.replace(run_dir / matches_path.name)
         metrics_path.replace(run_dir / metrics_path.name)
-    return result

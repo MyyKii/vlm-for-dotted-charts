@@ -47,7 +47,7 @@ def test_natural_abrupt_transitions_use_both_windows(before, after):
 @pytest.mark.parametrize(
     "gaps",
     [1.1 ** np.arange(19), [1] * 14 + [20] + [1] * 4, [1] * 12 + [0.01] * 4 + [1] * 3],
-    ids=["gradual", "isolated-gap", "brief-batch"],
+    ids=["weak-gradual", "isolated-gap", "brief-batch"],
 )
 def test_natural_contrast_rejects_lookalikes(gaps):
     assert _natural(_events(gaps)) == ()
@@ -88,8 +88,11 @@ def test_distinct_intermediate_rate_keeps_overlapping_increases_separate():
     assert second.bbox[1] < first.bbox[1] < second.bbox[3]
 
 
-def test_continuous_acceleration_does_not_create_multiple_increases():
-    assert len(_natural(_events(np.geomspace(256, 1, 39)))) <= 1
+def test_sustained_gradual_acceleration_produces_one_proposal():
+    gaps = np.r_[np.full(30, 256), np.geomspace(256, 1, 39), np.ones(30)]
+    (proposal,) = _natural(_events(gaps))
+    assert proposal.origin == "natural"
+    assert proposal.bbox is not None
 
 
 def test_natural_box_centers_on_temporary_change_with_equal_window_rates():

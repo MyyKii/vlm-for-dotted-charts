@@ -14,7 +14,7 @@ Review and evaluation cover five pattern classes.
 - **Batching:** A concentration of events from multiple cases around the same time.
 - **Cluster:** A compact, connected two-dimensional concentration of visible events is denser than the surrounding and overall plot. Injected clusters have provisional boxes. Reviewers add annotations for naturally occurring clusters.
 - **Outlier:** A delayed final event is unusually isolated from the visible point distribution in chart pixels.
-- **Workload Change:** A visible, abrupt increase or decrease in the local case arrival rate, measured at the actual first events.
+- **Workload Change:** A visible, sufficiently strong and sustained increase or decrease in the local case arrival rate, measured at the actual first events. The change can be abrupt or gradual.
 
 We compare Qwen-based vision-language models with a DINOv3-based object detector. The immediate objective is visual pattern detection and bounding-box localization. Natural-language explanations and causal process analysis are outside the current implementation scope.
 
@@ -232,7 +232,7 @@ Set `natural_workload_changes: true` to propose natural changes on original, mod
 
 Natural proposals are grouped by rate evidence along the case sequence. An invalid position can still belong to a group if the rate evidence continues in the same direction. Opposite directions stay separate. Two changes in the same direction stay separate when the inner windows resolve a stable intermediate rate. The valid position nearest the intersection of its two fitted trends represents the group. A confirmed injection for the same transition keeps its own box and provenance.
 
-If the middle regime is too short for the chosen window, nearby changes can appear as one proposal or be missed. A sufficiently strong gradual acceleration can still pass the current contrast test. Confirm proposals in review.
+The window size limits which changes can be proposed. A gradual change can pass the same contrast test as an abrupt change, but a slower change may lack enough contrast within the chosen windows. If the middle regime is too short, a temporary change can appear as one proposal or be missed. Use the recall-oriented proposals as a starting point for manual review. Ordinary fluctuations, isolated interruptions and brief batches alone do not qualify.
 
 The effective recipe records the resolved indices, direction, factor and timestamp resolution. Together with the pinned source and case selection, these determine the complete-case offsets. The recorded rates are measured in cases per second from the final timestamps. Use the job's recorded criteria for replay.
 
@@ -281,12 +281,12 @@ Generate the scientific dataset from scratch and review every approved chart for
 | | DINOv3 | Qwen |
 |---|---|---|
 | Approach | Frozen visual backbone with trainable CNN detection head | Vision-language model with structured JSON predictions |
-| Model | Configurable DINOv3 backbone | Qwen3.5-9B by default, configurable |
+| Model | Configurable DINOv3 backbone | Qwen3.8-27B baseline, Qwen3.5-9B for development |
 | Training | Focal Loss and Smooth L1 regression | LoRA or 4-bit QLoRA (NF4 on the CUDA baseline) |
 | Image input | Prefer 2400 × 1200 pixels | Original image, configurable pixel budget of 2,880,000 by default |
 | Inference | Class scores and bounding boxes | Pattern labels and normalized bounding boxes |
 
-DINOv3 computes features at runtime. DI-05 defines the follow-up to measure extraction time in a short baseline and add the SSD cache before CNN-head hyperparameter studies. Qwen experiments include zero-shot, few-shot, fine-tuned and matched adapter-off control conditions. The preferred fine-tuning stack is Transformers, PEFT and TRL, with bitsandbytes for the CUDA NF4 baseline. Unsloth remains an optional alternative.
+DINOv3 computes features at runtime. DI-05 defines the follow-up to measure extraction time in a short baseline and add the SSD cache before CNN-head hyperparameter studies. Qwen experiments include zero-shot, few-shot, fine-tuned and matched adapter-off control conditions. The Apple Silicon route uses MLX-VLM. The planned CUDA route uses Transformers, PEFT and TRL with bitsandbytes for NF4.
 
 Both approaches use the same confirmed samples and return predictions in original PNG pixel coordinates, with the origin at the top left and boxes represented as `[x_min, y_min, x_max, y_max]`. Qwen grounding coordinates on the 0–1000 scale are converted back to original pixels using the effective image transformation.
 
@@ -322,15 +322,63 @@ Scientific runs and resume require the loaded project package to come from a cle
 
 Input dimensions are width then height. The native processor preserves aspect ratio up to pixel rounding. Padding is added on the right and bottom only as needed to reach the common patch-aligned raster. Patches that overlap the image remain eligible. The effective image dimensions and padding are recorded per distinct raster. The feature layer is a one-based transformer block index and defaults to the last block. Detection postprocessing runs on the CPU. The training history counts FP16 updates skipped by the loss scaler and marks epochs with zero optimizer steps. Validation still runs for every epoch. Best-checkpoint selection and early stopping use only epochs with an optimizer step. Training metrics report time spent extracting features and peak process RSS. CUDA records allocator peaks and MPS records device allocation sampled at synchronization points.
 
+### Qwen Runs on Apple Silicon
+
+Use the optional `mlx` extra with Python 3.13 on Apple Silicon. Copy the
+[MLX experiment examples](experiments/qwen) and pin the model, dataset, review and
+protocol references for each run. Qwen3.8-27B in native affine 4-bit is the
+preferred baseline. The Qwen3.5-9B templates cover affine 4-bit and BF16 LoRA.
+The separate historical LoRA template uses rank 8, alpha 16 and the language
+`q_proj` and `v_proj` projections.
+
+After hardware verification is authorized, the commands are:
+
+```bash
+uv run --extra mlx python -m dotted_charts.models.qwen_runs train --config experiments/qwen/train.json
+uv run --extra mlx python -m dotted_charts.models.qwen_runs infer --config experiments/qwen/infer.json \
+  --split validation
+uv run python -m dotted_charts.models.qwen_runs evaluate --inference-run outputs/runs/INFER_ID \
+  --protocol-ref GIT_SHA:experiments/protocol.yaml
+```
+
+Set `mode` to `zero_shot`, `few_shot`, `adapter_on` or `adapter_off`. For
+few-shot inference, give the ordered `few_shot_ids` and pin the train split
+alongside validation or test. For either adapter mode, add
+`--training-run outputs/runs/TRAIN_ID` and keep the base model and inference
+settings identical. Use `--offline` to require cached model and dataset files,
+or omit `data` and pass `--local-dataset` for local development.
+
+For scientific comparisons, pass `--comparison-run outputs/runs/REFERENCE_ID`
+when launching another condition. The reference predictions must be complete.
+The split, frozen HF dataset and Git review revisions, protocol and expected
+chart IDs must match. A Qwen or DINOv3 inference run or a published Qwen
+validation epoch can serve as the reference.
+
+Training saves native adapter weights and the native training state in Last.
+Each `validation-N` directory retains predictions, metadata, metrics and
+per-chart matches. Pass that directory to `evaluate --inference-run` to score
+the saved predictions again. The run records the loaded tensor dtypes, the
+native language and vision input dtypes, and the adapter tensor contract.
+Gradient accumulation weights each microbatch by its number of supervised
+assistant tokens, including incomplete accumulation windows.
+The `checkpoints.json` manifest
+points to the retained Best and Last directories. Best uses the highest
+instance macro-F1 at IoU 0.50, with the earliest checkpoint winning ties. Run `train` with the original configuration and
+`--resume outputs/runs/TRAIN_ID` to continue from the latest published
+checkpoint into a new directory. A process stopped within an epoch resumes
+from the previous published checkpoint. Set `--artifacts` to use another
+storage root. Inference writes the raw decoded responses and checked
+predictions. Evaluation uses the saved predictions and review references.
+
 ### Hardware and Training
 
 Device configuration is designed around `auto`, `cuda`, `mps` and `cpu`.
 
 - **NVIDIA CUDA:** DINOv3 training and inference, Qwen inference, LoRA and NF4 QLoRA.
-- **Apple Silicon (Metal/MPS):** DINOv3 training and inference, Qwen inference, LoRA and QLoRA using a compatible backend.
+- **Apple Silicon (Metal/MPS):** DINOv3 uses PyTorch/MPS. Qwen uses MLX-VLM for native affine 4-bit or BF16 LoRA.
 - **CPU:** Development, data processing and small tests.
 
-Apple Silicon QLoRA support is an implementation target and must be verified for the concrete model, quantization method and installed library versions. An MLX-based alternative may be considered if necessary. Backend or quantization differences must be documented rather than silently substituted.
+For Qwen on Apple Silicon, Python 3.13 dependency resolution and the native software contracts have been checked. The pretrained HW-04 runs are pending for Qwen3.5-9B 4-bit, Qwen3.5-9B BF16 and Qwen3.8-27B 4-bit. They must verify the model and processor, finite loss and adapter-only updates, adapter reload, resume, generative inference, runtime and peak unified memory.
 
 Training uses configurable epochs, optional step limits, batch size, gradient accumulation, learning rate and precision. LoRA rank, alpha and target modules are configurable. The best and last checkpoints are retained. Single-device training is the default; native multi-GPU support may be added when needed.
 

@@ -1,0 +1,40 @@
+{
+  "backend": "mlx",
+  "model_id": "mlx-community/Qwen3.5-9B-4bit",
+  "revision": "8b2b98c00a6b4d291155e4890773ca8f769aee53",
+  "quantization": "4bit",
+  "batch_size": 1,
+  "gradient_accumulation": 4,
+  "gradient_checkpointing": true,
+  "rank": 16,
+  "alpha": 32,
+  "dropout": 0.05,
+  "target_modules": [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "in_proj_qkv",
+    "gate_proj",
+    "up_proj",
+    "down_proj"
+  ],
+  "epochs": 1,
+  "step_limit": 3,
+  "device": "gpu",
+  "precision": "bf16",
+  "max_pixels": 2880000,
+  "max_new_tokens": 1024,
+  "seed": 42,
+  "data": {
+    "train": {
+      "hf_commit": "<TRAIN_HF_SHA>",
+      "review_commit": "<TRAIN_REVIEW_SHA>"
+    },
+    "validation": {
+      "hf_commit": "<VALIDATION_HF_SHA>",
+      "review_commit": "<VALIDATION_REVIEW_SHA>"
+    }
+  },
+  "protocol_ref": "<GIT_SHA>:experiments/protocol.yaml"
+}

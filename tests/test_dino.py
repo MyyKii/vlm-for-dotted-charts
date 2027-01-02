@@ -69,7 +69,7 @@ def test_collisions_keep_each_instance_and_round_trip_boxes():
     records = (
         PatternAnnotation("batching", "positive", (3, 2, 9, 8), "partial"),
         PatternAnnotation("batching", "positive", (2, 1, 10, 7), "visible"),
-        PatternAnnotation("outlier", "positive", (3, 2, 9, 8), "visible"),
+        PatternAnnotation("workload_change", "positive", (3, 2, 9, 8), "visible"),
         PatternAnnotation("cluster", "hard_negative", (2, 1, 10, 7)),
     )
     transform = ImageTransform((48, 24), (24, 12), (24, 24))
@@ -79,13 +79,26 @@ def test_collisions_keep_each_instance_and_round_trip_boxes():
     torch.testing.assert_close(targets.boxes, reordered.boxes)
     assert targets.positive.sum() == 3
     assert targets.positive.sum(dim=-1).max() == 2
+    workload = PATTERN_KINDS.index("workload_change")
+    positive = targets.positive[..., workload]
+    assert positive.sum() == 1
+
+    logits = torch.zeros(1, 3, 3, len(PATTERN_KINDS), 5, requires_grad=True)
+    classification, regression, positives = loss_sums(logits, [targets], LossConfig())
+    assert positives == 3
+    (classification + regression).backward()
+    workload_gradients = logits.grad[0, ..., workload, :]
+    assert workload_gradients[..., 0][positive].item() < 0
+    assert workload_gradients[..., 0][targets.valid & ~positive].gt(0).all()
+    assert workload_gradients[..., 1:][positive].count_nonzero() > 0
+
     output = torch.full((3, 3, len(PATTERN_KINDS), 5), -20.0)
     output[..., 0][targets.positive] = 20.0
     output[..., 1:] = targets.boxes
     prediction = predict_chart("chart", output, transform, (8, 8), 0.3, 1.0)
     assert prediction.status == "valid"
     assert len(prediction.predictions) == 3
-    for kind in {"batching", "outlier"}:
+    for kind in {"batching", "workload_change"}:
         actual = sorted(p.bbox for p in prediction.predictions if p.pattern_type == kind)
         expected = sorted(a.bbox for a in records if a.kind == kind)
         for actual_box, expected_box in zip(actual, expected, strict=True):

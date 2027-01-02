@@ -4,12 +4,14 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+import torch
 from test_dataset import _group, _png, _review, _write_reviews
 from transformers import DINOv3ViTConfig, DINOv3ViTImageProcessor, DINOv3ViTModel
 
 from dotted_charts.data.dataset import load_dataset, write_dataset
 from dotted_charts.models import dino_runs
 from dotted_charts.models.dino_runs import main
+from dotted_charts.models.dino_training import read_checkpoint
 from dotted_charts.models.predictions import read_run_metadata, write_run_metadata
 from dotted_charts.review.store import PatternAnnotation
 
@@ -154,6 +156,41 @@ def test_inference_requires_published_checkpoint(local_run, capsys, problem):
         main([*infer_args, "--split", "test"])
     assert error.value.code == 1
     assert "checkpoint" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.parametrize("class_change", ["four_classes", "reordered_classes"])
+@pytest.mark.parametrize("operation", ["infer", "resume"])
+def test_incompatible_checkpoint_classes_are_rejected(
+    local_run, capsys, monkeypatch, operation, class_change
+):
+    run, _, train_args, infer_args, _, _ = local_run
+    metadata = read_run_metadata(run / "run.json")
+    checkpoint = run / ("best.pt" if operation == "infer" else "last.pt")
+    state = read_checkpoint(checkpoint)
+    classes = state["contract"]["classes"]
+    assert len(classes) == 5
+    state["contract"]["classes"] = classes[:-1] if class_change == "four_classes" else classes[::-1]
+    torch.save(state, checkpoint)
+
+    if operation == "infer":
+        metadata.effective_config["training_result"]["best_checkpoint_sha256"] = sha256(
+            checkpoint.read_bytes()
+        ).hexdigest()
+        args = [*infer_args, "--split", "test"]
+        expected_error = "The checkpoint does not match the DINOv3 model and head contract"
+    else:
+        # Model a run interrupted before publishing its completed training result.
+        metadata.effective_config.pop("training_result")
+        metadata.effective_config["git_dirty"] = False
+        monkeypatch.setattr(dino_runs, "_code_state", lambda **_: (metadata.code_commit, False))
+        args = [*train_args, "--resume", str(run)]
+        expected_error = "Resume requires the same model, dataset and training conditions"
+    write_run_metadata(run / "run.json", metadata)
+
+    with pytest.raises(SystemExit) as error:
+        main(args)
+    assert error.value.code == 1
+    assert expected_error in capsys.readouterr().err
 
 
 def test_review_checkout_does_not_determine_code_revision(local_run, tmp_path, capsys):

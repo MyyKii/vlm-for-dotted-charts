@@ -1,0 +1,26 @@
+{
+  "backend": "mlx",
+  "model_id": "mlx-community/Qwen3.8-27B-4bit",
+  "revision": "b935172e4bb5dcd0543774a34748fb92422e3027",
+  "quantization": "4bit",
+  "mode": "few_shot",
+  "few_shot_ids": [
+    "<APPROVED_TRAIN_CHART_ID>"
+  ],
+  "device": "gpu",
+  "precision": "bf16",
+  "max_pixels": 2880000,
+  "max_new_tokens": 1024,
+  "seed": 42,
+  "data": {
+    "train": {
+      "hf_commit": "<TRAIN_HF_SHA>",
+      "review_commit": "<TRAIN_REVIEW_SHA>"
+    },
+    "validation": {
+      "hf_commit": "<VALIDATION_HF_SHA>",
+      "review_commit": "<VALIDATION_REVIEW_SHA>"
+    }
+  },
+  "protocol_ref": "<GIT_SHA>:experiments/protocol.yaml"
+}

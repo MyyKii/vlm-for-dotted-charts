@@ -6,6 +6,7 @@ import torch
 from PIL import Image, ImageDraw
 from transformers import DINOv3ViTConfig, DINOv3ViTImageProcessor, DINOv3ViTModel
 
+from dotted_charts.data.patterns import PATTERN_KINDS
 from dotted_charts.data.samples import Sample
 from dotted_charts.models import dino_training
 from dotted_charts.models.dino import DetectionConfig, DinoConfig, LossConfig
@@ -170,10 +171,17 @@ def test_systemic_preprocessing_error_aborts_validation(experiment, tmp_path):
     assert not (output / "best.pt").exists()
 
 
-def test_inference_reports_decode_errors_but_aborts_on_processor_error(experiment, monkeypatch):
+def test_inference_predicts_workload_on_valid_chart_and_handles_errors(experiment, monkeypatch):
     _, validation, plan = experiment
     backbone = load_backbone(plan.model, offline=True)
     head = dino_training.build_head(backbone.channels, plan.model.hidden_channels)
+    # Each patch votes for the same clipped full-chart box of the workload class.
+    with torch.no_grad():
+        head[-1].weight.zero_()
+        bias = head[-1].bias.view(len(PATTERN_KINDS), 5)
+        bias.zero_()
+        bias[:, 0] = -20
+        bias[PATTERN_KINDS.index("workload_change")] = torch.tensor([20, 0, 0, 4, 4])
 
     def predictions():
         return infer(
@@ -182,7 +190,7 @@ def test_inference_reports_decode_errors_but_aborts_on_processor_error(experimen
             head,
             plan.model,
             plan.execution,
-            plan.detection,
+            DetectionConfig(confidence=0.5),
             Measurements(torch.device("cpu")),
             batch_size=2,
         )
@@ -191,6 +199,9 @@ def test_inference_reports_decode_errors_but_aborts_on_processor_error(experimen
     invalid, valid = predictions()
     assert invalid.status == "invalid" and "Cannot decode chart" in invalid.errors[0]
     assert valid.status == "valid"
+    (prediction,) = valid.predictions
+    assert prediction.pattern_type == "workload_change"
+    assert prediction.bbox == (0, 0, 24, 16)
 
     def broken_processor(*args, **kwargs):
         raise OSError("Systemic processor failure")
