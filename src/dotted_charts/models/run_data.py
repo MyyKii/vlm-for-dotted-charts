@@ -20,11 +20,12 @@ from dotted_charts.data.samples import (
     load_data_references,
     load_experiment_split,
 )
-from dotted_charts.evaluation import evaluate_run
+from dotted_charts.evaluation import evaluate_run, write_evaluation
 from dotted_charts.models.predictions import (
     RunMetadata,
     _unique_json_keys,
     read_run_metadata,
+    write_predictions,
     write_run_metadata,
 )
 from dotted_charts.review.store import load_review_pool
@@ -39,6 +40,26 @@ def _git(checkout: Path, *args: str) -> str:
 def _digest(path: Path) -> str:
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
+
+
+def write_epoch_report(run, metadata, index, validation, predictions, result, **details):
+    report = run / f"validation-{index}"
+    report.mkdir()
+    path = report / "predictions.jsonl"
+    write_predictions(path, predictions, expected_samples=validation)
+    validation_run = replace(
+        metadata,
+        run_id=f"{metadata.run_id}-validation-{index}",
+        effective_config={
+            **metadata.effective_config,
+            "job": "epoch_validation",
+            "parent_run": metadata.run_id,
+            **details,
+            "predictions_sha256": _digest(path),
+        },
+    )
+    write_evaluation(report, validation_run, result)
+    write_run_metadata(report / "run.json", validation_run)
 
 
 def _code_state(*, require_clean: bool) -> tuple[str, bool]:

@@ -20,12 +20,13 @@ from dotted_charts.models.predictions import (
     write_run_metadata,
 )
 from dotted_charts.models.qwen import BASE_PROMPT, parse_response
-from dotted_charts.models.qwen_mlx_training import _write_epoch_report, checkpoint
-from dotted_charts.models.run_data import _digest, _local_data
+from dotted_charts.models.qwen_mlx_training import checkpoint
+from dotted_charts.models.run_data import _digest, _local_data, write_epoch_report
 
 
+@pytest.mark.parametrize("backend", ["mlx", "cuda"])
 def test_few_shot_inference_records_order_and_supports_evaluation_without_images(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, backend
 ):
     dataset = tmp_path / "dataset"
     write_dataset(
@@ -45,6 +46,7 @@ def test_few_shot_inference_records_order_and_supports_evaluation_without_images
     settings.write_text(
         json.dumps(
             {
+                "backend": backend,
                 "model_id": "example/Qwen",
                 "revision": "a" * 40,
                 "mode": "few_shot",
@@ -52,33 +54,45 @@ def test_few_shot_inference_records_order_and_supports_evaluation_without_images
             }
         )
     )
-    mlx = ModuleType("mlx")
-    mlx.core = SimpleNamespace(device_info=lambda: {}, get_peak_memory=lambda: 0)
-    monkeypatch.setitem(sys.modules, "mlx", mlx)
-    monkeypatch.setitem(sys.modules, "mlx.core", mlx.core)
+    route = qwen_runs
+    native_precision = {"language_embedding_dtype": "mlx.core.bfloat16"}
+    if backend == "cuda":
+        torch = pytest.importorskip("torch")
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+        monkeypatch.setattr(torch.cuda, "get_device_name", lambda _: "Synthetic CUDA")
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _: (8, 0))
+        monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda: 0)
+        route = qwen_runs.qwen_cuda
+        native_precision = ["torch.bfloat16"]
+    else:
+        mlx = ModuleType("mlx")
+        mlx.core = SimpleNamespace(device_info=lambda: {}, get_peak_memory=lambda: 0)
+        monkeypatch.setitem(sys.modules, "mlx", mlx)
+        monkeypatch.setitem(sys.modules, "mlx.core", mlx.core)
     monkeypatch.setattr(qwen_runs, "version", lambda _: "test")
     monkeypatch.setattr(
-        qwen_runs,
+        route,
         "load_model",
         lambda *_, **__: (
             SimpleNamespace(config=SimpleNamespace(model_type="qwen3_5")),
             object(),
-            {"language_embedding_dtype": "mlx.core.bfloat16"},
+            native_precision,
         ),
     )
 
-    def predict(_, __, samples, demonstrations, *, max_new_tokens, rasters):
+    def predict(_, __, samples, demonstrations, *, max_new_tokens, rasters, adapter_off=False):
         from dotted_charts.models.image_space import ImageTransform
 
         assert [example.chart_id for example in demonstrations] == ["second", "first"]
         assert [sample.chart_id for sample in samples] == ["query"]
         assert max_new_tokens == 1024
+        assert not adapter_off
         size = (samples[0].width, samples[0].height)
         transform = ImageTransform(size, size, size)
         rasters.add(transform)
         return [parse_response("query", '{"patterns":[]}', transform)]
 
-    monkeypatch.setattr(qwen_runs, "predict", predict)
+    monkeypatch.setattr(route, "predict", predict)
     common = [
         "--offline",
         "--protocol-ref",
@@ -113,7 +127,8 @@ def test_few_shot_inference_records_order_and_supports_evaluation_without_images
     assert "full height of the plotted case area" in temporal_gap
     assert published.effective_config["config"]["few_shot_ids"] == ["second", "first"]
     assert published.effective_config["rasters"][0]["input_size"]
-    assert published.effective_config["model"]["native_precision"]["language_embedding_dtype"]
+    assert published.effective_config["backend"] == backend
+    assert published.effective_config["model"]["native_precision"] == native_precision
     assert json.loads((infer_run / "predictions.jsonl").read_text())["status"] == "valid"
     qwen_runs.main([*infer_args, "--comparison-run", str(infer_run)])
     matched = Path(capsys.readouterr().out.strip())
@@ -123,9 +138,9 @@ def test_few_shot_inference_records_order_and_supports_evaluation_without_images
     with monkeypatch.context() as failing:
 
         def exhaust_resources(*args, **kwargs):
-            raise RuntimeError("Resource failure during MLX inference: out of memory")
+            raise RuntimeError("Resource failure during inference: out of memory")
 
-        failing.setattr(qwen_runs, "predict", exhaust_resources)
+        failing.setattr(route, "predict", exhaust_resources)
         with pytest.raises(SystemExit) as stopped:
             qwen_runs.main(infer_args)
         assert stopped.value.code == 1
@@ -150,7 +165,8 @@ def test_few_shot_inference_records_order_and_supports_evaluation_without_images
     )
     result = evaluate(validation.samples, predictions, split="validation")
     training = replace(published, effective_config={**published.effective_config, "job": "train"})
-    _write_epoch_report(infer_run, training, 3, validation.samples, predictions, result)
+    details = {"iteration": 3} if backend == "mlx" else {"optimizer_step": 3}
+    write_epoch_report(infer_run, training, 3, validation.samples, predictions, result, **details)
     epoch = infer_run / "validation-3"
     qwen_runs.main(["evaluate", "--inference-run", str(epoch), *common])
     rescored = Path(capsys.readouterr().out.strip())

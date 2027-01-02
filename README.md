@@ -286,7 +286,7 @@ Generate the scientific dataset from scratch and review every approved chart for
 | Image input | Prefer 2400 × 1200 pixels | Original image, configurable pixel budget of 2,880,000 by default |
 | Inference | Class scores and bounding boxes | Pattern labels and normalized bounding boxes |
 
-DINOv3 computes features at runtime. DI-05 defines the follow-up to measure extraction time in a short baseline and add the SSD cache before CNN-head hyperparameter studies. Qwen experiments include zero-shot, few-shot, fine-tuned and matched adapter-off control conditions. The Apple Silicon route uses MLX-VLM. The planned CUDA route uses Transformers, PEFT and TRL with bitsandbytes for NF4.
+DINOv3 computes features at runtime. DI-05 defines the follow-up to measure extraction time in a short baseline and add the SSD cache before CNN-head hyperparameter studies. Qwen experiments include zero-shot, few-shot, fine-tuned and matched adapter-off control conditions. The Apple Silicon route uses MLX-VLM. The CUDA route uses Transformers, PEFT and TRL with bitsandbytes for NF4.
 
 Both approaches use the same confirmed samples and return predictions in original PNG pixel coordinates, with the origin at the top left and boxes represented as `[x_min, y_min, x_max, y_max]`. Qwen grounding coordinates on the 0–1000 scale are converted back to original pixels using the effective image transformation.
 
@@ -369,6 +369,53 @@ checkpoint into a new directory. A process stopped within an epoch resumes
 from the previous published checkpoint. Set `--artifacts` to use another
 storage root. Inference writes the raw decoded responses and checked
 predictions. Evaluation uses the saved predictions and review references.
+
+### Qwen Runs on NVIDIA CUDA
+
+Expose one CUDA GPU with native BF16 support. Use `backend: "cuda"` and
+`precision: "bf16"` with `quantization: "none"` for
+[Qwen3.5-9B BF16 LoRA](experiments/qwen/cuda-9b-bf16-train.example.json) or
+`quantization: "nf4"` for
+[Qwen3.8-27B NF4 QLoRA](experiments/qwen/cuda-27b-nf4-train.example.json).
+Pin the model SHA, dataset and review revisions, and protocol reference before
+launching an authorized run. Use the `quantization` dependency group for NF4
+and omit it for BF16 LoRA.
+
+```bash
+uv run --group quantization python -m dotted_charts.models.qwen_runs train --config experiments/qwen/train.json
+uv run --group quantization python -m dotted_charts.models.qwen_runs infer --config experiments/qwen/infer.json \
+  --split validation
+```
+
+The [CUDA inference example](experiments/qwen/cuda-infer.example.json) uses zero-shot.
+Few-shot adds `mode: "few_shot"`, ordered `few_shot_ids` and pinned train data.
+For `adapter_on` or `adapter_off`, set the mode and pass `--training-run` with
+matching model and inference settings. CUDA inference, comparisons, resume
+and re-evaluation use the same commands and run contracts described above.
+CUDA Last is the native Trainer `checkpoint-N`; Best contains PEFT adapter
+weights and the model contract. Epoch validation generates a prediction for
+every validation chart before publishing Best and Last. The adapter contract
+records training dtypes after Trainer initialization and checks the actual
+Safetensors dtypes before publishing or loading. In `run.json`,
+`effective_config.loaded_adapter_tensors` records tensor shapes and dtypes
+immediately after the initial PEFT checkpoint load, before any TRL
+initialization. On resume, SFTTrainer initialization establishes
+`effective_config.adapter.tensors`, which must match the saved training
+contract. The training-start callback checks the same contract again after
+the native Trainer reload. An unsupported query aspect ratio produces
+an `invalid` prediction for that chart. System failures abort the run and
+leave the previously published checkpoint available. `raw_output` retains
+the decoded completion including its end token. If an unsupported validation
+chart prevents a complete diagnostic loss, the epoch report records the
+reason and generative evaluation still scores every chart.
+
+Language projection targets use native module names. To include a multimodal
+projector linear layer, add its full `model.visual.merger.…` name to
+`target_modules`. The vision backbone stays frozen. The assistant labels
+include the JSON answer and `<|im_end|>`; a sequence over `max_seq_length`
+fails explicitly. Local native CPU tests use a small synthetic Qwen model.
+CUDA BF16, bitsandbytes NF4 and pretrained integration remain unverified under
+HW-04, including adapter updates, reload, resume, throughput and peak memory.
 
 ### Hardware and Training
 

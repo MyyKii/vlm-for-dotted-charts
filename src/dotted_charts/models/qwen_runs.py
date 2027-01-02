@@ -1,4 +1,4 @@
-"""Run Qwen MLX training, inference and image-free evaluation locally."""
+"""Run Qwen training, inference and image-free evaluation locally."""
 
 import argparse
 import math
@@ -12,6 +12,7 @@ from time import perf_counter
 
 from dotted_charts.data.patterns import PATTERN_KINDS
 from dotted_charts.data.samples import check_sample_splits, prepare_samples
+from dotted_charts.models import qwen_cuda, qwen_cuda_training
 from dotted_charts.models.predictions import (
     RunMetadata,
     read_predictions,
@@ -46,6 +47,12 @@ MODEL_DEFAULTS = {
     "max_pixels": 2880000,
     "max_new_tokens": 1024,
 }
+CUDA_DEFAULTS = {
+    **{key: value for key, value in MODEL_DEFAULTS.items() if key != "group_size"},
+    "backend": "cuda",
+    "device": "cuda",
+    "quantization": "nf4",
+}
 TRAIN_DEFAULTS = {
     "batch_size": 1,
     "gradient_accumulation": 4,
@@ -77,7 +84,11 @@ LORA_KEYS = ("rank", "alpha", "dropout", "target_modules")
 
 
 def _settings(raw: dict, *, training: bool) -> dict:
-    settings = MODEL_DEFAULTS | (
+    backend = raw.get("backend", "mlx")
+    if backend not in ("mlx", "cuda"):
+        raise ValueError("Qwen backend must be mlx or cuda")
+    defaults = CUDA_DEFAULTS if backend == "cuda" else MODEL_DEFAULTS
+    settings = defaults | (
         TRAIN_DEFAULTS if training else {"mode": "zero_shot", "few_shot_ids": []}
     )
     settings.update((key, raw[key]) for key in settings if key in raw)
@@ -88,12 +99,21 @@ def _settings(raw: dict, *, training: bool) -> dict:
         settings[key] = value
     if not re.fullmatch(r"[a-f0-9]{40}", settings["revision"]):
         raise ValueError("revision must be a pinned Hugging Face model commit SHA")
-    for key, expected in (("backend", "mlx"), ("device", "gpu"), ("precision", "bf16")):
-        if settings[key] != expected:
-            raise ValueError(f"The MLX route requires {key}={expected}")
-    if settings["quantization"] not in ("4bit", "none"):
-        raise ValueError("MLX quantization must be 4bit or none")
+    if settings["precision"] != "bf16":
+        raise ValueError("The Qwen route requires precision=bf16")
+    if backend == "cuda":
+        if settings["device"] not in ("cuda", "auto") or settings["quantization"] not in (
+            "nf4",
+            "none",
+        ):
+            raise ValueError("CUDA requires device=cuda or auto and quantization=nf4 or none")
+        if "group_size" in raw:
+            raise ValueError("group_size is specific to MLX quantization")
+    elif settings["device"] != "gpu" or settings["quantization"] not in ("4bit", "none"):
+        raise ValueError("MLX requires device=gpu and quantization=4bit or none")
     for key in ("group_size", "max_pixels", "max_new_tokens", "seed"):
+        if key not in settings:
+            continue
         minimum = {"max_pixels": 1024, "seed": 0}.get(key, 1)
         if type(settings[key]) is not int or settings[key] < minimum:
             raise ValueError(f"{key} must be an integer >= {minimum}")
@@ -158,18 +178,18 @@ def _model_contract(settings, model, processor, precision):
         precision=settings["precision"],
         native_precision=precision,
         quantization=settings["quantization"],
-        group_size=settings["group_size"],
+        **({"group_size": settings["group_size"]} if settings["backend"] == "mlx" else {}),
         pattern_classes=list(PATTERN_KINDS),
     )
 
 
-def _parent(path: Path) -> RunMetadata:
+def _parent(path: Path, backend="mlx") -> RunMetadata:
     metadata = read_run_metadata(path / "run.json")
     if (
-        metadata.effective_config.get("backend") != "mlx"
+        metadata.effective_config.get("backend") != backend
         or metadata.effective_config.get("job") != "train"
     ):
-        raise ValueError(f"{path} does not contain an MLX training run")
+        raise ValueError(f"{path} does not contain a {backend} training run")
     return metadata
 
 
@@ -182,6 +202,7 @@ def model_run(args: argparse.Namespace) -> Path:
         set(MODEL_DEFAULTS) | set(specific) | {"model_id", "revision", "data", "protocol_ref"},
     )
     settings = _settings(raw, training=training)
+    cuda = settings["backend"] == "cuda"
     resume = args.resume if training else None
     training_run = resume if training else args.training_run
     mode = settings.get("mode")
@@ -197,14 +218,15 @@ def model_run(args: argparse.Namespace) -> Path:
     code = _code_state(require_clean=local is None or resume is not None)
     protocol = _protocol(args, raw, local=local is not None)
     refs = {name: part.reference for name, part in data.items() if part.reference is not None}
-    parent = _parent(training_run) if training_run is not None else None
+    parent = _parent(training_run, settings["backend"]) if training_run is not None else None
     artifact = None
     if parent is not None:
         if parent.protocol_ref != protocol:
             raise ValueError("The training run used a different evaluation protocol")
-        artifact = checkpoint(training_run, "last" if training else "best")
+        load_checkpoint = qwen_cuda_training.checkpoint if cuda else checkpoint
+        artifact = load_checkpoint(training_run, "last" if training else "best")
         previous_config = parent.effective_config["config"]
-        identity = (*MODEL_DEFAULTS, "model_id", "revision")
+        identity = (*(CUDA_DEFAULTS if cuda else MODEL_DEFAULTS), "model_id", "revision")
         if any(previous_config[key] != settings[key] for key in identity):
             raise ValueError("Model, prompt controls or decoding settings differ from training")
         if (
@@ -278,34 +300,17 @@ def model_run(args: argparse.Namespace) -> Path:
         few_shot_samples(samples["train"], settings["few_shot_ids"]) if mode == "few_shot" else ()
     )
     if training:
-        _, _, updates = training_budget(len(samples["train"]), settings)
+        budget = qwen_cuda_training.training_budget if cuda else training_budget
+        _, _, updates = budget(len(samples["train"]), settings)
         if settings["warmup_steps"] >= updates:
             raise ValueError("warmup_steps must be less than the planned optimizer updates")
-
-    model, processor, precision = load_model(settings, offline=args.offline)
-    model_info = _model_contract(settings, model, processor, precision)
-    if artifact is not None and artifact[1]["contract"]["model"] != model_info:
-        raise ValueError("The checkpoint's model, processor or class contract is incompatible")
-    import mlx.core as mx
-
-    contract = None
-    if training or mode == "adapter_on":
-        lora = {key: (settings if training else previous_config)[key] for key in LORA_KEYS}
-        if artifact is not None and artifact[1]["contract"]["lora"] != lora:
-            raise ValueError("The checkpoint LoRA configuration is incompatible")
-        weights = artifact[0] / "adapters.safetensors" if artifact is not None else None
-        tensors = attach_adapter(model, lora, weights)
-        contract = dict(model=model_info, lora=lora, tensors=tensors)
-        if artifact is not None and artifact[1]["contract"] != contract:
-            raise ValueError("The checkpoint's resolved LoRA contract is incompatible")
 
     run = _new_run(args.artifacts)
     config = dict(
         job=args.command,
-        backend="mlx",
+        backend=settings["backend"],
         config=settings,
         config_sha256=_digest(args.config),
-        model=model_info,
         prompt=BASE_PROMPT,
         prompt_version=PROMPT_VERSION,
         decoding={"temperature": 0.0, "max_new_tokens": settings["max_new_tokens"]},
@@ -316,15 +321,6 @@ def model_run(args: argparse.Namespace) -> Path:
         samples=sample_ids,
         parent_run=parent.run_id if parent else None,
         member=args.member or _git(args.checkout, "config", "--get", "user.name"),
-        hardware={
-            "platform": platform.platform(),
-            "machine": platform.machine(),
-            "device": mx.device_info(),
-        },
-        software={
-            package: version(package)
-            for package in ("mlx", "mlx-vlm", "transformers", "huggingface-hub", "Pillow", "scipy")
-        },
         python=platform.python_version(),
     )
     if comparison is not None:
@@ -333,14 +329,10 @@ def model_run(args: argparse.Namespace) -> Path:
         config["checkpoint"] = {"path": str(artifact[0].resolve()), **artifact[1]}
     if parent is not None and not training:
         refs = {**parent.data_refs, **refs}
-    config["adapter"] = contract
-    if contract is not None:
-        config["adapter_compute"] = {
-            "matmul": "native MLX promotion of activation and adapter tensor dtypes",
-            "update": "input activation dtype",
-        }
     if training:
-        config["training_method"] = "lora"
+        config["training_method"] = (
+            "qlora" if cuda and settings["quantization"] == "nf4" else "lora"
+        )
         config["effective_batch_size"] = settings["batch_size"] * settings["gradient_accumulation"]
     metadata = RunMetadata(
         run.name,
@@ -354,9 +346,84 @@ def model_run(args: argparse.Namespace) -> Path:
     )
     write_run_metadata(run / "run.json", metadata)
     rasters = set()
+    peak_memory = None
     try:
+        loader = qwen_cuda.load_model if cuda else load_model
+        model, processor, precision = loader(settings, offline=args.offline)
+        model_info = _model_contract(settings, model, processor, precision)
+        config["model"] = model_info
+        if artifact is not None and artifact[1]["contract"]["model"] != model_info:
+            raise ValueError("The checkpoint's model, processor or class contract is incompatible")
+        contract = None
+        if training or mode == "adapter_on" or (cuda and mode == "adapter_off"):
+            lora = {key: (settings if training else previous_config)[key] for key in LORA_KEYS}
+            if artifact is not None and artifact[1]["contract"]["lora"] != lora:
+                raise ValueError("The checkpoint LoRA configuration is incompatible")
+            if cuda:
+                model, tensors = qwen_cuda.attach_adapter(
+                    model,
+                    {**settings, **lora},
+                    artifact[0] if artifact is not None else None,
+                    training=training,
+                )
+            else:
+                weights = artifact[0] / "adapters.safetensors" if artifact is not None else None
+                tensors = attach_adapter(model, lora, weights)
+            contract = dict(model=model_info, lora=lora)
+            if cuda:
+                if artifact is not None:
+                    config["loaded_adapter_tensors"] = tensors
+                    stored = artifact[1]["serialized_tensors"]
+                    if {key: value["shape"] for key, value in tensors.items()} != {
+                        key: value["shape"] for key, value in stored.items()
+                    }:
+                        raise ValueError(
+                            "The loaded PEFT adapter does not match the checkpoint tensor shapes"
+                        )
+                    if not training:
+                        contract = artifact[1]["contract"]
+            else:
+                contract["tensors"] = tensors
+                if artifact is not None and artifact[1]["contract"] != contract:
+                    raise ValueError("The checkpoint's resolved LoRA contract is incompatible")
+        config["adapter"] = contract
+        config["hardware"] = {"platform": platform.platform(), "machine": platform.machine()}
+        packages = ("transformers", "huggingface-hub", "Pillow", "scipy")
+        if cuda:
+            import torch
+
+            device = torch.cuda.current_device()
+            config["hardware"].update(
+                device=torch.cuda.get_device_name(device),
+                compute_capability=list(torch.cuda.get_device_capability(device)),
+                cuda_runtime=torch.version.cuda,
+            )
+            peak_memory = torch.cuda.max_memory_allocated
+            config["adapter_compute"] = {"autocast": "bfloat16", "base_dtypes": precision}
+            if settings["quantization"] == "nf4":
+                config["quantization"] = {
+                    "type": "nf4",
+                    "double_quant": True,
+                    "compute": "bfloat16",
+                }
+                packages += ("bitsandbytes",)
+            packages += ("torch", "torchvision", "peft", "trl", "accelerate")
+        else:
+            import mlx.core as mx
+
+            config["hardware"]["device"] = mx.device_info()
+            peak_memory = mx.get_peak_memory
+            packages += ("mlx", "mlx-vlm")
+            if contract is not None:
+                config["adapter_compute"] = {
+                    "matmul": "native MLX promotion of activation and adapter tensor dtypes",
+                    "update": "input activation dtype",
+                }
+        config["software"] = {package: version(package) for package in packages}
+
         if training:
-            train(
+            train_backend = qwen_cuda_training.train if cuda else train
+            train_backend(
                 model,
                 processor,
                 samples["train"],
@@ -369,13 +436,15 @@ def model_run(args: argparse.Namespace) -> Path:
                 artifact,
             )
         else:
-            predictions = predict(
+            predict_backend = qwen_cuda.predict if cuda else predict
+            predictions = predict_backend(
                 model,
                 processor,
                 samples[split],
                 demonstrations,
                 max_new_tokens=settings["max_new_tokens"],
                 rasters=rasters,
+                **({"adapter_off": mode == "adapter_off"} if cuda else {}),
             )
             write_predictions(
                 run / "predictions.jsonl", predictions, expected_samples=samples[split]
@@ -388,7 +457,7 @@ def model_run(args: argparse.Namespace) -> Path:
         raise
     finally:
         config["wall_seconds"] = perf_counter() - started
-        config["peak_memory_bytes"] = mx.get_peak_memory()
+        config["peak_memory_bytes"] = peak_memory() if peak_memory is not None else None
         config["rasters"] = _raster_details(rasters)
         write_run_metadata(run / "run.json", metadata)
     return run

@@ -1,0 +1,19 @@
+{
+  "backend": "cuda",
+  "model_id": "Qwen/Qwen3.8-27B",
+  "revision": "<MODEL_SHA>",
+  "quantization": "nf4",
+  "mode": "zero_shot",
+  "device": "cuda",
+  "precision": "bf16",
+  "max_pixels": 2880000,
+  "max_new_tokens": 1024,
+  "seed": 42,
+  "data": {
+    "validation": {
+      "hf_commit": "<VALIDATION_HF_SHA>",
+      "review_commit": "<VALIDATION_REVIEW_SHA>"
+    }
+  },
+  "protocol_ref": "<GIT_SHA>:experiments/protocol.yaml"
+}

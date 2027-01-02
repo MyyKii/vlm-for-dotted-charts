@@ -4,7 +4,6 @@ import json
 import math
 import os
 import shutil
-from dataclasses import replace
 from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,10 +11,9 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from dotted_charts.evaluation import PRIMARY_IOU, evaluate, write_evaluation
-from dotted_charts.models.predictions import write_predictions, write_run_metadata
+from dotted_charts.evaluation import PRIMARY_IOU, evaluate
 from dotted_charts.models.qwen_mlx import predict, training_example
-from dotted_charts.models.run_data import _digest
+from dotted_charts.models.run_data import _digest, write_epoch_report
 
 
 def training_budget(samples: int, config: dict) -> tuple[int, int, int]:
@@ -117,26 +115,6 @@ def _weight_training_objective(task):
     )
 
 
-def _write_epoch_report(run, metadata, iteration, validation, predictions, result):
-    report = run / f"validation-{iteration}"
-    report.mkdir()
-    predictions_path = report / "predictions.jsonl"
-    write_predictions(predictions_path, predictions, expected_samples=validation)
-    validation_run = replace(
-        metadata,
-        run_id=f"{metadata.run_id}-validation-{iteration}",
-        effective_config={
-            **metadata.effective_config,
-            "job": "epoch_validation",
-            "parent_run": metadata.run_id,
-            "iteration": iteration,
-            "predictions_sha256": _digest(predictions_path),
-        },
-    )
-    write_evaluation(report, validation_run, result)
-    write_run_metadata(report / "run.json", validation_run)
-
-
 def train(
     model,
     processor,
@@ -228,7 +206,9 @@ def train(
             if improved:
                 best_score = score
             stale = (stale + 1) if best_score is not None and not improved else 0
-            _write_epoch_report(run, metadata, iteration, validation, predictions, result)
+            write_epoch_report(
+                run, metadata, iteration, validation, predictions, result, iteration=iteration
+            )
             info.update(
                 loss,
                 validation_macro_f1=score,
